@@ -175,6 +175,7 @@ describe("#2035 keyless sign-in survives across requests (real transport)", () =
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
       "ask",
+      "get_result",
       "list_playbooks",
       "request_login",
       "run_playbook",

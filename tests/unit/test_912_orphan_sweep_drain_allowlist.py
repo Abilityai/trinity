@@ -164,6 +164,10 @@ def test_drain_reader_threads_forwards_extra_pids(monkeypatch):
     calls = []
 
     def _stub_kill(extra_pids=(), sweep_pid=None, dry_run=False):  # noqa: ARG001
+        # #5383: the drain hands over the registry read itself, so the sweep
+        # runs it under its spawn guard; resolve it as the sweep does.
+        if callable(extra_pids):
+            extra_pids = extra_pids()
         calls.append({"extra_pids": list(extra_pids), "sweep_pid": sweep_pid})
         return 0
 

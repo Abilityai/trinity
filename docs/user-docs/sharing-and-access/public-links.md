@@ -23,6 +23,10 @@ Shareable URLs that let unauthenticated users chat with agents. Supports optiona
 
 **The link shown is always a full URL.** It uses the **Public URL** under **Settings → General** when one is set (the `external_url`), otherwise `FRONTEND_URL`. When neither is set, the **Settings › Channels** completes the path with the address you opened Trinity on, so what you copy is a working `https://…/chat/{token}` URL rather than a bare `/chat/{token}` path. Set a public URL when the address you use internally is not the one outsiders can reach — see [Public Access](../guides/deploying/public-access.md).
 
+### Who a Verified Visitor Is
+
+When the agent requires a verified email and the address a visitor confirmed with the code belongs to a Trinity account with access to the agent, the conversation is treated as that account's: the agent's owner and an admin get everything they get in their own chats, and a person the agent is shared with is treated as a shared person — no commands, no schedules or reminders, and on a Gemini, Codex or OpenCode agent their message is refused. When seats are in use, a seated person with reach gets the agent in full, as in their own chats, while the owner leaves **Seated people get the agent in full** on, and is otherwise a shared person (see [People Seated on the Agent](../agents/agent-guardrails.md#people-seated-on-the-agent)). Anyone else, and every visitor on a link without email verification, is a visitor, governed by the **Channel and public visitors may run commands** switch in [Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell). A suspended account gets nothing through the link, whether or not the agent allows open access: its code is refused as a wrong code would be, and a session it already holds stops working on the next message, as an expired one does.
+
 ### Model and Instructions for Public Chats
 
 Two per-agent settings in **Settings › Channels** shape public-link conversations (and channel chats) without touching the agent's core configuration: the **Public chat model** override and the **Additional instructions — public & channel chats only** field. Both apply to public links, Slack/Telegram/WhatsApp, and paid chat — never to the owner's own chats or schedules. See [Agent Sharing & Access](agent-sharing.md#public-chat-model).
@@ -60,7 +64,7 @@ When a Trinity user who is logged in opens a public chat link, a **history dropd
 
 ## Limitations
 
-- Rate limits are fixed, not set per link: 30 messages a minute per IP address and 60 a minute per link, plus a cap on link lookups per IP. Verification codes are limited to 3 requests per email every 10 minutes.
+- Rate limits are fixed, not set per link: 30 messages a minute per IP address and 60 a minute per link, plus a cap on link lookups per IP. Verification codes are limited to 3 requests per email every 10 minutes. After 5 wrong codes for an address in 15 minutes, confirming is refused for that address, even with the right code, until the 15 minutes pass. These wrong codes count together with the same address's platform sign-in, so they lock that sign-in for the same time.
 - Anonymous sessions have no cross-session continuity.
 - A link whose stored expiry cannot be read (a value written before validation existed) is treated as already expired: visitors get the expired notice and the owner's list shows it as expired, so it can be fixed or deleted.
 - Per-user memory requires email verification to be enabled.

@@ -22,6 +22,7 @@ import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields, type IntentKeyParams } from "./intent_key.js";
+import { toolFailed } from "../audit.js";
 
 export function createVoiceReplyTools(
   client: TrinityClient,
@@ -136,40 +137,32 @@ export function createVoiceReplyTools(
         const apiClient = getClient(authContext);
 
         if (!params.text || params.text.trim().length === 0) {
-          return JSON.stringify({ delivered: false, error: "Text cannot be empty" }, null, 2);
+          return toolFailed(context, { delivered: false, error: "Text cannot be empty" });
         }
 
         // ent#700: one address (`to` or recipient_email) plus a channel, or neither.
         const hasAddress = Boolean(params.to || params.recipient_email);
         if ((params.to && params.recipient_email) || hasAddress !== Boolean(params.channel)) {
-          return JSON.stringify(
-            {
+          return toolFailed(context, {
               delivered: false,
               fallback_to_text: true,
               error:
                 "Address a voice note with ONE of `to` or recipient_email, plus channel — or pass " +
                 "none of them to reply in the current conversation.",
-            },
-            null,
-            2
-          );
+            });
         }
         if ((params.idempotency_key || params.idempotency_ttl !== undefined) && !hasAddress) {
-          return JSON.stringify(
-            {
+          return toolFailed(context, {
               delivered: false,
               fallback_to_text: true,
               error: "idempotency_key applies to an addressed voice note: pass `to` or recipient_email, plus channel.",
-            },
-            null,
-            2
-          );
+            });
         }
 
         // #2392: header first, param fallback; the backend needs one to find the channel.
         const executionId = resolveExecutionId(authContext, params.execution_id);
         if (!executionId) {
-          return JSON.stringify({ delivered: false, error: "execution_id is required", fallback_to_text: true }, null, 2);
+          return toolFailed(context, { delivered: false, error: "execution_id is required", fallback_to_text: true });
         }
 
         try {
@@ -210,19 +203,11 @@ export function createVoiceReplyTools(
           console.error(`[send_voice_reply] Error: ${errorMessage}`);
 
           if (errorMessage.includes("409")) {
-            return JSON.stringify(
-              { delivered: false, in_progress: true, error: "A voice note for this turn is already being sent." },
-              null,
-              2
-            );
+            return toolFailed(context, { delivered: false, in_progress: true, error: "A voice note for this turn is already being sent." });
           }
           // 404 (agent not found / voice not available), 403, 422 (non-channel turn),
           // 503 (no key) all mean "can't speak" — the agent should reply with text.
-          return JSON.stringify(
-            { delivered: false, fallback_to_text: true, error: errorMessage },
-            null,
-            2
-          );
+          return toolFailed(context, { delivered: false, fallback_to_text: true, error: errorMessage });
         }
       },
     },

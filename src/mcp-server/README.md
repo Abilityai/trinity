@@ -99,7 +99,8 @@ All key usage is tracked with timestamps and request counts.
 |------|-------------|
 | `list_agents` | List all agents with status |
 | `get_agent` | Get specific agent details |
-| `create_agent` | Create a new agent |
+| `create_agent` | Create a new agent (optionally naming its `runtime` and `runtime_model`) |
+| `list_runtimes` | List the runtimes a new agent can be created on, what each needs, and the instance default |
 | `delete_agent` | Remove an agent |
 | `start_agent` | Start a stopped agent |
 | `stop_agent` | Stop a running agent |

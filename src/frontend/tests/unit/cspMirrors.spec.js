@@ -83,13 +83,13 @@ describe('CSP mirrors — dev (vite.config.js) and prod (security-headers.conf)'
     const unsafe = (map) => Object.entries(map)
       .flatMap(([d, sources]) => sources.filter((s) => s.startsWith("'unsafe-")).map((s) => `${d} ${s}`))
       .sort()
-    // Dev keeps Vite's HMR allowances on script-src; prod keeps inline styles only.
-    expect(unsafe(DEV)).toEqual([
-      "script-src 'unsafe-eval'",
-      "script-src 'unsafe-inline'",
-      "style-src 'unsafe-inline'",
-    ])
+    // Both copies keep inline styles only; script-src carries no 'unsafe-' source.
+    expect(unsafe(DEV)).toEqual(["style-src 'unsafe-inline'"])
     expect(unsafe(PROD)).toEqual(["style-src 'unsafe-inline'"])
+  })
+
+  it('script-src is identical in both copies', () => {
+    expect(DEV['script-src']).toEqual(PROD['script-src'])
   })
 
   it('Permissions-Policy still denies payment in both copies (TD-6)', () => {

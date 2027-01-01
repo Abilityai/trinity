@@ -562,6 +562,59 @@ class TestApiKeysOnChange:
         assert self._active(api, theirs)
 
 
+class TestAppSignInsOnChange:
+    """A person's sign-ins from apps (abilityai/trinity-enterprise#1752) outlive a
+    password like their keys do, so the same choice ends them."""
+
+    def _change(self, api, monkeypatch, ended, revoke=True, current=OLD):
+        from services import mcp_sign_in_gate as gate
+        asked = []
+
+        class Module:
+            def end_for_user(self, user_id):
+                asked.append(user_id)
+                if isinstance(ended, Exception):
+                    raise ended
+                return ended
+        monkeypatch.setattr(gate, "_provider", Module())
+        name = _admin(api.db)
+        client, _ = api.as_(name)
+        answer = client.put("/api/users/me/password", json={
+            "current_password": current, "new_password": NEW, "revoke_api_keys": revoke})
+        return answer, asked, api.db.get_user_by_username(name)["id"]
+
+    def test_opting_in_ends_them_and_says_how_many(self, api, monkeypatch):
+        answer, asked, user_id = self._change(api, monkeypatch, ended=2)
+        assert answer.status_code == 200 and asked == [user_id]
+        assert answer.json()["apps_disconnected"] == 2
+        assert api.audit.await_args_list[-1].kwargs["details"]["apps_disconnected"] == 2
+
+    def test_without_opting_in_they_stay(self, api, monkeypatch):
+        answer, asked, _ = self._change(api, monkeypatch, ended=2, revoke=False)
+        assert asked == [] and answer.json()["apps_disconnected"] == 0
+
+    @pytest.mark.parametrize("revoke", [False, True])
+    def test_the_ones_that_still_work_are_counted(self, api, monkeypatch, revoke):
+        """trinity-enterprise#1753: asked after any were ended."""
+        from services import mcp_sign_in_gate as gate
+        monkeypatch.setattr(gate, "count_for_user", lambda _uid: 3)
+        answer, _, _ = self._change(api, monkeypatch, ended=2, revoke=revoke)
+        assert answer.status_code == 200 and answer.json()["apps_connected"] == 3
+
+    def test_a_module_that_cannot_count_does_not_fail_the_change(self, api, monkeypatch):
+        answer, _, _ = self._change(api, monkeypatch, ended=2, revoke=False)
+        assert answer.status_code == 200 and answer.json()["apps_connected"] is None
+
+    def test_a_refused_change_ends_nothing(self, api, monkeypatch):
+        answer, asked, _ = self._change(api, monkeypatch, ended=2, current="Wrong-Passw0rd-1!")
+        assert answer.status_code == 400 and asked == []
+
+    def test_a_fault_is_said_not_hidden_and_the_change_stands(self, api, monkeypatch):
+        answer, _, _ = self._change(api, monkeypatch, ended=RuntimeError("no"))
+        assert answer.status_code == 200 and answer.json()["access_token"]
+        assert answer.json()["apps_disconnected"] is None
+
+
 # =============================================================================
 # Session cutoff edges
 # =============================================================================

@@ -54,6 +54,9 @@ def _db(monkeypatch):
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u == "owner")
     monkeypatch.setattr(dep.db, "can_user_access_agent", lambda u, a: (u, a) in ACCESS)
     monkeypatch.setattr(dep, "agent_may_reach", lambda *a, **k: True)
+    # trinity-enterprise#1844: both agents are the key owner's by record, so
+    # outside a shared person's turn the key keeps the full view of CALLEE.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
     monkeypatch.setattr(dep.db, "get_running_turn_attribution",
                         lambda agent: [dict(vars(EXECUTIONS["e-mate"]), id="e-mate")] if agent == CALLER else [])
 

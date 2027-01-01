@@ -15,8 +15,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   OpenCode reads. It pins sharing off, the providers a turn may load, each
   provider's driver and endpoint, and the turn's own primary agent (a fresh
   random name each attempt) with the turn's denies on it, and switches
-  snapshots off on a turn that denies a tool. Rules on the agent
-  that runs a turn are evaluated after every config ``permission``, so a
+  snapshots and OpenCode's session-title call off on every turn. Rules on
+  the agent that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
   tool. The command a turn runs is pinned there too, with the platform's own
   template, so no workspace layer can replace it.
@@ -76,7 +76,10 @@ re-check each fact on the new version:
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
-  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set.
+  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set;
+* a new session's first step asks the built-in ``title`` agent for a title
+  (``session/prompt.ts``), with a model call of its own, unless a config sets
+  that agent's ``disable``, which removes it (``agent/agent.ts``).
 """
 from __future__ import annotations
 
@@ -101,6 +104,15 @@ logger = logging.getLogger(__name__)
 
 #: The OpenCode version the facts above were read at.
 VERIFIED_OPENCODE_VERSION = "1.18.32"
+
+#: OpenCode's built-in agent that names a new session. On a session's first
+#: step it makes a model call of its own, on the provider's small model
+#: (``claude-haiku-4-5`` on Anthropic) or else the turn's model, and the turn
+#: reports neither its tokens nor its cost. The top layer disables it, so a
+#: turn makes only the model calls the owner chose; sessions keep OpenCode's
+#: default title (``New session - <time>``), which Trinity never reads
+#: (trinity-enterprise#1387).
+TITLE_AGENT = "title"
 
 #: Places the pinned OpenCode starts a program or loads code of its own accord
 #: (paths under ``packages/opencode/src`` or ``packages/core/src``), and what
@@ -264,8 +276,10 @@ _FRONTMATTER_READ_BYTES = 65536
 _DB_BUSY_TIMEOUT_SEC = 2.0
 # What the owner can do about each kind of refusal.
 _FIX_LOADING = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
-_FIX_PROVIDER = ("Remove it, and declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env: "
-                 "Trinity sets OpenCode's providers for each turn.")
+_FIX_PROVIDER = ("Remove it: Trinity sets OpenCode's providers for each turn. A provider's key and models "
+                 "go in the agent's .env (OPENCODE_PROVIDER_<ID>_API_KEY, _MODELS); its address is not "
+                 "taken from the agent's files: the agent's owner sets it under the agent's "
+                 "Settings -> General -> Your own model provider.")
 _FIX_SETTING = "Remove it: a workspace OpenCode config holds only the settings Trinity's runtime docs list."
 _FIX_SKILLS = "Remove it, and keep skills in ~/.claude/skills, ~/.agents/skills or ~/.opencode/skills."
 _FIX_OFF = "Set it to false or remove it: a turn does not start formatters or language servers from the workspace."
@@ -314,9 +328,27 @@ def protect_substitutions(text: str) -> str:
     return text.replace("{env:", "{\\u0065nv:").replace("{file:", "{\\u0066ile:")
 
 
+# trinity-enterprise#1350: the one reference OpenCode is meant to resolve. The
+# marker is random per process and never written anywhere, so no text a person
+# or an agent supplies can carry it.
+_REFERENCE_MARK = f"trinity-env-reference-{secrets.token_hex(16)}:"
+_REFERENCE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+_REFERENCE_RE = re.compile(re.escape(_REFERENCE_MARK) + f"({_REFERENCE_NAME_RE.pattern})")
+
+
+def env_reference(name: str) -> str:
+    """A value that :func:`dumps` writes as OpenCode's live ``{env:name}``, so a
+    config can point at a secret without holding it."""
+    if not _REFERENCE_NAME_RE.fullmatch(name):
+        raise ValueError("not an environment variable name")
+    return _REFERENCE_MARK + name
+
+
 def dumps(document: Mapping[str, object], **kwargs) -> str:
-    """``json.dumps`` followed by :func:`protect_substitutions`."""
-    return protect_substitutions(json.dumps(document, **kwargs))
+    """``json.dumps`` followed by :func:`protect_substitutions`; only an
+    :func:`env_reference` value is then written as a live reference."""
+    text = protect_substitutions(json.dumps(document, **kwargs))
+    return _REFERENCE_RE.sub(r"{env:\1}", text)
 
 
 # ---------------------------------------------------------------------------
@@ -411,11 +443,16 @@ def top_layer(
     commands: Optional[Mapping[str, object]],
     env: Mapping[str, str],
     command_name: Optional[str] = None,
+    managed: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, object]:
     """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
 
     OpenCode validates each config layer on its own, so a command entry here
     carries its template; only the command this turn runs is pinned.
+
+    ``managed`` (trinity-enterprise#1350), on a managed model source only: its
+    ``provider``, ``model`` and ``small_model``. That provider is then the whole
+    provider map and the only one enabled, so no other payer can be reached.
     """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
@@ -430,11 +467,20 @@ def top_layer(
         "autoupdate": False,
         "enabled_providers": enabled_providers(model, providers, env),
         "provider": provider_pins(providers, env),
-        "agent": {turn_agent: agent},
+        "agent": {turn_agent: agent, TITLE_AGENT: {"disable": True}},
     }
-    if denies:
-        # A turn that denies a tool takes no workspace snapshots.
-        document["snapshot"] = False
+    if managed is not None:
+        document["enabled_providers"] = sorted(managed["provider"])
+        document["disabled_providers"] = []  # a workspace value would stop every turn
+        document.update(managed)
+    # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
+    # hashes and stores every untracked workspace file before the first model
+    # call and again after every step, for an undo Trinity never offers, so the
+    # silent window before a turn's first output grew with the workspace
+    # (measured on 1.18.32: 2.3 s for an empty workspace, 34-99 s for 50,000
+    # small untracked files on a cold state folder) and the workspace was
+    # copied into the agent's own scratch space.
+    document["snapshot"] = False
     entry = (commands or {}).get(command_name) if command_name else None
     template = entry.get("template") if isinstance(entry, Mapping) else None
     if isinstance(template, str):

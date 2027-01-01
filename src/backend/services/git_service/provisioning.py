@@ -336,7 +336,7 @@ async def reserve_and_generate_instance_id(
     github_repo: str,
     source_branch: str = "main",
     source_mode: bool = False,
-    sync_paths: Optional[List[str]] = None,
+    sync_paths: Optional[List[str]] = None, via_token_provider: bool = False,
 ) -> Tuple[str, str]:
     """Atomically reserve a fresh working branch for an agent.
 
@@ -387,7 +387,7 @@ async def reserve_and_generate_instance_id(
                 instance_id=instance_id,
                 sync_paths=sync_paths,
                 source_branch=source_branch,
-                source_mode=source_mode,
+                source_mode=source_mode, via_token_provider=via_token_provider,
             )
         except IntegrityError as exc:
             last_error = exc
@@ -586,7 +586,7 @@ async def initialize_git_in_container(
     for cmd, required in setup_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("timed_out"):
@@ -633,7 +633,7 @@ async def initialize_git_in_container(
     for cmd in commit_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("exit_code", 0) != 0:
@@ -659,7 +659,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S,
             )
             if result.get("exit_code", 0) != 0:
@@ -687,7 +687,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S
             )
             if result.get("exit_code", 0) != 0:

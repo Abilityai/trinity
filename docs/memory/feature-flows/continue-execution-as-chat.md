@@ -570,8 +570,12 @@ Claude Code may clean up old session files. If resume fails:
    `claude_session_id`, so on a **shared** agent one operator could read a peer's session id
    and resume their private conversation. The `POST /api/agents/{name}/task` resume path now
    authorizes ownership via `db.resume_session_belongs_to_user(agent, session_id, user_id)` —
-   the session id must belong to an execution **this user** triggered on **this agent** (admin
-   bypasses, mirroring the Session tab). A foreign/unknown id returns **404** (enumeration-safe,
+   **every** execution on **this agent** that carries the session id must be one **this user**
+   triggered, and at least one must exist (admin bypasses, mirroring the Session tab). One
+   execution of the caller is not enough (trinity-enterprise#1837): the plain chat route used
+   to give every caller an execution under the one conversation the agent kept, so each of
+   them could resume what the others wrote. An execution that names nobody counts as someone
+   else's. A foreign/unknown id returns **404** (enumeration-safe,
    never confirming the id exists); the `dispatched`/`dispatched_async` #1083 sentinels return
    **400**. The gate keys on the resume id's presence, **not** on the spoofable `X-Source-Agent`
    header. See `routers/chat.py` (gate) + `db/schedules.py::resume_session_belongs_to_user`.

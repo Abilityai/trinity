@@ -372,6 +372,7 @@ NO_TRINITY_CREDENTIAL = {
     "routers/mcp_auth.py::verify_inline_login": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/mcp_auth.py::inline_playbooks": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/mcp_auth.py::inline_chat": OTHER_CREDENTIAL + " (X-Internal-Secret)",
+    "routers/mcp_auth.py::inline_chat_receipt": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/slack.py::handle_slack_event": OTHER_CREDENTIAL + " (Slack request signature)",
     "routers/slack.py::slack_oauth_callback": OTHER_CREDENTIAL + " (OAuth state)",
     "routers/telegram.py::handle_telegram_webhook": OTHER_CREDENTIAL + " (webhook secret)",
@@ -391,6 +392,11 @@ NO_TRINITY_CREDENTIAL = {
     "client_portal/router.py::portal_auth_verify": OTHER_CREDENTIAL + " (emailed code)",
     "main.py::health_check": UNAUTHENTICATED,
     "main.py::readiness_check": UNAUTHENTICATED,
+    # ent#1912: the one-time connect code is the credential. It is issued only
+    # to a signed-in session, and trading it mints exactly one `user` key owned
+    # by the person who issued it (scope and owner never read from the body).
+    "routers/mcp_connect.py::exchange_connect_code": OTHER_CREDENTIAL + " (one-time connect code)",
+    "routers/mcp_connect.py::connect_instructions": UNAUTHENTICATED + " (static connect steps; no secret)",
 }
 
 # Never-grantable families, through their real routes with a real agent and

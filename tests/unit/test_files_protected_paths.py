@@ -493,7 +493,9 @@ def test_the_agent_receives_the_path_that_was_checked(monkeypatch, fn, path, for
     monkeypatch.setattr(files, "agent_http_request", sent)
 
     assert _call(fn, path) == {"success": True}
-    assert sent.await_args.kwargs["params"] == {"path": forwarded}
+    # trinity-enterprise#1637: the caller's tier travels with it, for the
+    # folders only the agent server can see a link leading into.
+    assert sent.await_args.kwargs["params"] == {"path": forwarded, "tier": "owner"}
 
 
 # ---- ent#819: the owner-tier read set and the write list -----------------------
@@ -505,8 +507,13 @@ _EXPECTED_READ_ONLY = (
     # ent#820 review: fixed-name credential files a share holder must not read
     ".netrc", ".git-credentials", ".docker/config.json", ".config/gh/hosts.yml",
     ".gemini/oauth_creds.json",
+    ".codex/auth.json", ".codex/.credentials.json",   # trinity-enterprise#1901
     # ent#926: on-disk conversation history is owner-tier read
-    ".claude/projects/*.jsonl", ".claude/history.jsonl", ".codex/sessions/*", ".gemini/tmp/*/chats/*",
+    ".claude/projects/*.jsonl", ".claude/history.jsonl", ".codex/sessions/*",
+    # trinity-enterprise#1845: typed prompts, and all the Gemini CLI stores
+    ".codex/history.jsonl", ".gemini/tmp/*",
+    # trinity-enterprise#1863: OpenCode's runtime folder
+    ".tmp/opencode/*",
     # ent#949: registry/upload/sync/Terraform tokens and shell history — owner
     # tier to read, still owner-writable.
     ".npmrc", ".pypirc", ".config/rclone/rclone.conf",

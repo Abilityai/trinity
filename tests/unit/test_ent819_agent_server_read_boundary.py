@@ -148,7 +148,7 @@ def test_preview_serves_a_regular_file_inline(home):
     assert r.content == b"\x89PNG\r\n\x1a\nDATA"
     assert r.headers["content-type"] == "image/png"
     assert r.headers["content-length"] == str(len(b"\x89PNG\r\n\x1a\nDATA"))
-    assert r.headers["content-disposition"] == 'inline; filename="pic.png"'
+    assert r.headers["content-disposition"] == "inline; filename=\"pic.png\"; filename*=UTF-8''pic.png"
 
 
 @pytest.mark.parametrize("route", ["/api/files/download", "/api/files/preview"])

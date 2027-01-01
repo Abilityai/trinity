@@ -76,14 +76,15 @@ _TEST_INCIDENTAL_NAMES = ("time", "to_utc_iso", "OPTIONS_DROPPED_MARKER", "logge
 # O2 (G4): the collaborators, bound once, in `deps`. Absent from the package, so a
 # stale `monkeypatch.setattr(oqs, "db", …)` raises instead of patching a copy.
 _COLLABORATORS = frozenset({"db", "_queue_db", "principal_reach", "get_breaker_redis",
-                            "ask_service", "AgentClient", "_audit_sync"})
+                            "ask_service", "AgentClient", "_audit_sync", "off_loop"})
 # `deps` also binds its O4 logger, which is not a collaborator.
 _DEPS_LOGGING = frozenset({"logging", "logger"})
 # A submodule may never be named like these: importing it would rebind the
 # package attribute, and a stale `monkeypatch.setattr(oqs, "db", …)` would then
 # patch a module object nobody reads instead of raising.
 _RESERVED_ATTRS = ("operator_queue_service", "logger", "db", "_queue_db", "principal_reach",
-                   "get_breaker_redis", "ask_service", "AgentClient", "_audit_sync", "rate_limiter")
+                   "get_breaker_redis", "ask_service", "AgentClient", "_audit_sync", "off_loop",
+                   "rate_limiter")
 
 
 def _module(mod: str):

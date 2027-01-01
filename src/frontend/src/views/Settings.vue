@@ -223,6 +223,7 @@
                reversible. Admin-only (General tab), visible in every edition. -->
           <div v-if="activeTab === 'general'" class="mb-6">
             <TelemetrySharingPanel />
+            <ProductAnalyticsNote class="mt-3" />
           </div>
 
           <!-- trinity-enterprise#1022 — retrieval memory. OSS-core, default-off;
@@ -1025,7 +1026,7 @@
                         Failed: {{ githubPatPropagation.failed.map(a => a.agent_name).join(', ') }}
                       </div>
                       <div v-if="githubPatPropagation.skipped.length" class="mt-1 text-gray-500 dark:text-gray-400">
-                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : 'no GITHUB_PAT'})`).join(', ') }}
+                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : a.status === 'skipped_app_working_branch' ? 'GitHub App working branch, never gets the platform PAT' : 'no GITHUB_PAT'})`).join(', ') }}
                       </div>
                     </template>
                   </div>
@@ -1326,6 +1327,9 @@
                extracted to components/settings/SubscriptionsPanel.vue (partial
                paydown of #717/#1030; the section owns its own data loads). -->
           <SubscriptionsPanel v-if="activeTab === 'integrations'" />
+
+          <!-- The model provider behind OpenCode agents (trinity-enterprise#1383). -->
+          <OpenCodeProviderPanel v-if="activeTab === 'integrations'" />
 
           <!-- Calls between Trinity instances (abilityai/trinity-enterprise#862):
                the AAuth switch + issuer, and the outbound A2A endpoint registry. -->
@@ -1853,6 +1857,9 @@ Example:
             </div>
           </div>
 
+          <!-- trinity-enterprise#1753: a second MCP address, for claude.ai -->
+          <ClaudeAddressPanel v-if="activeTab === 'mcp-keys' && isAdmin && enterpriseStore.isEntitled('mcp_sign_in')" />
+
           <!-- GitHub Templates Section (TMPL-001) -->
           <div v-if="activeTab === 'agents'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -1983,6 +1990,9 @@ Example:
             </div>
           </div>
 
+          <!-- The runtime a new agent gets when nothing names one (trinity-enterprise#1383). -->
+          <DefaultRuntimePanel v-if="activeTab === 'agents'" />
+
           <!-- Template Registry (TMPL-002, trinity-enterprise#14). Its own file
                so this view's raw-color count cannot move; the tag adds none. -->
           <TemplateRegistryPanel v-if="activeTab === 'agents'" />
@@ -2034,6 +2044,8 @@ Example:
               <!-- trinity-enterprise#1068: a system apply's failed gate on a held
                    skill unassigns it; its own component, same reason. -->
               <ApplyUnassignOnFailedGateSetting />
+              <!-- trinity-enterprise#1859: OpenCode agents' core tool list; its own component, same reason. -->
+              <OpenCodeCoreToolListSetting />
             </div>
           </div>
 
@@ -2370,13 +2382,17 @@ import {
 } from '../utils/retentionFields'
 import OperatorQueueAgingSetting from '../components/settings/OperatorQueueAgingSetting.vue'
 import ApplyUnassignOnFailedGateSetting from '../components/settings/ApplyUnassignOnFailedGateSetting.vue'
+import OpenCodeCoreToolListSetting from '../components/settings/OpenCodeCoreToolListSetting.vue'
 import { describeSttCapability, describeSttLastFailure } from '../utils/sttCapability'
 import { useEnterpriseStore } from '../stores/enterprise'
 import NavBar from '../components/NavBar.vue'
 import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
+import OpenCodeProviderPanel from '../components/settings/OpenCodeProviderPanel.vue'
+import DefaultRuntimePanel from '../components/settings/DefaultRuntimePanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import ClaudeAddressPanel from '../components/settings/ClaudeAddressPanel.vue'
 import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'
@@ -2389,6 +2405,8 @@ import CredentialVaultPanel from '../components/settings/CredentialVaultPanel.vu
 import SkillRunnerPanel from '../components/settings/SkillRunnerPanel.vue'
 import ActivationFunnelPanel from '../components/settings/ActivationFunnelPanel.vue'
 import TelemetrySharingPanel from '../components/settings/TelemetrySharingPanel.vue'
+import ProductAnalyticsNote from '../components/settings/ProductAnalyticsNote.vue'
+import { track } from '../utils/productAnalytics'
 import RetrievalMemoryPanel from '../components/settings/RetrievalMemoryPanel.vue'
 import FirstRunRerunPanel from '../components/settings/FirstRunRerunPanel.vue'
 import OperatorIntakePanel from '../components/settings/OperatorIntakePanel.vue'
@@ -2519,6 +2537,8 @@ const { activeTab, selectTab } = useQueryTab({
   defaultTab: DEFAULT_TAB,
   pushTab: (id) => router.push({ query: { ...route.query, tab: id } }),
 })
+// trinity-enterprise#1872: which part of Settings was opened (the tab id only)
+watch(activeTab, (tab) => track('settings_opened', { tab }), { immediate: true })
 
 // Email whitelist state (Phase 12.4)
 const emailWhitelist = ref([])

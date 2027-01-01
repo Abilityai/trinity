@@ -36,6 +36,7 @@ from services.agent_auth import derive_agent_token
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import get_anthropic_api_key
 from services.agent_service.helpers import check_base_image_state, check_pull_mode_env_matches
+from services.agent_service.helpers import check_agent_mcp_key_matches
 from services.agent_service.pull_mode import apply_pull_mode_env
 from services.pull_pilot import is_pull_pilot_agent
 from services.agent_service.lifecycle import (
@@ -367,14 +368,14 @@ class SystemAgentService:
         agent_mcp_key = None
         trinity_mcp_url = os.getenv('TRINITY_MCP_URL', 'http://mcp-server:8080/mcp')
         try:
+            # #4239: system-scoped in the INSERT itself, never agent-scoped first.
             agent_mcp_key = db.create_agent_mcp_api_key(
                 agent_name=SYSTEM_AGENT_NAME,
                 owner_username=owner,
-                description="Auto-generated system agent MCP key"
+                description="Auto-generated system agent MCP key",
+                scope="system",
             )
             if agent_mcp_key:
-                # Update the key to have system scope
-                self._set_system_scope(agent_mcp_key.id)
                 logger.info(f"Created system-scoped MCP API key for system agent: {agent_mcp_key.key_prefix}...")
         except Exception as e:
             logger.warning(f"Failed to create MCP API key for system agent: {e}")
@@ -700,19 +701,29 @@ class SystemAgentService:
             )
             if container is None or getattr(container, "status", None) != "running":
                 return  # the create / cold-start path bakes the env itself
-            if check_pull_mode_env_matches(container, SYSTEM_AGENT_NAME):
+            pull_ok = check_pull_mode_env_matches(container, SYSTEM_AGENT_NAME)
+            # #4239: the worker polls with TRINITY_MCP_API_KEY. An empty or
+            # unrecognised key runs no pool while MCP tools still work off
+            # .mcp.json, so the container looks healthy. Read-only check.
+            key_ok = check_agent_mcp_key_matches(container, SYSTEM_AGENT_NAME)
+            if pull_ok and key_ok:
                 self._clear_alert("system_agent_pull_drift")
                 return
+            cause = (
+                "its running container predates that and has no pull worker"
+                if not pull_ok else
+                "its running container has no usable TRINITY_MCP_API_KEY, so the "
+                "pull worker cannot authenticate"
+            )
             from services import platform_alerts
             outcome = platform_alerts.observe(
                 SYSTEM_AGENT_NAME, "system_agent_pull_drift", SYSTEM_AGENT_NAME,
                 priority="high",
                 title="System agent is piloted but runs no pull worker",
                 question=(
-                    f"{SYSTEM_AGENT_NAME} is in PULL_MODE_PILOT_AGENTS, but its "
-                    f"running container predates that and has no pull worker. "
+                    f"{SYSTEM_AGENT_NAME} is in PULL_MODE_PILOT_AGENTS, but {cause}. "
                     f"Its turns wait on the queue until it is restarted "
-                    f"(POST /api/system-agent/restart)."
+                    f"(POST /api/system-agent/restart), which also re-bakes its key."
                 ),
                 context={"agent_name": SYSTEM_AGENT_NAME, "detected_at": utc_now_iso()},
             )
@@ -752,19 +763,6 @@ class SystemAgentService:
             context={"agent_name": SYSTEM_AGENT_NAME, "detected_at": ts},
         )
         logger.warning("system-agent start-failure alarm (%s): %s", outcome, reason)
-
-    def _set_system_scope(self, key_id: str):
-        """Update MCP key to have system scope (bypasses permissions)."""
-        from sqlalchemy import update
-        from db.engine import get_engine
-        from db.tables import mcp_api_keys
-
-        with get_engine().begin() as conn:
-            conn.execute(
-                update(mcp_api_keys)
-                .where(mcp_api_keys.c.id == key_id)
-                .values(scope="system")
-            )
 
 
 # Global service instance

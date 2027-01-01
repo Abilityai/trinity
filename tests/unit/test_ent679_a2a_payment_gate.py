@@ -266,8 +266,8 @@ class _Verify:
 
 
 class _Settle:
-    def __init__(self, success=True, error=None):
-        self.success, self.error = success, error
+    def __init__(self, success=True, error=None, outcome=None):
+        self.success, self.error, self.outcome = success, error, outcome
         self.tx_hash = "0xtx" if success else None
         self.remaining_balance = "41" if success else None
         self.credits_redeemed = "2" if success else None
@@ -765,6 +765,23 @@ class TestPaidSend:
             "code": "settle_retry_needed", "reason": "facilitator 503"}
         assert a2a_protocol.X402_RECEIPTS_KEY not in meta
         assert "settle_failed" in [row["action"] for row in client.state["payment_log"]]
+
+    def test_an_unknown_settle_is_named_and_not_called_retryable(self, client):
+        """#1408: the payer may have been charged and a retry will not settle
+        again, so the code says so instead of `settle_retry_needed`."""
+        client.state["settle"] = _Settle(
+            success=False, error="Settlement timed out; the outcome is unknown",
+            outcome="unknown")
+        meta = _payment_meta(_task_of(_send(client, payload=_payload())))
+        assert meta[a2a_protocol.X402_ERROR_KEY]["code"] == "settle_unknown"
+        assert "settle_unknown" in [row["action"] for row in client.state["payment_log"]]
+
+    def test_a_final_refusal_is_not_called_retryable(self, client):
+        """#1408: a refusal that consumed a v3 token is a final unpaid turn."""
+        client.state["settle"] = _Settle(
+            success=False, error="Cannot order plan", outcome="token_spent")
+        meta = _payment_meta(_task_of(_send(client, payload=_payload())))
+        assert meta[a2a_protocol.X402_ERROR_KEY]["code"] == "settle_refused"
 
     def test_a_concurrent_settle_is_named_as_in_progress(self, client):
         client.state["settle"] = _Settle(

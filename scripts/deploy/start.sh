@@ -1828,7 +1828,7 @@ fi
 # first, even on a refusal: the copy command needs the file to render. An existing
 # non-empty DATABASE_URL is a decision already made and is never touched.
 ensure_database() {
-    local data_path url_set=0 url="" allow has_sqlite=0 password
+    local data_path url_set=0 url="" has_sqlite=0 password
     data_path="${TRINITY_DATA_PATH:-$(env_value TRINITY_DATA_PATH)}"
     data_path="${data_path:-./trinity-data}"
 
@@ -1859,18 +1859,12 @@ ensure_database() {
     fi
     [ -z "$url" ] || return 0
 
-    allow="${TRINITY_ALLOW_SQLITE:-$(env_value TRINITY_ALLOW_SQLITE)}"
     if [ "$HOSTED" = "1" ]; then
         [ -s "${data_path}/trinity.db" ] && [ ! -e "${data_path}/trinity.db.copied-to-postgres" ] && has_sqlite=1
     else
         dev_volume_needs_copy && has_sqlite=1
     fi
 
-    if [ "$url_set" = "1" ] && [ "$allow" = "1" ]; then
-        echo "⚠️  This install runs on SQLite, which reached end-of-support on 2026-09-01 and"
-        echo "    leaves Trinity in a later release. Move it: docs/migrations/SQLITE_TO_POSTGRES.md"
-        return 0
-    fi
     if [ "$url_set" = "1" ] || [ "$has_sqlite" = "1" ]; then
         echo "❌ Refusing to start: SQLite reached end-of-support on 2026-09-01." >&2
         if [ "$has_sqlite" = "1" ]; then
@@ -1888,9 +1882,6 @@ ensure_database() {
             fi
             echo "       docker compose ${COMPOSE_FILES[*]:-} run --rm backend python -m db.sqlite_to_postgres" >&2
             echo "   then re-run this script. Details: docs/migrations/SQLITE_TO_POSTGRES.md" >&2
-            echo "" >&2
-            echo "   To stay on SQLite for this release only, set both DATABASE_URL= (empty) and" >&2
-            echo "   TRINITY_ALLOW_SQLITE=1 in .env." >&2
         else
             echo "   DATABASE_URL is empty in .env, which selects SQLite. Remove that line to use" >&2
             echo "   the bundled PostgreSQL, or set a postgresql:// URL." >&2

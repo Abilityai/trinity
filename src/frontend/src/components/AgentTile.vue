@@ -158,7 +158,7 @@
     <div class="t-statrow">
       <span class="sucmini">
         <span class="slbl">Success</span>
-        <template v-if="hasTasks">
+        <template v-if="hasTasks && successRate !== null">
           <span class="sbar"><i :class="successClass" :style="{ width: successRate + '%' }"></i></span>
           <b :class="successClass">{{ successRate }}%</b>
         </template>
@@ -224,6 +224,7 @@ import AutonomyToggle from './AutonomyToggle.vue'
 import ScanlineReveal from './ScanlineReveal.vue'
 import { useNetworkStore } from '@/stores/network'
 import { useFleetGridStore } from '@/stores/fleetGrid'
+import { ratePercent } from '@/utils/successRate'
 
 /**
  * AgentTile (trinity-enterprise#47) — 384×216 landscape tile for the
@@ -519,7 +520,8 @@ const quietWords = computed(() => {
   const recent = Number.isFinite(made) && (props.now || Date.now()) - made < 14 * 86400000
   return recent ? 'Waiting for its first run' : 'No runs in 14 days'
 })
-const successRate = computed(() => Math.round(stats.value?.successRate || 0))
+// #5127: null while no run in the window has finished; the row then reads "—".
+const successRate = computed(() => ratePercent(stats.value?.successRate))
 const successClass = computed(() =>
   successRate.value >= 90 ? 'ok' : successRate.value >= 50 ? 'mid' : 'bad'
 )

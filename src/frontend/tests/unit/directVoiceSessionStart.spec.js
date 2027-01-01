@@ -86,6 +86,116 @@ async function promptOpen(call) {
   return { sock, mic, started }
 }
 
+// #5089: the call was ended while its start request was still out. The late answer
+// must not open a socket or the microphone for a call nobody is on.
+describe('a Direct call ended while it is still connecting', () => {
+  it('a start answer that arrives after the call was ended opens nothing', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    expect(call.active.value).toBe(true)
+    await call.stop({ flush: false })
+    expect(call.active.value).toBe(false)
+    request.resolve(START)
+    await flush()
+    expect(await started).toBe(null)                 // ended by the person: not a failure
+    expect(FakeVoiceSocket.instances.length).toBe(0)
+    expect(audio.micStarts.length).toBe(0)
+    expect(call.active.value).toBe(false)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('a start that fails after the call was ended reports nothing', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    await call.stop({ flush: false })
+    request.reject({ response: { status: 503, data: { detail: 'voice_unavailable' } } })
+    await flush()
+    expect(await started).toBe(null)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('ended before the server admits it: a late auth_ok starts no microphone', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    request.resolve(START)
+    await flush()
+    const sock = FakeVoiceSocket.instances.at(-1)
+    sock.open()
+    void call.stop({ flush: false })                 // the person leaves before admission
+    sock.serverSends({ type: 'auth_ok' })
+    await flush()
+    expect(audio.micStarts.length).toBe(0)
+    expect(await started).toBe(null)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('ended while the mic prompt is open: the grant that lands later is released', async () => {
+    const call = useDirectVoiceSession()
+    const { mic, started } = await promptOpen(call)
+    void call.stop({ flush: false })
+    mic.resolve()
+    await flush()
+    expect(await started).toBe(null)
+    expect(audio.micStarts[0].stop).toHaveBeenCalledTimes(1)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('a denied microphone is still a failed start, with its reason (not an ended one)', async () => {
+    const call = useDirectVoiceSession()
+    const { sock, mic, started } = await promptOpen(call)
+    mic.reject(new Error('NotAllowedError'))
+    await flush()
+    expect(await started).toBe(false)
+    expect(call.error.value).toBe('Microphone access denied. Please allow microphone access and try again.')
+    expect(call.active.value).toBe(false)          // the stage closes at once, not after a timeout
+    expect(sock.sent.at(-1)).toEqual({ type: 'end' })
+  })
+
+  it('a call started right after a denied microphone is not ended by the first one\'s shutdown timer', async () => {
+    const call = useDirectVoiceSession()
+    const first = await promptOpen(call)
+    first.mic.reject(new Error('NotAllowedError'))
+    await flush()
+    expect(await first.started).toBe(false)
+
+    const request = deferred()
+    const second = call.startWith(() => request.promise)
+    request.resolve(START)
+    await flush()
+    const sock2 = FakeVoiceSocket.instances.at(-1)
+    sock2.open()
+    sock2.serverSends({ type: 'auth_ok' })
+    await flush()
+    expect(await second).toBe(true)
+
+    vi.advanceTimersByTime(6000)          // past the first call's wait for `saved`
+    await flush()
+    expect(call.active.value).toBe(true)
+    expect(sock2.closedByClient).toBe(false)
+  })
+
+  it('a second call started meanwhile is not touched by the first one\'s late answer', async () => {
+    const call = useDirectVoiceSession()
+    const first = deferred()
+    const second = deferred()
+    const a = call.startWith(() => first.promise)
+    await call.stop({ flush: false })
+    const b = call.startWith(() => second.promise)
+    first.resolve(START)
+    await flush()
+    expect(await a).toBe(null)
+    expect(FakeVoiceSocket.instances.length).toBe(0)
+    expect(call.active.value).toBe(true)            // the second call is still connecting
+    second.resolve(START)
+    await flush()
+    expect(FakeVoiceSocket.instances.length).toBe(1)
+    void b
+  })
+})
+
 describe('a Direct call whose mic prompt outlasts the connect timer', () => {
   it('still starts when the person allows the mic, and Stop then releases it', async () => {
     const call = useDirectVoiceSession()
@@ -163,7 +273,7 @@ describe('a mic grant that lands after the Direct start failed', () => {
     await flush()
 
     expect(audio.micStarts[0].stop).toHaveBeenCalledTimes(1)
-    expect(await first.started).toBe(false)
+    expect(await first.started).toBe(null)    // #5089: ended by the person, not a failed start
     expect(audio.micStarts[1].stop).not.toHaveBeenCalled()
     expect(sock2.closedByClient).toBe(false)
     expect(call.isActive.value).toBe(true)

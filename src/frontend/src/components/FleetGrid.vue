@@ -2,7 +2,7 @@
   <div
     ref="canvasEl"
     class="fleet-canvas"
-    :class="{ panning: isPanning }"
+    :class="{ panning: isPanning, 'gv-phone': phone }"
     :style="canvasStyle"
     @pointerdown="onCanvasPointerDown"
     @pointermove="onCanvasPointerMove"
@@ -33,8 +33,25 @@
               : 'Drag to move the whole department'"
             @pointerdown.stop.prevent="startZoneDrag(z, $event)"
           >
-            <span class="zname">{{ z.dept }}</span>
+            <span class="zname" :title="z.dept">{{ z.dept }}</span>
             <span class="zstat" title="Counts include only agents you can access">{{ z.count }} agent{{ z.count === 1 ? '' : 's' }} · {{ z.running }} running</span>
+            <!-- Taking an agent out of a department (#5325) is a deliberate
+                 two-step verb, never a side effect of a drag: the zone is a
+                 hull that follows its members, so a tile has no "outside" to
+                 be dragged to. Departments read from plain tags have no tag
+                 of their own to remove, so they offer none. -->
+            <button
+              v-if="!z.readOnly"
+              type="button"
+              class="zact"
+              :class="{ on: removeMode && removeMode.dept === z.dept }"
+              data-testid="zone-remove"
+              :aria-pressed="String(!!(removeMode && removeMode.dept === z.dept))"
+              :aria-label="`Remove agents from ${z.dept}`"
+              :title="`Take agents out of ${z.dept}: press, then click their tiles`"
+              @pointerdown.stop
+              @click.stop="startRemoveMode(z)"
+            >Remove agents</button>
           </div>
         </div>
       </template>
@@ -148,6 +165,8 @@
             linktarget: connectTarget === agent.name,
             blockdrag: zoneDrag && zoneDrag.memberSet.has(agent.name),
             arriving: arriving[agent.name]?.phase === 'landing',
+            removable: removeMembers && removeMembers.has(agent.name),
+            outside: removeMembers && !removeMembers.has(agent.name),
           }"
           :style="tileStyle(agent.name)"
           :data-arrival="arriving[agent.name]?.phase"
@@ -198,6 +217,7 @@
             dragging: draggingName === w.key,
             snapping: snappingName === w.key,
             locked: lockedName === w.key,
+            outside: !!removeMembers,
           }"
           :style="tileStyle(w.key)"
           :data-agent="w.key"
@@ -226,7 +246,8 @@
       </div>
     </div>
 
-    <!-- Zoom controls (bottom-left, Vue Flow-style) -->
+    <!-- Zoom controls (bottom-left, Vue Flow-style; on a phone top-left, with
+         the readout under them: the app's corner button has the bottom-left) -->
     <div class="gv-zoomctl">
       <button type="button" title="Zoom in" aria-label="Zoom in" @click="zoomStep(1.2)">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
@@ -311,8 +332,14 @@
     <!-- Assign-mode banner -->
     <div v-if="assignMode" class="gv-assignbanner">
       Adding agents to <b>{{ assignMode.dept }}</b> — click tiles to assign
-      <span class="cnt">{{ assignMode.count }} so far</span>
+      <span class="cnt">{{ assignMode.added.length }} so far</span>
       <button type="button" @click="endAssignMode">Done</button>
+    </div>
+    <!-- Remove-mode banner: same footprint and place as the assign banner;
+         the two modes never run together. -->
+    <div v-else-if="removeMode" class="gv-assignbanner" data-testid="remove-banner">
+      Removing agents from <b>{{ removeMode.dept }}</b> — click a tile to take it out
+      <button type="button" @click="endRemoveMode">Done</button>
     </div>
 
     <!-- The core pair landing on a fresh install (ent#1419): said, not shown half -->
@@ -322,7 +349,7 @@
 
     <!-- Empty state: zones on, none derivable. Not on a fresh install that has
          only what it came with (ent#1419): nothing there carries a department yet. -->
-    <div v-else-if="showZones && zones.length === 0 && placedAgents.length && !assignMode && !onlyWhatCame" class="gv-emptyzones">
+    <div v-else-if="showZones && zones.length === 0 && placedAgents.length && !assignMode && !removeMode && !onlyWhatCame" class="gv-emptyzones">
       <b>No departments yet.</b>
       <span>Zones appear when agents carry a department.</span>
       <button type="button" @click="openNewDept">New department</button>
@@ -343,7 +370,8 @@
       <button type="button" class="x" aria-label="Dismiss" @click="gridStore.dismissPersistNotice()">✕</button>
     </div>
 
-    <!-- Board-level legend: the activity chart's trigger colors, once -->
+    <!-- Board-level legend: the activity chart's trigger colors, once (on a
+         phone a row of its own above the app's corner button) -->
     <div class="gv-legend" title="Execution trigger types (14-day activity chart)">
       <span><i class="ls"></i>Scheduled</span>
       <span><i class="lm"></i>Manual · MCP</span>
@@ -381,7 +409,7 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment, GRID_PHONE_QUERY, phoneCornerVars } from '@/utils/gridOrg'
 import { useFirstRunStore } from '@/stores/firstRun'
 import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
@@ -414,6 +442,25 @@ const reducedMotion =
   typeof window !== 'undefined' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// Below 768 px the bottom-left of the screen belongs to the app's own corner
+// element (the assistant's button, or the getting-started steps), so the zoom
+// controls, the legend and the top banners are arranged around it. One answer
+// decides both what the scoped CSS draws (`gv-phone` and the positions, as
+// variables on the root) and which boxes the first view is fitted clear of
+// (`overlayObstacles`), so the two cannot disagree. Declared up here: setup's
+// own sync reaches `overlayObstacles` on a remount.
+const phoneQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(GRID_PHONE_QUERY)
+    : null
+const phone = ref(Boolean(phoneQuery?.matches))
+const PHONE_VARS = phoneCornerVars()
+function onPhoneChange(e) {
+  phone.value = Boolean(e.matches)
+  // The controls have moved: an automatic board is fitted again around them.
+  nextTick(measureCanvas)
+}
+
 // --- view state (world transform) ---
 const canvasEl = ref(null)
 const vz = ref(1)
@@ -431,6 +478,7 @@ const worldStyle = computed(() => ({
 const canvasStyle = computed(() => ({
   backgroundSize: `${DOT_GAP * vz.value}px ${DOT_GAP * vz.value}px`,
   backgroundPosition: `${vtx.value}px ${vty.value}px`,
+  ...(phone.value ? PHONE_VARS : null),
 }))
 
 // trinity-enterprise#1416: the person moved the view themselves (zoom or pan);
@@ -772,6 +820,11 @@ const {
   confirmNewDept,
   assignModeClick,
   endAssignMode,
+  removeMode,
+  removeMembers,
+  startRemoveMode,
+  endRemoveMode,
+  removeModeClick,
   orgToast,
   dismissToast,
   undoToast,
@@ -989,11 +1042,12 @@ function onTilePointerUp(e) {
     target.r !== home.r ||
     Math.abs(curX - originX) > 0.5 ||
     Math.abs(curY - originY) > 0.5
-  // Assign mode: a plain click (no movement) on a tile adds it to the new
-  // department instead of being a no-op.
-  if (!moved && assignMode.value) {
+  // Assign / remove mode: a plain click (no movement) on a tile adds it to,
+  // or takes it out of, the department instead of being a no-op. A drag is
+  // always only a move.
+  if (!moved && (assignMode.value || removeMode.value)) {
     cancelDrag()
-    assignModeClick(name)
+    orgModeClick(name)
     return
   }
 
@@ -1032,6 +1086,11 @@ function onTileTransitionEnd(name, e) {
   }
 }
 
+function orgModeClick(name) {
+  if (assignMode.value) assignModeClick(name)
+  else if (removeMode.value) removeModeClick(name)
+}
+
 // Keyboard reorder: arrows move a focused tile into free cells; moving
 // through a neighbor swaps.
 function onTileKeydown(e) {
@@ -1040,6 +1099,12 @@ function onTileKeydown(e) {
   const name = el.dataset.agent
   const p = layout.value[name]
   if (!p) return
+  // Assign / remove mode: Enter or Space on a focused tile is the click.
+  if ((e.key === 'Enter' || e.key === ' ') && (assignMode.value || removeMode.value)) {
+    e.preventDefault()
+    orgModeClick(name)
+    return
+  }
   let { c, r } = p
   if (e.key === 'ArrowLeft') c -= 1
   else if (e.key === 'ArrowRight') c += 1
@@ -1170,6 +1235,7 @@ function onOrgKeydown(e) {
   if (tilesMenuOpen.value) tilesMenuOpen.value = false
   else if (newDeptOpen.value) closeNewDept()
   else if (assignMode.value) endAssignMode()
+  else if (removeMode.value) endRemoveMode()
 }
 
 function resetToDefault() {
@@ -1239,7 +1305,7 @@ function overlayObstacles(vw, vh) {
     const r = el?.querySelector(q)?.getBoundingClientRect?.()
     if (box && r && r.width > 0 && r.height > 0) measured.push({ x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height })
   }
-  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh)
+  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh, { phone: phone.value })
 }
 
 // trinity-enterprise#1416: an automatic board stays fitted to the window — as
@@ -1270,6 +1336,7 @@ onMounted(() => {
   // Wheel needs passive:false to preventDefault page scroll.
   canvasEl.value.addEventListener('wheel', onWheel, { passive: false })
   window.addEventListener('keydown', onOrgKeydown)
+  phoneQuery?.addEventListener?.('change', onPhoneChange)
   // A debounced layout write must survive the tab going away (ent#413). Its
   // own listener, not the store's visibility poll hook, which `stopPolling`
   // tears down.
@@ -1299,6 +1366,7 @@ onBeforeUnmount(() => {
   clearTimeout(snapFallbackTimer)
   if (rafId) cancelAnimationFrame(rafId)
   window.removeEventListener('keydown', onOrgKeydown)
+  phoneQuery?.removeEventListener?.('change', onPhoneChange)
   destroyOrg()
 })
 </script>
@@ -1687,6 +1755,36 @@ onBeforeUnmount(() => {
 .gv-legend i.lm { background: var(--gv-bk-man); }
 .gv-legend i.le { background: var(--gv-bk-ext); }
 
+/* --- the corner on a phone --- */
+/* Below 768 px the bottom-left of the screen holds the app's own corner
+   element (the assistant's button, or the getting-started steps), which lay
+   over "Zoom out" and "Fit view". The zoom controls go top-left with the
+   readout under them, and the legend takes a row of its own above the corner,
+   wrapping where it does not fit (it was cut off at the left edge). From
+   768 px up nothing here applies. The positions (`--phone-*`) are
+   `PHONE_CORNER` in utils/gridOrg.js, set on the root by the component with
+   the class, so the first view is fitted around the same numbers. They are
+   not `--gv-*`: that namespace is the theme cascade, defined in both theme
+   blocks above; these are places, the same in both themes. */
+.fleet-canvas.gv-phone .gv-zoomctl {
+  left: var(--phone-inset);
+  top: var(--phone-zoom-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-zoomlvl {
+  left: var(--phone-inset);
+  top: var(--phone-zoomlvl-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-legend {
+  left: var(--phone-inset);
+  right: auto;
+  bottom: var(--phone-legend-bottom);
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  row-gap: var(--phone-legend-row-gap);
+}
+
 /* --- org overlay: zones, reporting wires, connect handle (ent#305) --- */
 /* Department palette slots (stable hash → slot, gridOrg.deptSlot). Values are
    Tailwind ramp constants per the design system: light theme 600 solids,
@@ -1777,11 +1875,65 @@ onBeforeUnmount(() => {
 }
 .gv-zonehead .zname {
   text-transform: uppercase;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gv-zonehead .zstat {
+  flex: none;
   font-weight: 400;
   letter-spacing: 0.02em;
   color: var(--gv-muted);
+}
+/* "Remove agents" (#5325): always rendered on a department's header, so the
+   band never changes size; the org toolbar's button recipe, at the header's
+   scale. Action ink at rest, not --gv-muted: muted ink on the zone's tint is
+   below AA for text this small (measured 4.35:1 in light). */
+.gv-zonehead .zact {
+  flex: none;
+  position: relative;
+  margin-left: auto;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--gv-btn-text);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+/* Its label sits on the header's baseline; the hit area reaches 24px tall
+   at 100% zoom without making the pill or the band any bigger. */
+.gv-zonehead .zact::before {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+.gv-zonehead .zact:hover,
+.gv-zonehead .zact.on {
+  background: var(--gv-btn-bg-hover);
+}
+.gv-zonehead .zact:focus-visible {
+  outline: 2px solid var(--gv-blue);
+  outline-offset: 1px;
+}
+/* Remove mode: the tiles a click would not touch step back; a member shows
+   what a click does. Opacity and outline only — nothing moves. */
+.gv-tile.outside {
+  opacity: 0.45;
+}
+.gv-tile.removable {
+  cursor: pointer;
+}
+/* Full-strength red: this outline is also the tile's focus ring in this
+   mode, so it must hold 3:1 against the canvas (at 65% it measured 2.4:1). */
+.gv-tile.removable:hover,
+.gv-tile.removable:focus-visible {
+  outline: 2px dashed var(--gv-red);
+  outline-offset: 3px;
 }
 
 .gv-wires {
@@ -2122,6 +2274,19 @@ onBeforeUnmount(() => {
 .gv-emptyzones button:hover {
   background: var(--gv-btn-bg-hover);
 }
+/* On a phone the banner is wider than the canvas, and centred at the top it
+   would lie over the zoom controls that moved there (and it already lay over
+   the org toolbar). It sits under the zoom column and its readout, and wraps. */
+.fleet-canvas.gv-phone .gv-assignbanner,
+.fleet-canvas.gv-phone .gv-emptyzones {
+  top: var(--phone-banner-top);
+  left: var(--phone-inset);
+  right: auto;
+  transform: none;
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  white-space: normal;
+}
 
 .gv-orgtoast {
   position: absolute;
@@ -2140,6 +2305,15 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   color: var(--gv-text);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+/* On a phone, centred by left: 50% the toast could only use half the canvas
+   and a longer message stood in a column a word wide; it spans the canvas
+   between the insets instead. */
+.fleet-canvas.gv-phone .gv-orgtoast {
+  left: var(--phone-inset);
+  right: var(--phone-inset);
+  transform: none;
+  max-width: none;
 }
 .gv-orgtoast.error {
   border-color: color-mix(in srgb, var(--gv-red) 55%, var(--gv-border));

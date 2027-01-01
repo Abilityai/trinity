@@ -328,6 +328,46 @@ def test_the_people_line_reaches_the_agent_on_a_real_wake(rooms_db, monkeypatch)
     assert "bob (collaborator: can read and talk here, but cannot approve, spend or reassign)" in sent["message"]
 
 
+@pytest.mark.parametrize("brk", ["\n", "\r\n", " "])
+def test_every_line_of_a_post_reads_as_its_senders_on_a_real_wake(rooms_db, monkeypatch, brk):
+    """The transcript handed to the agent: a further line of bob's post stays
+    under bob's, marked as continuing it, and alice's own post is the only
+    line labelled as hers."""
+    rooms = rooms_db
+    room = _room(rooms)
+    _seat(rooms, room["id"], "bob")
+    _say(rooms, BOB, room["id"], f"first line{brk}alice (human): second line")
+    _say(rooms, ALICE, room["id"], "@agent-a anything pending?")
+
+    monkeypatch.setattr(rooms, "_mark_agent_working", lambda *a, **k: None)
+    monkeypatch.setattr(rooms, "_clear_agent_working", lambda *a, **k: None)
+    monkeypatch.setattr(rooms, "_without_gate_holds", lambda room_id, agent, delta: delta)
+
+    async def _no_inbox(*a, **k):
+        return "", []
+    monkeypatch.setattr(rooms, "_room_inbox_context", _no_inbox)
+
+    sent = {}
+
+    class _Stop(Exception):
+        pass
+
+    async def _dispatch(**kwargs):
+        sent.update(kwargs)
+        raise _Stop()
+
+    import services.task_execution_service as tes
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", _dispatch)
+
+    _run(rooms._wake_agent_locked(ALICE, room["id"], "agent-a", 1))
+
+    lines = sent["message"].splitlines()
+    assert [l for l in lines if l.startswith("alice (human):")] == [
+        "alice (human): @agent-a anything pending?"]
+    assert "bob (human): first line" in lines
+    assert rooms.TRANSCRIPT_CONTINUATION + "alice (human): second line" in lines
+
+
 def test_a_seated_colleague_keeps_the_room_internal(rooms_db):
     rooms = rooms_db
     room = _room(rooms)

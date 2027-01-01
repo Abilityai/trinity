@@ -56,7 +56,7 @@
       <!-- Active + recent loops, one group per participant -->
       <div v-for="[agent, list] in grouped" :key="agent" class="space-y-2">
         <div v-if="participants.length > 1" class="flex items-center gap-2 min-w-0">
-          <PortalAvatar :name="agent" :size="18" />
+          <PortalAvatar :name="labelFor(agent)" :size="18" />
           <span class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 truncate">{{ agent }}</span>
           <BaseBadge v-if="rowState(agent).live" variant="info" dot class="ml-auto">{{ rowState(agent).label }}</BaseBadge>
           <span v-else class="ml-auto text-xs text-gray-400">{{ rowState(agent).label }}</span>
@@ -181,6 +181,7 @@ import {
   loopStatusTone, startErrorMessage, validateStartForm,
 } from './portalLoopUtils'
 import { feedView, groupByParticipant, loopsSignalFrom, participantState, railEmptyCopy } from './portalRail'
+import { agentLabels, agentLabelOf } from './portalInbox'
 
 const props = defineProps({
   // The chat's participants — the rail passes its own (`railParticipants`).
@@ -192,6 +193,10 @@ const props = defineProps({
 
 const store = usePortalLoopsStore()
 const portal = useClientPortalStore()
+// #5069: an agent's avatar tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labels = computed(() => agentLabels(portal.agents))
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const showForm = ref(false)
 const startError = ref(null)

@@ -1,3 +1,4 @@
+# mcp: connector.ts (list_playbooks / run_playbook read /connector/playbooks; a run that outlasts the call reads /connector/receipt). The owner routes (status, enable, key) are UI-only.
 """FastAPI router for the per-agent MCP connector (ent#46; OSS-core since #118).
 
 Exposes a single agent as a per-agent MCP connector: an end user adds it to their
@@ -18,7 +19,7 @@ gate is removed and the router is mounted unconditionally in ``main.py``.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import List
 
 from dependencies import (
@@ -36,6 +37,7 @@ from models import (
     ConnectorStatus,
     ConnectorKeySecret,
     ConnectorPlaybook,
+    ConnectorRunReceipt,
     McpExternalAccessStatus,
 )
 import config
@@ -43,11 +45,12 @@ from database import db
 from services.connector_service import (
     build_keyless_snippets,
     build_snippets,
+    claim_receipt,
     fetch_live_playbooks,
     resolve_exposed_playbooks,
 )
 from routers.settings import resolve_mcp_url
-from services import settings_service
+from services import idempotency_service, mcp_sign_in_gate, settings_service
 
 router = APIRouter(prefix="/api/agents", tags=["mcp_connector"])
 
@@ -74,6 +77,7 @@ def _status(agent_name: str, request: Request) -> ConnectorStatus:
         inline_auth_available=inline_available,
         keyless_snippets=build_keyless_snippets(agent_name, mcp_url) if inline_available else [],
         external_access=McpExternalAccessStatus(enabled=ext_enabled, source=ext_source),
+        sign_in=mcp_sign_in_gate.to_share(mcp_url),
         created_at=cfg["created_at"] if cfg else None,
         updated_at=cfg["updated_at"] if cfg else None,
     )
@@ -143,3 +147,31 @@ async def list_connector_playbooks(agent_name: AuthorizedAgentByName):
     live = await fetch_live_playbooks(agent_name)
     allow = cfg["exposed_playbooks"] if cfg else None
     return resolve_exposed_playbooks(live, allow)
+
+
+@router.get("/{agent_name}/connector/receipt", response_model=ConnectorRunReceipt)
+def get_connector_receipt(
+    agent_name: AuthorizedAgentByName,
+    key: str = Query(..., min_length=1, max_length=255,
+                     description="The Idempotency-Key the caller sent with its chat"),
+    current_user: User = Depends(get_current_user),
+):
+    """Which run the caller's own chat with this ``Idempotency-Key`` started
+    (trinity-enterprise#1412).
+
+    A connector run can outlast the MCP server's wait. The MCP server then asks
+    here for the run its key names and answers a receipt; it does not send the
+    chat again, because that would be a dispatch. This is a read of the claim
+    and nothing else: no claim is taken, no run is started, no result is
+    returned.
+
+    The scope is ``make_caller_scope``, the one ``/chat`` claimed under, so the
+    key is looked up in the name of the authenticated principal only (a
+    connector key is its own caller). A connector key reaches this route
+    through its allowlist in ``dependencies.get_current_user``; the key is a
+    query value so that allowlist stays an exact set of paths.
+    """
+    cfg = db.get_connector_config(agent_name)
+    if cfg and not cfg["enabled"]:
+        raise HTTPException(status_code=403, detail="Connector is disabled for this agent")
+    return claim_receipt(idempotency_service.make_caller_scope(agent_name, current_user), key)

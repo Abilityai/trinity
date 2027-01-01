@@ -58,10 +58,12 @@ RESIDUAL_LOG_MARKER = "residual race condition (#378)"
 
 
 @pytest.fixture
-def tmp_db(db_backend):
+def tmp_db(db_backend, monkeypatch):
     """Active backend with a fresh full schema (db_harness, #300). Pops any
-    sibling-stubbed modules so this file's imports re-resolve fresh. Returns
-    the backend marker (the leading positional arg the helpers accept)."""
+    sibling-stubbed modules so this file's imports re-resolve fresh, and puts
+    the originals back at teardown: a later file that patches a class in
+    `db.schedules._common` must reach the one the live `db` inherits from.
+    Returns the backend marker (the leading positional arg the helpers accept)."""
     # #1481: db.schedules is now a package — evict its children too, else a
     # stale db.schedules.<slice> survives a pop("db.schedules") and shadows the
     # fresh import (prefix match, so a future sub-split needs no further edit).
@@ -69,7 +71,7 @@ def tmp_db(db_backend):
         "db.connection",
         *[m for m in sys.modules if m == "db.schedules" or m.startswith("db.schedules.")],
     ]:
-        sys.modules.pop(mod, None)
+        monkeypatch.delitem(sys.modules, mod, raising=False)
     return db_backend
 
 
@@ -311,6 +313,7 @@ _EXPECTED_UPDATE_SITES = {
     "set_backlog_metadata_for_token",      # #3487: saves a pulled turn's walk state (never the secret) in `backlog_metadata`; gated on the claim token that owns the row; `status` untouched and not read
     "set_execution_chat_session",          # #3380: names the /chat thread a turn answers (`chat_session_id`), written once by prepare_chat_execution; `status` untouched and not read
     "stamp_model_used_if_null",            # ent#1202: records the resolved model on a row the scheduler pre-created; writes `model_used` only, CAS on model_used IS NULL so it fills a blank and never rewrites an explicit pick; `status` untouched and not read
+    "set_execution_script_run",            # #1512: writes the script playbook record (`script_run`) only; `status` is read in the WHERE (claim_terminal / unclaimed_only: row still non-terminal), never in the SET — the run's terminal goes through apply_result's guarded status writer
 }
 
 

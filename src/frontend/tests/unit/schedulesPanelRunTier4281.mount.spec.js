@@ -503,30 +503,166 @@ describe('Take over', () => {
   })
 })
 
-describe('Run now on a share holder’s schedule', () => {
+describe('Run now on a schedule whose runs have another person’s access', () => {
   const runNow = (w, id) => rowOf(w, id).find('button[title^="Run now"]')
+  const review = () => page().find('[data-testid="run-now-review"]')
+  const confirmRun = () => page().find('[data-testid="run-now-review-confirm"]').trigger('click')
+  const triggerBodies = () => trigger.mock.calls.map(([, body]) => body)
 
-  it('the owner tier is asked first, told this one run has their access', async () => {
-    lists = [[restricted('a')]]
+  it('the owner tier reviews the full run first and sends the version it reviewed', async () => {
+    lists = [[restricted('a', { deliver_to_workspace_email: 'priya@example.com' })]]
     const w = mountPanel()
     await flush()
     await runNow(w, 'a').trigger('click')
     await flush()
     expect(trigger).not.toHaveBeenCalled()
-    expect(page().find('[data-testid="confirm-dialog-message"]').text()).toMatch(/this one run has your access/i)
-    await page().find('[data-testid="confirm-dialog-confirm"]').trigger('click')
+    const d = review()
+    expect(d.find('[data-testid="run-now-review-intro"]').text()).toMatch(/this one run, so it has your access/i)
+    // The whole prompt, not the row's 150-character preview.
+    expect(d.find('[data-testid="run-now-review-prompt"]').text()).toBe(schedule('a').message.trim())
+    expect(d.find('[data-testid="run-now-review-tools"]').text()).toContain('Read, Grep')
+    expect(d.find('[data-testid="run-now-review-model"]').text()).toContain('claude-sentinel-model')
+    // Validation does not follow a run with the viewer's access, so its prompt is not shown as part of it.
+    const validation = d.find('[data-testid="run-now-review-validation"]').text()
+    expect(validation).toMatch(/not validated/i)
+    expect(validation).not.toContain('Validate a')
+    expect(d.find('[data-testid="run-now-review-delivery"]').text()).toContain('priya@example.com')
+    expect(d.find('[data-testid="run-now-review-retries"]').text()).toMatch(/schedule's own access/)
+    await confirmRun()
     await flush()
-    expect(trigger).toHaveBeenCalledTimes(1)
+    expect(triggerBodies()).toEqual([{ expected_updated_at: '2026-11-01T08:00:00.123456Z' }])
+    expect(page().find('[data-testid="run-now-review"]').exists()).toBe(false)
     w.unmount()
   })
 
-  it('an owner-tier schedule runs at once, with no question', async () => {
-    lists = [[schedule('a')]]
+  // An empty tool list limits nothing: the run is sent no list, as with none.
+  it.each([[[]], [null]])('a schedule with the tool list %j reads as all tools, never "None"', async (tools) => {
+    lists = [[restricted('a', { allowed_tools: tools })]]
     const w = mountPanel()
     await flush()
     await runNow(w, 'a').trigger('click')
     await flush()
-    expect(trigger).toHaveBeenCalledTimes(1)
+    const shown = review().find('[data-testid="run-now-review-tools"]').text()
+    expect(shown).toContain('All tools')
+    expect(shown).not.toContain('None')
+    w.unmount()
+  })
+
+  it('a list refresh while the review is open changes nothing it shows or sends', async () => {
+    lists = [[restricted('a')], [restricted('a', { message: 'A newer prompt', updated_at: '2026-11-05T08:00:00Z' })]]
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    await w.vm.$.setupState.loadSchedules()
+    await flush()
+    expect(review().find('[data-testid="run-now-review-prompt"]').text()).not.toContain('A newer prompt')
+    await confirmRun()
+    await flush()
+    expect(triggerBodies()).toEqual([{ expected_updated_at: '2026-11-01T08:00:00.123456Z' }])
+    w.unmount()
+  })
+
+  it('a schedule changed since the review shows the current version and asks again', async () => {
+    lists = [[restricted('a')], [restricted('a', { message: 'A newer prompt', updated_at: '2026-11-05T08:00:00Z' })]]
+    trigger = vi.fn()
+      .mockRejectedValueOnce(conflict('schedule_changed_since_review'))
+      .mockResolvedValue({ data: {} })
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    await confirmRun()
+    await flush()
+    const d = review()
+    expect(d.find('[data-testid="run-now-review-error"]').text()).toMatch(/changed after you opened this review/)
+    expect(d.find('[data-testid="run-now-review-prompt"]').text()).toBe('A newer prompt')
+    await d.find('[data-testid="run-now-review-error"]').findAll('button')
+      .find((b) => /reviewed this version/i.test(b.text())).trigger('click')
+    await flush()
+    await confirmRun()
+    await flush()
+    expect(triggerBodies()).toEqual([
+      { expected_updated_at: '2026-11-01T08:00:00.123456Z' },
+      { expected_updated_at: '2026-11-05T08:00:00Z' },
+    ])
+    w.unmount()
+  })
+
+  it('a schedule gone since the review cannot be run from it', async () => {
+    lists = [[restricted('a')], []]
+    trigger = vi.fn(async () => { throw conflict('schedule_changed_since_review') })
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    await confirmRun()
+    await flush()
+    expect(review().find('[data-testid="run-now-review-error"]').text()).toMatch(/no longer exists/)
+    expect(review().find('[data-testid="run-now-review-confirm"]').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
+  it('the read decides: a seated person’s schedule (runs_as owner) is reviewed too', async () => {
+    lists = [[schedule('a', { run_now_lifts: true, created_by: 'Sam Seated' })]]
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    expect(trigger).not.toHaveBeenCalled()
+    expect(review().find('[data-testid="run-now-review-intro"]').text()).toContain('Sam Seated created this schedule')
+    w.unmount()
+  })
+
+  it('a schedule whose runs already have the viewer’s access runs at once and names no version', async () => {
+    lists = [[schedule('a', { run_now_lifts: false }), restricted('b', { run_now_lifts: false })]]
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    await runNow(w, 'b').trigger('click')
+    await flush()
+    expect(page().find('[data-testid="run-now-review"]').exists()).toBe(false)
+    expect(triggerBodies()).toEqual([{}, {}])
+    w.unmount()
+  })
+
+  it('initial focus is on Cancel, not on the run button', async () => {
+    lists = [[restricted('a')]]
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('run-now-review-cancel')
+    w.unmount()
+  })
+
+  it('a schedule with validation off says so', async () => {
+    lists = [[restricted('a', { validation_enabled: false })]]
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    expect(review().find('[data-testid="run-now-review-validation"]').text()).toMatch(/^Validation\s*Off$/)
+    w.unmount()
+  })
+
+  it('a coded 409 says its reason, never "already running"; an uncoded one still does', async () => {
+    lists = [[schedule('a', { run_now_lifts: false })]]
+    trigger = vi.fn()
+      .mockRejectedValueOnce(conflict('scheduler_conflict'))
+      .mockRejectedValueOnce(Object.assign(new Error('409'), { response: { status: 409, data: { detail: 'Schedule is already executing' } } }))
+    const w = mountPanel()
+    await flush()
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    let bar = w.find('[data-testid="inline-error"]').text()
+    expect(bar).toContain('server scheduler_conflict')
+    expect(bar).not.toMatch(/already running/)
+    await runNow(w, 'a').trigger('click')
+    await flush()
+    bar = w.find('[data-testid="inline-error"]').text()
+    expect(bar).toContain('"sched a" is already running')
     w.unmount()
   })
 })

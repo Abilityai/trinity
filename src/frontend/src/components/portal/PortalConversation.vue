@@ -268,7 +268,7 @@
          tabs and composer stay in view, inert. -->
     <div class="relative flex-1 min-h-0 flex flex-col">
     <VoiceOverlay :voice="voice" @end="endVoiceCall" />
-    <div ref="scrollEl" class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
+    <div ref="scrollEl" data-analytics-block class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
       <!-- #2540: a skeleton while the thread's history loads — the scanline is
            the chart motion, not a page's. Keyed on the VERDICT `historyLoaded`,
            never on `loadingHistory`: the session-adoption path re-runs
@@ -3463,7 +3463,9 @@ function cleanupVoice() {
 // causes no layout jank (unlike a column width) and NO turn can run on the wrong
 // model, because nothing is sent until Send.
 const prefs = useUserPreferencesStore()
-const modelPrefRecord = computed(() => prefs.records[PREF_KEYS.workspaceModel]?.value || {})
+// `latest`, not `records`: the write is debounced, and a send made before the
+// server answers must carry the choice the control shows (#5086).
+const modelPrefRecord = computed(() => prefs.latest(PREF_KEYS.workspaceModel) || {})
 const modelOptions = computed(() => store.modelOptions || [])
 // ent#361: the same rule `send()` applies — while the draft @mentions another
 // agent it is bound for a ROOM, whose composer has no model control.
@@ -3480,7 +3482,7 @@ const modelControl = computed(() => modelControlState({
   roomBound: draftIsRoomBound.value,
 }))
 // `serverGeneration` bumps on load and on a 409 adoption, so the select follows
-// the record the server actually holds rather than a value this tab guessed.
+// the record the server actually holds once no write of this tab's is waiting.
 // Arrow properties, not `get() {}` / `set() {}` shorthand: `portalUndefinedCalls.spec.js`
 // scans this file for `name(` and would read the shorthand method names as
 // calls to undefined functions.
@@ -3705,8 +3707,10 @@ const rowKey = (item) => (
 // once the id is known.
 // trinity-enterprise#1046: a Direct call counts as on for the shell's leave guard, but
 // names no session id: the canvas column belongs to the Live call's voice model.
-watch([anyCallActive, voiceCallActive, () => voice.voiceSessionId.value], ([on, live, sid]) => {
-  emit('voice-call', { active: on, agentName: props.agent?.name, voiceSessionId: live ? sid : null })
+// #5089: `direct` says which kind of call it is, so the leave dialog can say what
+// leaving does to words not sent yet.
+watch([anyCallActive, voiceCallActive, () => voice.voiceSessionId.value, directCallActive], ([on, live, sid, direct]) => {
+  emit('voice-call', { active: on, agentName: props.agent?.name, voiceSessionId: live ? sid : null, direct })
 })
 watch(() => voice.panelVersion.value, (v) => emit('voice-panel', v))
 // ent#551: the thread is on screen for the whole call, so nothing that lands in
@@ -3769,7 +3773,8 @@ async function startVoiceCall(mode = 'live') {
     }
     if (mode === 'direct') {
       const ok = await direct.startWith(() => store.startWorkspaceVoice(props.agent.name, sid, null, 'direct'))
-      if (!ok) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
+      // `null`: the person ended the call while it was still connecting. Not a failure.
+      if (ok === false) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
       return
     }
     const ok = await voice.startWith(
@@ -3786,6 +3791,9 @@ async function startVoiceCall(mode = 'live') {
 
 async function endVoiceCall({ flush = true } = {}) {
   if (directCallActive.value) {
+    // #5089: leaving takes back the words parked behind a turn as well. The call
+    // still counts as on until the bridge answers, and the turn can settle first.
+    if (!flush) dropSpokenQueue()
     sendQueueAfterCall = flush
     await direct.stop({ flush })
     if (!spokenQueue) sendQueueAfterCall = false

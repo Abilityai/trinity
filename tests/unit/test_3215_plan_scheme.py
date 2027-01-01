@@ -306,7 +306,7 @@ class TestOneDocumentThreeCallSites:
                                  config=_config(), access_token=token)
         assert plans.calls == []
 
-    async def test_a_settle_retries_against_byte_identical_requirements(self):
+    async def test_a_settle_is_built_against_byte_identical_requirements(self):
         facilitator = _Facilitator(verify=_verify_reply(), settle=_settle_reply(False))
         svc = _service(plans=_Plans(CARD_PLAN), facilitator=facilitator)
         result = await svc.settle_payment(

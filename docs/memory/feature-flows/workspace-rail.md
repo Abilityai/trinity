@@ -438,6 +438,18 @@ skewed agent clock can park the marker ahead and swallow a later real share. And
 shows the mangled name — pre-existing and cosmetic, but it is the first thing a
 reviewer clicks.
 
+`portal_upload_document` also names the file by the path policy
+(`upload_service.upload_name`, the rule every upload writer shares): some names
+are saved under an adjusted name, `<stem>-upload.<ext>`, made unique against the
+client's inbox so it never replaces another file there (re-sending an ordinary
+name still replaces that file). The inbox is read once per upload, and that one
+reading serves the quota, the name and the refusal: if it cannot be listed, an
+upload that needs an adjusted name is refused with 502 and nothing is written.
+The response carries the saved name (`serverName`), so the sent message's
+attachments, Files and read-back/delete all use the file that exists; the
+composer chip keeps the local name while composing, as it does for any name
+`_safe_filename` rewrites.
+
 ### Testing
 
 * `tests/unit/test_2582_download_flag.py` — the one-way flag on GET and HEAD,

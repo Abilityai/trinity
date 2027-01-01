@@ -379,6 +379,17 @@ describe('the steps, read from the record', () => {
     expect(button(v, 'private-access-show-invitation').exists()).toBe(true)
     v.unmount()
   })
+  it('an invitation that is not a web address is never put in a link', async () => {
+    record = RECORD('invited', { invitation: 'ready' })
+    const store = usePrivateAccessStore()
+    await store.load()
+    const v = await flow()
+    store.invitation = 'data:text/plain,hello'
+    await flushPromises()
+    expect(v.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(v.find('a[href^="data:"]').exists()).toBe(false)
+    v.unmount()
+  })
 })
 
 // trinity-enterprise#1505, ruled by trinity-pm (blocking): a person is never left stuck.

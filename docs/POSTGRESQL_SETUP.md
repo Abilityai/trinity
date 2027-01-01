@@ -15,7 +15,7 @@ The backend is chosen at process startup from one environment variable, resolved
 |--------------------------|--------|
 | *unset* | The bundled PostgreSQL (compose default) |
 | `postgresql://user:pass@host:5432/dbname` | That PostgreSQL server |
-| *empty string* (`DATABASE_URL=`) | SQLite, refused unless `TRINITY_ALLOW_SQLITE=1` |
+| *empty string* (`DATABASE_URL=`) | SQLite, refused |
 
 Both the backend and the standalone scheduler read the same `DATABASE_URL`. Every `db/` module runs
 on SQLAlchemy Core.

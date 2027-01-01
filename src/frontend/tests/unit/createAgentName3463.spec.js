@@ -16,6 +16,8 @@ const dom = () => new DOMWrapper(document.body)
 afterEach(() => { document.body.innerHTML = '' })
 
 const createAgent = vi.fn()
+// trinity-enterprise#1383: the runtime picker reads its own store.
+vi.mock('../../src/stores/runtimes', () => ({ useRuntimesStore: () => ({ runtimes: [], defaultRuntime: '', loadError: null, byId: () => null, fetchRuntimes: async () => {} }) }))
 vi.mock('../../src/stores/agents', () => ({ useAgentsStore: () => ({ createAgent }) }))
 vi.mock('../../src/stores/auth', () => ({ useAuthStore: () => ({ fetchGithubPatStatus: async () => false }) }))
 vi.mock('../../src/api', () => ({ default: { get: vi.fn(async () => ({ data: [

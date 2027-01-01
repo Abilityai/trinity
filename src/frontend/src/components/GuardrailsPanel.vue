@@ -82,10 +82,47 @@
             @update:model-value="setVisitorShell"
           />
           <p :class="HELP_CLASS">
-            On: conversations from channels and public links can use the shell, and a Gemini or
-            Codex agent answers them. The shell reaches everything the agent can, so turn this
-            off if those visitors should not. Off: they get answers without running commands.
-            People you share the agent with never run commands. Applies to the next message.
+            On: conversations from channels, public links and connector keys can use the shell,
+            and a Gemini or Codex agent answers them. The shell reaches everything the agent can, so leave this
+            off unless you trust those visitors with the agent. Off (the default for new
+            agents): they get answers without running commands. A visitor's conversation cannot
+            set up schedules, loops, reminders, events or event subscriptions, but with the shell
+            a visitor can leave work behind that sets them up after the conversation ends. People
+            you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
+            Applies to the next message.
+          </p>
+        </div>
+
+        <!-- trinity-enterprise#1318, #1622: a person seated on the agent
+             (a viewer excepted) has it work in full for them. Saved on change
+             and read live per turn, so no restart. Shown only where people can
+             be seated on agents. -->
+        <div v-if="seatsAvailable" class="space-y-1" data-testid="guardrails-seat-reach">
+          <BaseToggle
+            :model-value="seatReach"
+            label="Seated people get the agent in full"
+            aria-label="Seated people get the agent in full"
+            :disabled="savingSeatReach || saving"
+            @update:model-value="setSeatReach"
+          />
+          <p :class="HELP_CLASS">
+            On: people seated on this agent as primary, approver or collaborator can have it run
+            commands, its own playbooks and the tools you added, also on a Gemini, Codex or OpenCode
+            agent and when another agent calls it during their turn. A viewer seat gives none of this.
+            During their turn the agent still cannot use Trinity to change its settings,
+            credentials, instructions or sharing, or to set up loops and reminders. It can set up a
+            schedule for them on this agent; the schedule is theirs and ends with the seat. The
+            shell reaches everything the agent can: its own files, which it can also edit (its
+            instructions and .env included), and the agent's own key, so on means you trust these
+            people with what the agent can reach. Off: they get what anyone else you
+            share the agent with gets: answers, with no commands but those you allow for everyone.
+            A Gemini, Codex or OpenCode agent refuses their messages. Applies to the next message.
+          </p>
+          <!-- trinity-enterprise#1621: the one way the reach goes past the
+               agent itself; its own paragraph, no warning colour. -->
+          <p :class="HELP_CLASS">
+            A Trinity user key in an agent's environment gives every seated person with reach that
+            key's role on the whole instance; keep only the agent's own key there.
           </p>
         </div>
       </form>
@@ -94,8 +131,9 @@
 </template>
 
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useAgentsStore } from '../stores/agents'
+import { useEnterpriseStore } from '../stores/enterprise'
 import BaseToggle from './base/BaseToggle.vue'
 import { HELP_CLASS } from './base/fieldClasses'
 
@@ -124,6 +162,7 @@ const MAX_TURNS = 500
 const DEFAULT_TURNS = 200
 
 const agentsStore = useAgentsStore()
+const enterprise = useEnterpriseStore()
 
 const loading = ref(false)
 const saving = ref(false)
@@ -135,9 +174,15 @@ const otherKeys = ref({})
 // What is stored now, so the visitor toggle saves exactly that plus its own key
 // and never an unsaved edit in the fields above.
 const stored = ref({})
-// ent#926: absent means on (the default keeps channel agents working).
-const visitorShell = ref(true)
+// ent#926: off unless stored true (abilityai/trinity-enterprise#1624: new agents start off,
+// and the backend reads a missing value as off too).
+const visitorShell = ref(false)
 const savingVisitor = ref(false)
+// trinity-enterprise#1318: people are seated on agents by an optional module.
+// Absent means on; the stored key is `primary_reach`.
+const seatsAvailable = computed(() => enterprise.isEntitled('assignments'))
+const seatReach = ref(true)
+const savingSeatReach = ref(false)
 
 function showToast(message, type = 'success') {
   if (props.notify) props.notify(message, type)
@@ -164,9 +209,16 @@ async function load() {
         delete copy[key]  // the visitor toggle's copy too (ent#926)
       }
     }
+    // trinity-enterprise#1318: only the seat switch itself sends
+    // `primary_reach`. Every other save leaves it out and the backend keeps
+    // what is stored, so a copy taken when this form opened can never write an
+    // older value back.
+    delete rest.primary_reach
+    delete copy.primary_reach
     otherKeys.value = rest
     stored.value = copy
-    visitorShell.value = g.visitor_shell !== false
+    visitorShell.value = g.visitor_shell === true
+    seatReach.value = g.primary_reach !== false
   } catch (err) {
     console.error('Failed to load guardrails:', err)
     errorMessage.value = err.response?.data?.detail || 'Failed to load guardrails'
@@ -243,6 +295,30 @@ async function setVisitorShell(value) {
   }
 }
 
-onMounted(load)
+async function setSeatReach(value) {
+  if (savingSeatReach.value) return
+  const previous = seatReach.value
+  seatReach.value = value
+  savingSeatReach.value = true
+  errorMessage.value = ''
+  try {
+    await agentsStore.setGuardrails(props.agentName, { ...stored.value, primary_reach: value })
+    showToast(value
+      ? 'Seated people get the agent in full again'
+      : 'Seated people can no longer have the agent run commands', 'success')
+  } catch (err) {
+    seatReach.value = previous
+    const detail = err.response?.data?.detail || 'Failed to save the seated people setting'
+    errorMessage.value = detail
+    showToast(detail, 'error')
+  } finally {
+    savingSeatReach.value = false
+  }
+}
+
+onMounted(() => {
+  enterprise.loadFeatureFlags()
+  load()
+})
 watch(() => props.agentName, load)
 </script>

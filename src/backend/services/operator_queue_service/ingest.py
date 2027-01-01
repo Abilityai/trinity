@@ -54,7 +54,8 @@ class IngestMixin:
         if prior == state and (row.get("sync_detail") or "") == (detail or ""):
             return False
         try:
-            changed = deps.db.set_operator_queue_sync_state(row["id"], state, detail, now)
+            changed = await deps.off_loop(
+                lambda: deps.db.set_operator_queue_sync_state(row["id"], state, detail, now))
         except Exception as e:
             logger.error(f"Failed to record sync state for {row.get('id')}: {e}")
             return False
@@ -106,10 +107,10 @@ class IngestMixin:
             self._read_failures[agent_name] = failures
             if failures >= filechannel.READ_FAILURE_THRESHOLD:
                 try:
-                    if deps.db.mark_operator_queue_unconfirmed(
+                    if await deps.off_loop(lambda: deps.db.mark_operator_queue_unconfirmed(
                         filechannel._read_failure_detail(result), now, agent_name=agent_name,
                         exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-                    ):
+                    )):
                         self._changed_this_cycle = True
                 except Exception as e:
                     logger.error(f"Failed to mark {agent_name} rows unconfirmed: {e}")
@@ -131,10 +132,10 @@ class IngestMixin:
             )
             await self._maybe_emit_flood_alert(agent_name, reason="oversize_file")
             try:
-                if deps.db.mark_operator_queue_unconfirmed(
+                if await deps.off_loop(lambda: deps.db.mark_operator_queue_unconfirmed(
                     "oversize_file", now, agent_name=agent_name,
                     exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-                ):
+                )):
                     self._changed_this_cycle = True
             except Exception as e:
                 logger.error(f"Failed to mark {agent_name} rows unconfirmed: {e}")
@@ -152,10 +153,10 @@ class IngestMixin:
                 # file with the reconstructed responses alone.
                 logger.warning(f"Invalid JSON in operator-queue.json for {agent_name}")
                 try:
-                    if deps.db.mark_operator_queue_unconfirmed(
+                    if await deps.off_loop(lambda: deps.db.mark_operator_queue_unconfirmed(
                         "invalid_json", now, agent_name=agent_name,
                         exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-                    ):
+                    )):
                         self._changed_this_cycle = True
                 except Exception as e:
                     logger.error(f"Failed to mark {agent_name} rows unconfirmed: {e}")
@@ -166,10 +167,10 @@ class IngestMixin:
                     f"(an object with a `requests` list); not reconciling, not writing"
                 )
                 try:
-                    if deps.db.mark_operator_queue_unconfirmed(
+                    if await deps.off_loop(lambda: deps.db.mark_operator_queue_unconfirmed(
                         "wrong_shape", now, agent_name=agent_name,
                         exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-                    ):
+                    )):
                         self._changed_this_cycle = True
                 except Exception as e:
                     logger.error(f"Failed to mark {agent_name} rows unconfirmed: {e}")
@@ -190,7 +191,7 @@ class IngestMixin:
         # silently: a phantom admit against the depth cap and a "new" broadcast
         # every cycle). Replaces the per-entry `exists()` probe.
         try:
-            index = deps.db.get_operator_queue_sync_index_for_agent(agent_name)
+            index = await deps.off_loop(lambda: deps.db.get_operator_queue_sync_index_for_agent(agent_name))
         except Exception as e:
             logger.error(f"Failed to read the sync index for {agent_name}: {e}")
             return
@@ -199,7 +200,7 @@ class IngestMixin:
         native_rids = set(index["foreign"] or ())
         open_by_rid = {r["request_id"]: r for r in open_rows if r.get("request_id")}
         seen_rids: set = set()
-        hours = rows.aging_hours()
+        hours = await deps.off_loop(rows.aging_hours)
         receipt_rids: set = set()
 
         # 2. Process each request. Two independent bounds guard this agent-authored
@@ -213,9 +214,9 @@ class IngestMixin:
         # cycle's creates so the cap holds without re-counting per item.
         # #3130: the agent's OWN rows only — a platform row about the agent (its
         # flood alarm above all) never spends the agent's budget.
-        pending_count = deps.db.count_operator_queue_pending_for_agent(
+        pending_count = await deps.off_loop(lambda: deps.db.count_operator_queue_pending_for_agent(
             agent_name, exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-        )
+        ))
         admitted = 0
         held = 0
         # #3130: why entries were held this cycle — reported to the agent in its
@@ -314,7 +315,8 @@ class IngestMixin:
                 # platform uuid (returned here), not the agent's `req_id` — the
                 # frontend store keys items by uuid `id`, so an ack keyed on
                 # request_id would never match a live item.
-                ack_uuid = deps.db.mark_operator_queue_acknowledged(agent_name, req_id)
+                ack_uuid = await deps.off_loop(
+                    lambda: deps.db.mark_operator_queue_acknowledged(agent_name, req_id))
                 if ack_uuid:
                     acknowledged_items.append(ack_uuid)
                     open_by_rid.pop(req_id, None)  # it just went terminal
@@ -450,7 +452,7 @@ class IngestMixin:
             # the depth and rate caps, and not counted for the flood alert.
             credential = None
             if filechannel.is_credential_entry(req):
-                credential, hold = credentials.judge(req)
+                credential, hold = await credentials.judge(req)
                 if hold:
                     if hold in filechannel.CREDENTIAL_HOLDS:
                         credentials.held[hold].append(req_id)
@@ -498,9 +500,10 @@ class IngestMixin:
                 # trinity-enterprise#611: provenance from what the POLLER knows,
                 # keyword-only — never from the entry, which could claim any
                 # channel it likes.
-                new_id, inserted = deps.db.create_operator_queue_item_with_outcome(
-                    agent_name, clamped, channel="file", raised_by="agent",
-                )
+                new_id, inserted = await deps.off_loop(
+                    lambda: deps.db.create_operator_queue_item_with_outcome(
+                        agent_name, clamped, channel="file", raised_by="agent",
+                    ))
                 self._create_failures.pop(fail_key, None)  # recovered — clear count
                 if not inserted:
                     # The row already exists: an ask raised with the same id
@@ -565,9 +568,9 @@ class IngestMixin:
         # #2915: "last confirmed at HH:MM" without a write per row per cycle —
         # one batched UPDATE per agent, for confirmed rows older than a minute.
         try:
-            deps.db.refresh_operator_queue_last_confirmed(
+            await deps.off_loop(lambda: deps.db.refresh_operator_queue_last_confirmed(
                 agent_name, now, iso_cutoff(minutes=filechannel.LAST_CONFIRMED_REFRESH_SECONDS // 60)
-            )
+            ))
         except Exception as e:
             logger.error(f"Failed to refresh last_confirmed_at for {agent_name}: {e}")
 
@@ -583,15 +586,13 @@ class IngestMixin:
         if new_items and _oq._websocket_manager:
             for item in new_items:
                 try:
+                    # A trigger, as the ask path's (trinity-enterprise#1856): the
+                    # listener refetches the row over HTTP.
                     await _oq._websocket_manager.broadcast(json.dumps({
                         "type": "operator_queue_new",
                         "data": {
                             "id": item.get("id", ""),
                             "agent_name": agent_name,
-                            "type": item.get("type", "question"),
-                            "priority": item.get("priority", "medium"),
-                            "title": item.get("title", ""),
-                            "created_at": item.get("created_at", ""),
                         }
                     }))
                 except Exception as e:
@@ -615,8 +616,10 @@ class IngestMixin:
         # them — as in-place status flips on entries still in the file; an
         # entry that is gone is recorded `undelivered:entry_missing` (#2915),
         # never silently skipped. The aging receipt rides the same write.
-        responded_items = deps.db.get_operator_queue_responded_for_agent(agent_name)
-        terminal_items = deps.db.get_operator_queue_terminal_for_agent(agent_name)
+        responded_items = await deps.off_loop(
+            lambda: deps.db.get_operator_queue_responded_for_agent(agent_name))
+        terminal_items = await deps.off_loop(
+            lambda: deps.db.get_operator_queue_terminal_for_agent(agent_name))
         # #3130: tell a held file so — but only when the marker it carries is not
         # already the one wanted, and never again against a file a write was
         # already refused on.

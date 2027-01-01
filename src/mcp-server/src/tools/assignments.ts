@@ -103,7 +103,8 @@ export function createAssignmentTools(
         "for — an agent may only read its own roster. Roles live in your team's canon " +
         "repository; this returns who fills them today, plus whether the recorded role " +
         "file has drifted since the assignment was made. Read-only: assignments are " +
-        "written by instance admins, never by an agent.",
+        "written by the agent's owner or an instance admin in a signed-in session, " +
+        "never by an agent.",
       parameters: z.object({
         agent_name: z
           .string()

@@ -718,7 +718,10 @@ class TestTheCompanionIsTold:
     def test_the_seat_memory_block_carries_it(self, monkeypatch):
         from services import seat_decision_service as sd
         monkeypatch.setattr(sd, "prompt_block", sd.prompt_block)
-        src = inspect.getsource(sd.prompt_block)
+        # The dial is read in `prompt_parts`, the half `prompt_block` composes
+        # (and a run addressed to the seat renders on its own).
+        assert "prompt_parts(" in inspect.getsource(sd.prompt_block)
+        src = inspect.getsource(sd.prompt_parts)
         assert "autonomy_dial_service" in src and "prompt_lines" in src
 
 

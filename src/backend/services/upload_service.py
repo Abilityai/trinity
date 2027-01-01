@@ -16,6 +16,7 @@ import unicodedata
 from typing import List, Optional, Tuple
 
 from config import ALLOW_PDF_UPLOADS
+from services import file_path_policy
 from services.docker_utils import container_put_archive, container_exec_run
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils.zip_signature import is_zip_container
@@ -61,11 +62,69 @@ _FILENAME_SAFE_CHARS_RE = re.compile(r'[^\w.\-()]')
 # Helpers
 # ---------------------------------------------------------------------------
 
-def sanitize_filename(name: str, file_id: str, used_names: set) -> str:
+def _fit(name: str) -> str:
+    """`name` cut to _FILENAME_MAX_LENGTH, keeping a short extension."""
+    if len(name) <= _FILENAME_MAX_LENGTH:
+        return name
+    stem, dot, ext = name.rpartition('.')
+    if dot and len(ext) <= 16:
+        keep = _FILENAME_MAX_LENGTH - len(ext) - 1
+        return f"{stem[:keep]}.{ext}"
+    return name[:_FILENAME_MAX_LENGTH]
+
+
+def _unique(name: str, taken) -> str:
+    """`name`, or `name` with `-1`, `-2`, … before its extension, not in `taken`."""
+    if name not in taken:
+        return name
+    stem, dot, ext = name.rpartition('.')
+    if not dot:
+        stem, ext = name, ""
+    suffix_n = 1
+    while True:
+        suffix = f"-{suffix_n}"
+        candidate_stem = stem
+        max_stem = _FILENAME_MAX_LENGTH - len(suffix) - (len(ext) + 1 if ext else 0)
+        if len(candidate_stem) > max_stem:
+            candidate_stem = candidate_stem[:max_stem]
+        candidate = f"{candidate_stem}{suffix}.{ext}" if ext else f"{candidate_stem}{suffix}"
+        if candidate not in taken:
+            return candidate
+        suffix_n += 1
+
+
+def upload_name(dest_dir: str, name: str, taken=frozenset()) -> Optional[str]:
+    """The name an upload is saved under in `dest_dir`, or None.
+
+    Every upload writer (chat, sessions, public links, channels, Workspace
+    documents) asks this, so one rule names every upload: the path policy, at
+    the share tier, for whoever uploads. `name` is tried first; if the policy
+    does not allow it there, `<stem>-upload.<ext>`. Each is made unique against
+    `taken` before the policy is asked, so the name returned is exactly the
+    name that was checked. None when neither is allowed, or when `name` is not
+    one plain file name.
+    """
+    if not name or "/" in name or name in (".", ".."):
+        return None
+    stem, dot, ext = name.rpartition(".")
+    adjusted = f"{stem}-upload.{ext}" if dot and stem else f"{name}-upload"
+    for base in (name, adjusted):
+        candidate = _unique(_fit(base), taken)
+        if file_path_policy.decide(
+            file_path_policy.SHARE, file_path_policy.WRITE, f"{dest_dir}/{candidate}"
+        ).allowed:
+            return candidate
+    return None
+
+
+def sanitize_filename(
+    name: str, file_id: str, used_names: set, dest_dir: str = UPLOAD_BASE
+) -> Optional[str]:
     """
     Sanitize a user-supplied filename for safe placement in the agent workspace.
 
-    Steps: NFKC normalize → basename → strip unsafe chars → truncate → dedup.
+    Steps: NFKC normalize → basename → strip unsafe chars → truncate, dedup and
+    path policy for `dest_dir` (`upload_name`). None when no name is allowed.
     Rejects hidden filenames (.env, .gitignore, …) to preserve security posture.
     """
     normalized = unicodedata.normalize("NFKC", name or "")
@@ -74,34 +133,9 @@ def sanitize_filename(name: str, file_id: str, used_names: set) -> str:
 
     stripped = safe.strip('._')
     if not stripped or safe.startswith('.'):
-        safe = f"file_{file_id}"
+        safe = _FILENAME_SAFE_CHARS_RE.sub('_', f"file_{file_id}")
 
-    if len(safe) > _FILENAME_MAX_LENGTH:
-        stem, dot, ext = safe.rpartition('.')
-        if dot and len(ext) <= 16:
-            keep = _FILENAME_MAX_LENGTH - len(ext) - 1
-            safe = f"{stem[:keep]}.{ext}"
-        else:
-            safe = safe[:_FILENAME_MAX_LENGTH]
-
-    if safe in used_names:
-        stem, dot, ext = safe.rpartition('.')
-        if not dot:
-            stem, ext = safe, ""
-        suffix_n = 1
-        while True:
-            suffix = f"-{suffix_n}"
-            candidate_stem = stem
-            max_stem = _FILENAME_MAX_LENGTH - len(suffix) - (len(ext) + 1 if ext else 0)
-            if len(candidate_stem) > max_stem:
-                candidate_stem = candidate_stem[:max_stem]
-            candidate = f"{candidate_stem}{suffix}.{ext}" if ext else f"{candidate_stem}{suffix}"
-            if candidate not in used_names:
-                safe = candidate
-                break
-            suffix_n += 1
-
-    return safe
+    return upload_name(dest_dir, safe, used_names)
 
 
 def format_file_size(size_bytes: int) -> str:
@@ -164,10 +198,14 @@ async def process_file_uploads(
         data: Optional[bytes] = f.get("data")
         file_id = f.get("id", f"file_{len(used_names)}")
 
+        safe_name = sanitize_filename(name, file_id, used_names, dest_dir=upload_dir)
+        if safe_name is None:
+            descriptions.append("[File upload failed]: a file could not be saved under its name")
+            continue
+        used_names.add(safe_name)
+
         # Handle download failures (channel adapter path)
         if data is None:
-            safe_name = sanitize_filename(name, file_id, used_names)
-            used_names.add(safe_name)
             descriptions.append(f"{safe_name} — download failed")
             continue
 
@@ -179,8 +217,6 @@ async def process_file_uploads(
             mimetype == "application/pdf"
             or re.search(rb"%PDF-[0-9]\.[0-9](?:\r\n?|\n)", data[:1024])
         ):
-            safe_name = sanitize_filename(name, file_id, used_names)
-            used_names.add(safe_name)
             descriptions.append(f"{safe_name} — PDF uploads are disabled by the operator")
             continue
 
@@ -189,16 +225,11 @@ async def process_file_uploads(
             mimetype.startswith(m) if m.endswith("/") else mimetype == m
             for m in UNSUPPORTED_MIMES
         ):
-            safe_name = sanitize_filename(name, file_id, used_names)
-            used_names.add(safe_name)
             descriptions.append(
                 f"{safe_name} — unsupported format ({mimetype}). "
                 f"Text, CSV, JSON, {'PDF, ' if ALLOW_PDF_UPLOADS else ''}ZIP, and image files are supported."
             )
             continue
-
-        safe_name = sanitize_filename(name, file_id, used_names)
-        used_names.add(safe_name)
 
         # Actual size validation (TOCTOU defense — declared size is advisory only)
         actual_size = len(data)

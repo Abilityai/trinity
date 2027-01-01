@@ -75,12 +75,12 @@
     <div v-if="executions.length > 0" class="grid grid-cols-4 gap-3">
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total</p>
-        <p class="text-base font-semibold text-gray-900 dark:text-white">{{ executions.length }}</p>
+        <p class="text-base font-semibold" :class="PLAIN_VALUE">{{ executions.length }}</p>
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Success Rate</p>
-        <p class="text-base font-semibold" :class="successRate >= 90 ? 'text-status-success-600' : successRate >= 70 ? 'text-status-warning-600' : 'text-status-danger-600'">
-          {{ successRate }}%
+        <p class="text-base font-semibold" :class="successRate === null ? PLAIN_VALUE : successRate >= 90 ? 'text-status-success-600' : successRate >= 70 ? 'text-status-warning-600' : 'text-status-danger-600'">
+          {{ rateLabel(successRate) }}
         </p>
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
@@ -576,6 +576,7 @@ import ExecutionGateMarker from './skills/ExecutionGateMarker.vue'  // trinity-e
 import RestrictedRunMarker from './RestrictedRunMarker.vue'  // #4281
 import { apiErrorMessage } from '../utils/apiError'
 import { isGateRefusal, pendingApprovalMessage } from '../utils/skillGate'
+import { finishedSuccessPercent, rateLabel } from '../utils/successRate'
 
 // Template ref for highlighted task element
 const highlightedTaskRef = ref(null)
@@ -747,11 +748,11 @@ const allTasks = computed(() => {
 })
 
 // Computed stats (from server executions only)
-const successRate = computed(() => {
-  if (executions.value.length === 0) return 0
-  const successful = executions.value.filter(e => e.status === 'success').length
-  return Math.round((successful / executions.value.length) * 100)
-})
+// #5127: over the finished runs in the list (success or failed), null when
+// none has finished. A running or cancelled run is not a failure.
+const successRate = computed(() => finishedSuccessPercent(executions.value))
+// A tile value with no verdict colour: the run count, and a rate that is not there.
+const PLAIN_VALUE = 'text-gray-900 dark:text-white'
 
 const totalCost = computed(() => {
   return executions.value.reduce((sum, e) => sum + (e.cost || 0), 0)

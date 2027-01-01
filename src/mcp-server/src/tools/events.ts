@@ -11,6 +11,7 @@
 import { z } from "zod";
 import { TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * Create event tools with the given client
@@ -86,7 +87,7 @@ export function createEventTools(
         } catch (error) {
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, `event:${params.event_type.trim()}`);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           const errorMessage = error instanceof Error ? error.message : String(error);
           console.error(`[emit_event] Error: ${errorMessage}`);
           return JSON.stringify({ success: false, error: errorMessage }, null, 2);

@@ -135,8 +135,10 @@ _signin_email_tasks: set = set()
 #
 # Env-tunable: the right ceiling depends on the licensee's clients, and an
 # operator must be able to loosen this without a release.
-PORTAL_CHAT_BURST_LIMIT = int(os.getenv("PORTAL_CHAT_BURST_LIMIT", "20"))
-PORTAL_CHAT_HOURLY_LIMIT = int(os.getenv("PORTAL_CHAT_HOURLY_LIMIT", "300"))
+#
+# The chat pair (PORTAL_CHAT_BURST_LIMIT, PORTAL_CHAT_HOURLY_LIMIT) and its keys
+# live in `services/person_chat_limit`: a person signed in from an app counts
+# against the same budget there (trinity-enterprise#1752).
 PORTAL_UPLOAD_BURST_LIMIT = int(os.getenv("PORTAL_UPLOAD_BURST_LIMIT", "20"))
 PORTAL_UPLOAD_HOURLY_LIMIT = int(os.getenv("PORTAL_UPLOAD_HOURLY_LIMIT", "100"))
 
@@ -188,7 +190,6 @@ def _role_objectives_viewer_limit() -> int:
     return max(1, objectives_read_budget.OBJECTIVES_READ_RATE_LIMIT
                // PORTAL_ROLE_OBJECTIVES_VIEWER_SHARE)
 
-_CHAT_LIMIT_DETAIL = "Too many messages to this agent."
 _UPLOAD_LIMIT_DETAIL = "Too many uploads."
 _RATING_LIMIT_DETAIL = "Too many ratings for this agent."
 _FILE_LIMIT_DETAIL = "Too many file requests just now."
@@ -833,12 +834,16 @@ async def portal_agent_page(
     # agent in it. `get_agent_card` keeps the shared builder and does one.
     card = await service.get_agent_card(email, agent_name,
                                         include_owned=principal.is_platform)
-    return agent_page.build_page(
+    page = agent_page.build_page(
         email, agent_name, card.model_dump() if card else None, window=window,
         # #2423: the page reports different things to a client and an operator,
         # and this is the same flag `get_agent_card` above already keys on.
         is_platform=principal.is_platform,
+        # trinity-enterprise#1621: only a person has a seat to read.
+        is_person=principal.is_person, user_id=principal.user_id,
     )
+    page["turn_runs"] = await agent_page.turn_runs(agent_name, page["works_in_full"])
+    return page
 
 
 @router.get("/agents/{agent_name}/memory", response_model=PortalAgentMemory)
@@ -1450,20 +1455,11 @@ async def portal_chat(
     # SEE — `get_roster` unions owned agents for a platform session, so the
     # gate below has to as well, or an owner 404s on their own agent.
     include_owned = principal.is_platform
-    from services import rate_limiter
+    from services import person_chat_limit
 
     _require_roster(agent_name, email, include_owned)
-    # Burst first: a rejected burst returns before the hourly window records a
-    # hit, so a client held at the per-minute limit does not also burn their
-    # hourly budget. (The converse costs one burst slot on an hourly rejection —
-    # it decays in 60s and is not worth a two-phase commit.)
-    rate_limiter.enforce(
-        f"portal_chat:{email}:{agent_name}", PORTAL_CHAT_BURST_LIMIT, 60, detail=_CHAT_LIMIT_DETAIL
-    )
-    rate_limiter.enforce(
-        f"portal_chat_hourly:{email}:{agent_name}", PORTAL_CHAT_HOURLY_LIMIT, 3600,
-        detail=_CHAT_LIMIT_DETAIL,
-    )
+    # Burst, then hourly, on the keys a sign-in from an app counts on too.
+    person_chat_limit.enforce(email, agent_name)
     # trinity-enterprise#1066: a pasted secret is refused here, before anything
     # below reads, titles or stores the message.
     _refuse_secret_in_message(body.message)
@@ -1509,6 +1505,7 @@ async def portal_chat(
                                           # delegate-minted session is one, unproven.
                                           gate_is_person=principal.self_approves,
                                           gate_credential=principal.credential,
+                                          gate_username=principal.username,
                                           person_tags=person_tags)
     except service.ChatTagError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
@@ -2209,7 +2206,7 @@ async def portal_chat_stream(
     Rate limited on the SAME keys as the synchronous route — otherwise this
     would be a way to buy unlimited turns by asking for them a different way.
     """
-    from services import rate_limiter
+    from services import person_chat_limit
 
     email = principal.email
     include_owned = principal.is_platform
@@ -2223,13 +2220,7 @@ async def portal_chat_stream(
             body.voice_call_id, agent_name=agent_name, email=email, portal_session_id=body.session_id,
         ):
             raise HTTPException(status_code=404, detail="Call not found")
-    rate_limiter.enforce(
-        f"portal_chat:{email}:{agent_name}", PORTAL_CHAT_BURST_LIMIT, 60, detail=_CHAT_LIMIT_DETAIL
-    )
-    rate_limiter.enforce(
-        f"portal_chat_hourly:{email}:{agent_name}", PORTAL_CHAT_HOURLY_LIMIT, 3600,
-        detail=_CHAT_LIMIT_DETAIL,
-    )
+    person_chat_limit.enforce(email, agent_name)
     # trinity-enterprise#1066: same guard as the synchronous route, and BEFORE
     # the idempotency scope is built — a refused message must not consume the
     # key (the ent#403 rule for a refused model).
@@ -2302,6 +2293,7 @@ async def portal_chat_stream(
             reply_context=reply_context,
             gate_is_person=principal.self_approves,   # trinity-enterprise#751, same rule
             gate_credential=principal.credential,     # #3404, same rule
+            gate_username=principal.username,         # same rule
             # #3265 — same resolution as the sync path above.
             attachments=await service.resolve_turn_attachments(
                 agent_name, email, getattr(body, "attachments", None)),

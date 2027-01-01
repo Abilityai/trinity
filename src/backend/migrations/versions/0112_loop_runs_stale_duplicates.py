@@ -22,7 +22,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import run_loop_runs_stale_cleanup
+    from db.migration_helpers import run_loop_runs_stale_cleanup
     from utils.helpers import utc_now_iso
 
     bind = op.get_bind()

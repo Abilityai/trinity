@@ -16,6 +16,11 @@ const setGuardrails = vi.fn()
 vi.mock('../../src/stores/agents', () => ({
   useAgentsStore: () => ({ getGuardrails, setGuardrails }),
 }))
+// trinity-enterprise#1318: the panel asks whether people can be seated on
+// agents; this suite is about visitors, on an instance where they cannot.
+vi.mock('../../src/stores/enterprise', () => ({
+  useEnterpriseStore: () => ({ isEntitled: () => false, loadFeatureFlags: async () => {} }),
+}))
 
 // eslint-disable-next-line import/first
 import GuardrailsPanel from '../../src/components/GuardrailsPanel.vue'
@@ -36,8 +41,13 @@ beforeEach(() => {
 })
 
 describe('the visitor shell switch', () => {
-  it('reads absent as on (the default keeps channel agents working)', async () => {
+  it('reads absent as off (abilityai/trinity-enterprise#1624: new agents start off)', async () => {
     const { toggle } = await open({})
+    expect(toggle().props('modelValue')).toBe(false)
+  })
+
+  it('reads a stored true as on', async () => {
+    const { toggle } = await open({ visitor_shell: true })
     expect(toggle().props('modelValue')).toBe(true)
   })
 
@@ -50,32 +60,32 @@ describe('the visitor shell switch', () => {
     setGuardrails.mockResolvedValue({})
     const { w, toggle } = await open({ max_turns_chat: 10, execution_timeout_sec: 900 })
     await w.find('#gr-max-turns-chat').setValue(99)     // typed, not saved
-    toggle().vm.$emit('update:modelValue', false)
+    toggle().vm.$emit('update:modelValue', true)
     await flushPromises()
     expect(setGuardrails).toHaveBeenCalledWith('atlas', {
-      max_turns_chat: 10, execution_timeout_sec: 900, visitor_shell: false,
+      max_turns_chat: 10, execution_timeout_sec: 900, visitor_shell: true,
     })
-    expect(toggle().props('modelValue')).toBe(false)
+    expect(toggle().props('modelValue')).toBe(true)
   })
 
   it('a later Save keeps the switch as set', async () => {
     setGuardrails.mockResolvedValue({})
     const { w, toggle } = await open({})
-    toggle().vm.$emit('update:modelValue', false)
+    toggle().vm.$emit('update:modelValue', true)
     await flushPromises()
-    getGuardrails.mockResolvedValue({ guardrails: { visitor_shell: false, max_turns_chat: 20 } })
+    getGuardrails.mockResolvedValue({ guardrails: { visitor_shell: true, max_turns_chat: 20 } })
     await w.find('#gr-max-turns-chat').setValue(20)
     await w.find('form').trigger('submit')
     await flushPromises()
-    expect(setGuardrails).toHaveBeenLastCalledWith('atlas', { visitor_shell: false, max_turns_chat: 20 })
+    expect(setGuardrails).toHaveBeenLastCalledWith('atlas', { visitor_shell: true, max_turns_chat: 20 })
   })
 
   it('a failed save puts the switch back and says why', async () => {
     setGuardrails.mockRejectedValue({ response: { data: { detail: 'visitor_shell must be true or false' } } })
     const { w, toggle, notify } = await open({})
-    toggle().vm.$emit('update:modelValue', false)
+    toggle().vm.$emit('update:modelValue', true)
     await flushPromises()
-    expect(toggle().props('modelValue')).toBe(true)
+    expect(toggle().props('modelValue')).toBe(false)
     expect(w.text()).toContain('visitor_shell must be true or false')
     expect(notify).toHaveBeenCalledWith('visitor_shell must be true or false', 'error')
   })

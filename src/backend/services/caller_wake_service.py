@@ -123,9 +123,10 @@ that person when they are owner tier on the delegator, and nobody otherwise:
 
 * the owner's own work (the agent's owner, an admin, a provider-rated member)
   wakes as an owner turn and reads at the full view;
-* a person the delegator is only shared with, a person who cannot open it at
-  all (a hub's member, whose delegating turn ran ``delegated``), and a visitor
-  wake as the no-person turn they always were. No column records the
+* a person the delegator is only shared with, a person seated on it (rated
+  owner but held to that person, trinity-enterprise#1318), a person who cannot
+  open it at all (a hub's member, whose delegating turn ran ``delegated``),
+  and a visitor wake as the no-person turn they always were. No column records the
   delegating turn, so its exact standing cannot be rebuilt here, and a
   non-owner's wake is left unchanged rather than re-rated on a guess.
 
@@ -224,6 +225,7 @@ RESERVED_TRIGGERS = frozenset({
     "operator_response",  # operator_resume_service.TRIGGERED_BY
     "operator_ending",    # operator_resume_service.TRIGGERED_BY_ENDING
     "project_steward",    # trinity-enterprise#1236: the platform's project steward wake
+    "run_step",           # trinity-enterprise#1550: a declared run's step (dispatched wake: false)
 })
 
 # #4733: one wake per caller at a time. A claim with no live wake row behind it
@@ -457,14 +459,31 @@ def _standing_depth(caller: str, callee_depth: Any) -> int:
     return max(from_callee, running, 0)
 
 
+def _is_event_delivery(db, row) -> bool:
+    """True when the row has the shape of an event delivery: a named agent, no
+    key, and the platform admin the loopback signs in as
+    (``event_dispatch_service._get_internal_token``). The ledger keeps no other
+    mark of it. That admin carries the event; they did not start the run."""
+    from utils import admin_identity
+
+    if not getattr(row, "source_agent_name", None) or getattr(row, "source_mcp_key_id", None):
+        return False
+    carrier = db.get_user_by_username(admin_identity.admin_username())
+    return carrier is not None and carrier["id"] == row.source_user_id
+
+
 def _standing_person(caller: str, row) -> Optional[int]:
     """The person the wake carries (ent#1216): the callee row's, and only when
     that person is owner tier on ``caller``; None for everyone else.
 
     Rated with the real ``turn_actor`` over the row the wake will be — the
     delegator, that person, no source agent — so the delegation rule cannot
-    lift it and the member provider counts. Anything that cannot be read
-    carries nobody: the wake is still owed, and this never guesses upward.
+    lift it and the member provider counts — plus the callee row's key: an
+    admin whose agent sent it is not lifted by their role
+    (abilityai/trinity-enterprise#1857). An event delivery names the platform
+    admin only as its carrier, so its wake carries nobody, whoever emitted the
+    event. Anything that cannot be read carries nobody: the wake is still owed,
+    and this never guesses upward.
     """
     person = getattr(row, "source_user_id", None)
     if person is None:
@@ -473,13 +492,21 @@ def _standing_person(caller: str, row) -> Optional[int]:
         from database import db
         from services import turn_tier_service
 
-        tier = turn_tier_service.turn_actor(
-            db, caller, execution={"agent_name": caller, "source_user_id": person}
-        )[0]
+        if _is_event_delivery(db, row):
+            return None
+        tier, kind, _ = turn_tier_service.turn_actor(
+            db, caller, execution={
+                "agent_name": caller, "source_user_id": person,
+                "source_mcp_key_id": getattr(row, "source_mcp_key_id", None)}
+        )
     except Exception:  # noqa: BLE001 — never raise on the billed terminal path
         logger.debug("ent#1216: standing unreadable for %s", caller)
         return None
-    return person if tier == turn_tier_service.OWNER else None
+    # Owner tier, and not held to the person: a seated person's turn is rated
+    # owner and reads narrowed (trinity-enterprise#1318), so it wakes as before.
+    if tier != turn_tier_service.OWNER or turn_tier_service.held_to_person(tier, kind):
+        return None
+    return person
 
 
 def _wake_budget_limit() -> int:
@@ -1240,10 +1267,10 @@ async def maybe_wake_caller(
         return None
 
     # The row read, the subscription read, the claim, the live-wake read, the
-    # pending-ask read and the standing depth run off the event loop (#4674):
-    # this hook runs for every terminal, and a 300-row sweep runs it 300 times.
-    # Still on the loop: the policy read, the idempotency releases and the
-    # ent#1216 standing read, which the ratchet does not count.
+    # pending-ask read, the standing depth and the ent#1216 standing person run
+    # off the event loop (#4674): this hook runs for every terminal, and a
+    # 300-row sweep runs it 300 times. Still on the loop: the policy read and
+    # the idempotency releases, which the ratchet does not count.
     try:
         row = await asyncio.to_thread(_read_row, execution_id)
     except Exception as e:  # noqa: BLE001 — fail-open on the billed terminal path
@@ -1403,7 +1430,7 @@ async def _claimed_wake(row, caller, callee, execution_id, verdict, idem, claime
         standing = "origin"
         attribution = {"continues_execution_id": origin}
     else:
-        person = _standing_person(caller, row)
+        person = await asyncio.to_thread(_standing_person, caller, row)
         standing = "owner" if person is not None else "none"
         attribution = {"source_user_id": person} if person is not None else {}
 

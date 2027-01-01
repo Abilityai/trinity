@@ -21,9 +21,13 @@ const devSecurityHeaders = {
   'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(), payment=()',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
-  // Vite injects HMR client + inline module preloads; 'unsafe-inline' on
-  // script-src is needed in dev only. Production CSP in security-headers.conf
-  // is stricter (no script 'unsafe-inline').
+  // script-src is the production one ('self' only). `start.sh` without
+  // --hosted serves the UI from this dev server, so this is the policy the
+  // browser enforces on that install. Vite 8 loads its HMR client and the app
+  // as same-origin module scripts with no inline script and no eval, so hot
+  // reload and the error overlay need nothing more. Do not widen it for a dev
+  // tool: what fails here fails in production too.
+  // Guard: tests/unit/devServerHeaders.spec.js.
   //
   // blob: note (#1400): connect-src, media-src, object-src and frame-src MUST
   // include blob: so the Files-tab preview/download can fetch(URL.createObjectURL
@@ -33,7 +37,7 @@ const devSecurityHeaders = {
   // production CSP in security-headers.conf.
   'Content-Security-Policy':
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+    "script-src 'self'; " +
     "style-src 'self' 'unsafe-inline'; " +
     "img-src 'self' data: blob: https:; " +
     "media-src 'self' blob:; " +

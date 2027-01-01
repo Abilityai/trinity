@@ -302,9 +302,13 @@ async def test_unsettled_replay_that_still_cannot_settle_replays_honestly():
     outcome, ctx = await _drive(idem=idem, payment_service=payments)
 
     assert outcome.kind == pts.REPLAY_UNSETTLED
-    assert outcome.payload is snapshot                # unchanged, still unsettled
     assert outcome.settled is False
-    assert ctx.idem.upgrades == []                    # nothing to converge
+    # #1408: still unsettled, and the snapshot now records what THIS re-drive
+    # left behind, so the next retry reads the newest settle outcome.
+    assert outcome.payload["response"] == snapshot["response"]
+    assert outcome.payload["payment"]["settled"] is False
+    assert outcome.payload["payment"]["settle_outcome"] == "failed"
+    assert [u[2] for u in ctx.idem.upgrades] == [outcome.payload]
     assert ctx.idem.completed == [] and ctx.idem.failed == []
 
 
@@ -437,6 +441,7 @@ async def test_failed_settle_keeps_the_work_tells_the_truth_and_completes():
     assert outcome.payload["response"] == "the answer"        # delivered anyway
     assert outcome.payload["payment"] == {
         "settled": False, "error": "chain down", "settle_retry_needed": True,
+        "settle_outcome": "failed",  # #1408
     }
     assert ctx.db.actions() == ["verify", "verify", "settle_failed"]
     # complete(), NOT fail() — fail() would re-run the LLM on the client's retry.

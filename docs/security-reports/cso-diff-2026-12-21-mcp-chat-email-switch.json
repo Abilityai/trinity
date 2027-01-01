@@ -1,0 +1,145 @@
+{
+  "version": "1.3.0",
+  "date": "2026-12-21",
+  "mode": "diff",
+  "scope": "diff",
+  "counts_as_full_run": false,
+  "full_run_overdue": true,
+  "full_run_overdue_since": "2026-10-30",
+  "base": "148591d8d",
+  "head": "840fae556",
+  "trigger": {
+    "script": "security-trigger.sh (toolkit 48e331a)",
+    "exit": 10,
+    "classes": [
+      {
+        "class": "gate",
+        "file": "src/backend/services/mcp_auth_service.py"
+      }
+    ]
+  },
+  "phases_run": [
+    0,
+    1,
+    2,
+    7,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette (via fastapi)",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "Vite",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "Vitest / @vitest/mocker",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "axios",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "coverage gap",
+      "note": "unchanged by this diff; due in the overdue full run"
+    }
+  ],
+  "attack_surface": {
+    "new_routes": 0,
+    "new_ingress_into_agent_context": 0,
+    "changed_guard": "POST /api/internal/mcp-auth/request and /verify: the administrator's email-login switch",
+    "direction": "narrowing only: with the switch off no code is sent and none is accepted; an unreadable setting counts as off"
+  },
+  "findings": [],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "stack CVE quicklist not re-assessed: the diff changes no pin (due in the overdue full run)",
+    "phases 3, 4, 5, 6, 8 and 11 not run: no dependency, workflow, infrastructure, integration, agent-shipped or data-store change in the diff",
+    "guard tests outside test_848_mcp_inline_auth.py and test_ent849_email_code_policy.py not run in this pass; the diff adds no route and no gate dependency",
+    "no docker pass (not a full run)"
+  ],
+  "challenged_controls": [
+    "router dependencies (X-Internal-Secret, MCP_INLINE_AUTH_ENABLED) unchanged on all five routes",
+    "order: login policy, then the switch, then the shared address budget",
+    "enumeration: the switch is install-wide and public via GET /api/auth/mode; on /request it is read after the 202",
+    "failure direction: the reader fails closed and states it",
+    "account creation: one caller on this door, after the switch; door_match never creates",
+    "logging: no address and no code in the new lines",
+    "tests: both files 122 passed; 11 hand changes, each red"
+  ],
+  "variants": [
+    {
+      "path": "web email login (request, verify, hand-off)",
+      "answer": "not affected: already reads the switch"
+    },
+    {
+      "path": "MCP tools request_login / verify_login",
+      "answer": "fixed here, through the backend"
+    },
+    {
+      "path": "account email bind; Telegram, WhatsApp, Slack email checks; public-link email check; Workspace sign-in",
+      "answer": "not affected: no platform account or platform session"
+    },
+    {
+      "path": "agent invite",
+      "answer": "not affected: sends no code, already reads the switch"
+    },
+    {
+      "path": "agent server, WebSocket",
+      "answer": "not affected: no twin on this path"
+    }
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency change)",
+    "new_dependencies": []
+  },
+  "filter_stats": {
+    "candidates": 4,
+    "reported": 0,
+    "dropped": [
+      "timing at verify: the switch refusal skips the code lookup, but the switch is install-wide and already public, so there is no per-address signal",
+      "a session signed in before the switch is turned off lives to its expiry: decided with the change, as a web session's token is not ended either",
+      "an unreadable setting refuses everyone: fail-closed by design and stated",
+      "a refused verify still charges the address's attempt buckets: the same as a wrong code, unchanged"
+    ]
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "trend": null,
+  "audited_as": {
+    "base": "efdd6bd5b",
+    "head": "a40dcc9f9",
+    "rebase": "range-diff identical; the new dev commit touches no audited file"
+  }
+}

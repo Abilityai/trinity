@@ -203,19 +203,24 @@ def test_an_unknown_merge_verdict_writes_no_status_file():
     )
 
 
-def test_regression_defaults_to_false_only_when_the_merge_conflicted():
-    """`regression` legitimately has no value when the merge conflicted — the
-    diff never ran because there was nothing to test. Any OTHER empty value
-    means the diff step was skipped by a job failure, which is the same
-    unknown-verdict case and must not become a clean verdict."""
+def test_a_suite_that_did_not_succeed_writes_no_status_unless_it_conflicted():
+    """The suite legitimately does not run when the merge conflicted — there
+    was nothing to test. Any OTHER non-success outcome means the suite step
+    failed or was skipped by a job failure, which is the same unknown-verdict
+    case and must not produce a status.
+
+    abilityai/trinity-enterprise#1125: this guard used to key on the diff
+    step's empty `regression` output. The diff left this job (it ran after PR
+    code), so it now keys on the suite step's outcome, and the PR job writes
+    no `regression` field at all."""
     body = _commands(_status_step()["run"])
-    idx = body.index('if [ -z "$regression" ]')
-    branch = body[idx:]
-    assert '"$merge_conflict" = "true"' in branch.split("fi")[0] or \
-           '"$merge_conflict" = "true"' in branch[:400], (
-        "regression falls back to false without checking that the merge "
-        "actually conflicted (#2029)"
+    assert "regression" not in body, "the PR job vouches for a verdict again"
+    guard = _branch_body(body, 'if [ "$suite" != "success" ]')
+    assert '"$merge_conflict" != "true"' in guard, (
+        "a suite that never ran writes a status without checking that the "
+        "merge actually conflicted (#2029)"
     )
+    assert "exit 0" in guard
 
 
 def test_the_status_step_still_runs_on_failure():

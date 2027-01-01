@@ -27,7 +27,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import NEVERMINED_DELEGATIONS_DDL
+    from db.migration_helpers import NEVERMINED_DELEGATIONS_DDL
 
     # `IF NOT EXISTS` throughout: a fresh PostgreSQL database is built from
     # `db/schema.py`'s DDL, which already declares both tables, before the

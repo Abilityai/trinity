@@ -26,6 +26,9 @@ export const FIRST_RUN_SKIPPED_KEY = 'trinity_first_run_skipped' // JSON array o
  * never opens the overlay on its own, or every admin on an established fleet
  * would meet a blocking overlay on every new browser.
  */
+/** Can new agents think with anything? `modelSource` is absent on an older backend. */
+export const hasModelSource = (c = {}) => !!c.claudeAuthConfigured || !!c.modelSource
+
 const REGISTRY = [
   {
     key: 'secure',
@@ -57,13 +60,20 @@ const REGISTRY = [
   },
   {
     key: 'claude',
-    name: 'Connect Claude',
+    // The key is kept from when Claude was the only source: per-browser skips
+    // and the rail are stored under it.
+    name: 'Connect a model',
     tag: 'Required',
     required: true, // the ONLY blocking step
     minutes: 2,
-    settingsPath: 'Settings → Integrations',
+    // Not Settings → Integrations: a key or address saved there does not make
+    // OpenCode the default runtime, so OpenRouter and a local model would not
+    // finish setup from it. Re-running setup works for every source.
+    settingsPath: 'Settings → General → Re-run setup',
     eligible: (c) => !!c.isAdmin,
-    pending: (c) => !c.claudeAuthConfigured,
+    // trinity-enterprise#1388: any one working source finishes it. The server
+    // names the source only when new agents would actually run on it.
+    pending: (c) => !hasModelSource(c),
   },
   {
     key: 'keys',
@@ -160,7 +170,7 @@ export function isFirstRunOverlayVisible(ctx = {}) {
  * Does this open start the activation funnel (`setup_started`, ent#184 /
  * ent#437)? Keeps the ent#52 wizard's meaning — it auto-opened only for an
  * operator with nothing running yet — so: an open on its own (never `forced`)
- * over a Claude credential still to connect or no agent of your own. A re-run,
+ * over a model source still to connect or no agent of your own. A re-run,
  * or a new browser opening for email / sharing / secure on an established
  * fleet, would inflate the top of the funnel.
  */

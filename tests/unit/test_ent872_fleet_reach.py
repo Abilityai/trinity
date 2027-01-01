@@ -796,6 +796,9 @@ _ALLOW = {
         "an ask's ending is person-only at every route (reject_non_person_principal)",
     ("services/person_mention_service.py", "_room_access_row"):
         "decides about the PERSON row being mentioned (looked up by email), never a principal's fleet",
+    ("services/turn_tier_service.py", "_is_admin"):
+        "asks whether the PERSON on a run's row is an admin, to take the role away from a turn their "
+        "agent sent; selects no fleet (trinity-enterprise#1857)",
     ("services/ws_identity_service.py", "resolve_ws_identity"):
         "a /ws ticket subject is a person (the ticket route is require_person)",
     ("services/guardrail_event_service.py", "fleet_agent_names"):
@@ -838,6 +841,12 @@ _ALLOW = {
     ("services/turn_tier_service.py", "schedule_run_cause"):
         "#4281: the role compared is a schedule creator's user row, never the caller's, and only to "
         "keep the cause from contradicting the tier; selects no roster",
+    ("services/turn_tier_service.py", "_lost_access"):
+        "trinity-enterprise#1623: the role compared is a schedule creator's user row, never the "
+        "caller's, to tell whether that person can still open the agent; selects no roster",
+    ("services/turn_tier_service.py", "_preload_access"):
+        "trinity-enterprise#1623: RunTierLookups' preload of _lost_access's rule for schedule "
+        "creators (user rows), never the caller's; selects no roster",
     ("services/ws_identity_service.py", "event_stream_identity"):
         "an agent key returns agent_reach_names as a non-admin slot before the role compare",
     ("services/ws_identity_service.py", "accessible_agents_for"):

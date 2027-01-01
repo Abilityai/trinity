@@ -46,12 +46,28 @@ def _is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
+# Packaging only needs a file list, so it does not depend on the directory's own
+# git configuration, and never needs the network. Every `git` call in the CLI
+# passes both of these.
+_GIT_CONFIG_OVERRIDES = (
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "protocol.file.allow=never",
+)
+_GIT_ENV_OVERRIDES = {
+    "GIT_NO_LAZY_FETCH": "1",  # git >= 2.45; older versions ignore it
+    "GIT_ALLOW_PROTOCOL": "",  # no transport at all; takes precedence over protocol.* config
+}
+
+
 def _git_ls_files(root: Path) -> list[str]:
     """Use git ls-files to get tracked + untracked (non-ignored) files."""
     try:
         result = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", *_GIT_CONFIG_OVERRIDES,
+             "ls-files", "--cached", "--others", "--exclude-standard"],
             cwd=root,
+            env={**os.environ, **_GIT_ENV_OVERRIDES},
             capture_output=True,
             text=True,
             timeout=30,

@@ -380,6 +380,7 @@ import { toDatetimeLocalInput } from '../utils/timestamps'
 import LoadFailed from './LoadFailed.vue'
 import InlineError from './InlineError.vue'
 import { viewState, staleBannerMessage } from '../utils/loadingState'
+import { track } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -575,6 +576,7 @@ const connectSlack = async (link) => {
     if (data.status === 'connected') {
       // Workspace already connected — channel was created and bound
       await loadSlackConnection(link.id)
+      track('channel_connected', { kind: 'slack' })  // trinity-enterprise#1872
       copyNotification.value = 'slack-connected'
       setTimeout(() => { copyNotification.value = null }, 3000)
     } else if (data.status === 'oauth_required' && data.oauth_url) {
@@ -687,6 +689,7 @@ onMounted(() => {
   const urlParams = new URLSearchParams(window.location.search)
   const slackStatus = urlParams.get('slack')
   if (slackStatus === 'connected') {
+    track('channel_connected', { kind: 'slack' })  // trinity-enterprise#1872
     copyNotification.value = 'slack-connected'
     setTimeout(() => {
       copyNotification.value = false

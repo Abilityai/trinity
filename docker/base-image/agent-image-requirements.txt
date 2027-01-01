@@ -5,9 +5,10 @@
 # auto-telemetry took down every OTEL-enabled agent). Bump deliberately, with a
 # rebuild; Dependabot proposes the bumps (.github/dependabot.yml).
 #
-# The per-boot repair does NOT use this file: it uses the floors in
-# agent-server-requirements.txt, so it never downgrades a newer version a
-# template installed for its own code.
+# The per-boot repair installs the floors in agent-server-requirements.txt,
+# so it never downgrades a newer version a template installed for its own
+# code. It uses this file only as constraints for packages that are MISSING,
+# so a fresh agent volume gets these exact versions.
 fastapi==0.141.1
 starlette==1.7.0
 uvicorn==0.54.0

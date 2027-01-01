@@ -191,7 +191,7 @@ Scaffolds an agent-owned pipeline for work that spans days or weeks (e.g. percep
 
 A stage can name a local skill or delegate to another fleet agent — `agent: <fleet-agent>` calls that agent's playbook as one line with `--run <pipeline>/<instance>`, dispatched asynchronously and polled for its result; such stages skip the local-skill check.
 
-Pipelines are owned by the agent, not by Trinity — the platform only reads the published state. This matches Trinity's agent-defined-pipelines design: no central DAG engine.
+Pipelines are owned by the agent, not by Trinity — the platform only reads the published state. This matches Trinity's agent-defined-pipelines design: the open-source core runs no central DAG engine, and an agent's own pipeline stays the agent's.
 
 ## Orchestration (multi-agent)
 

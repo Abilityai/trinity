@@ -19,7 +19,7 @@
        separate health/availability pair. -->
   <div data-testid="portal-agent-details" class="space-y-6">
     <div class="flex items-center gap-2">
-      <PortalAvatar :name="agentName" :avatar-url="header?.avatar_url" :size="28" />
+      <PortalAvatar :name="label" :avatar-url="header?.avatar_url" :size="28" />
       <div class="min-w-0 flex-1">
         <div class="text-sm font-medium truncate">{{ label }}</div>
         <!-- #2196: health and availability are their OWN labelled facts, never
@@ -60,6 +60,9 @@
     />
 
     <p v-if="header?.description" class="text-sm text-gray-600 dark:text-gray-300">{{ header.description }}</p>
+
+    <!-- trinity-enterprise#1621: what the reader's seat gives them here. -->
+    <PortalAgentReach :works-in-full="worksInFull" :turn-runs="turnRuns" />
 
     <!-- ent#465: suggestions for you and this agent — platform sessions only
          (the server 404s a portal token; not mounting it means no request). -->
@@ -241,6 +244,7 @@ import PortalAgentRole from './PortalAgentRole.vue'
 import PortalAgentDecisions from './PortalAgentDecisions.vue'
 import PortalSuggestions from './PortalSuggestions.vue'
 import PortalAgentAutonomy from './PortalAgentAutonomy.vue'
+import PortalAgentReach from './PortalAgentReach.vue'
 import PortalAsksWaitingLine from './PortalAsksWaitingLine.vue'
 import { agentDisplayName } from '@/utils/agentName'
 import { capCount } from '@/utils/tabTitle'
@@ -279,7 +283,7 @@ function openSection(name) {
 // The window is fixed here: this panel shows no windowed figure, and a second
 // selector disagreeing with the band's would be two controls for one fact.
 const timeWindow = ref('7d')
-const { header, capabilities, capabilitiesState, loaded: pageLoaded, error: pageError, denied: pageDenied, reload } =
+const { header, capabilities, capabilitiesState, worksInFull, turnRuns, loaded: pageLoaded, error: pageError, denied: pageDenied, reload } =
   usePortalAgentPage(toRef(props, 'agentName'), timeWindow)
 // trinity-enterprise#584: heading, per-card line and prefill, decided in one pure rule.
 const capabilityView = computed(() => capabilitySection(capabilities.value))

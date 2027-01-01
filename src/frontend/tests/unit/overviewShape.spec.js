@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHART_HEIGHT, DASH,
-  activityColumns, activityReadout, attentionCount, healthBlocks,
+  activityColumns, activityReadout, attentionCount, everRan, healthBlocks,
   firstLine, hoverText, linePaths, measureTiles, monotonePath, sourceSplit, nextRun, nowState, recentRows, runTitle, scheduleRows,
 } from '../../src/utils/overviewShape'
 
@@ -205,17 +205,66 @@ describe('now', () => {
     expect(nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 2 } }).title).toBe('2 tasks queued')
   })
 
-  it('a new agent is waiting for its first run', () => {
-    expect(nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, stats: EMPTY, recent: [] }).kind).toBe('first')
+  it('an agent that has never run is waiting for its first run', () => {
+    const state = nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, never: true })
+    expect(state).toMatchObject({ kind: 'first', title: 'Idle, waiting for its first run' })
   })
 
-  it('does not claim "first run" before the analytics read has landed', () => {
-    expect(nowState({ agentStatus: 'running', stats: null, recent: [] }).kind).toBe('idle')
+  // #5125: an empty list and an empty window are what an agent that last ran a
+  // month ago looks like too. Only the caller's `never` may speak of a first run.
+  it('an empty list and an empty window alone do not claim a first run', () => {
+    const state = nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, stats: EMPTY, recent: [] })
+    expect(state).toEqual({ kind: 'idle', title: 'Idle', detail: '' })
   })
 
   it('idle says when it last ran', () => {
-    const state = nowState({ agentStatus: 'running', now: NOW, stats: BUSY, recent: [{ status: 'success', started_at: iso(40), completed_at: iso(38) }] })
+    const state = nowState({ agentStatus: 'running', now: NOW, recent: [{ status: 'success', started_at: iso(40), completed_at: iso(38) }] })
     expect(state).toMatchObject({ kind: 'idle', detail: 'last ran 38m ago' })
+  })
+
+  // #5125: on an agent shared with the viewer the list is the viewer's own
+  // runs, so its newest row does not say when the AGENT last ran.
+  it('idle does not date the last run from a list of the viewer\'s own runs', () => {
+    const recent = [{ status: 'success', started_at: iso(40), completed_at: iso(38) }]
+    expect(nowState({ agentStatus: 'running', now: NOW, recent, ownRunsOnly: true })).toEqual({ kind: 'idle', title: 'Idle', detail: '' })
+  })
+})
+
+describe('has this agent ever run (#5125)', () => {
+  const NONE = { total: 0, hours: 0, running_count: 0, queued_count: 0 }
+
+  it('yes, as soon as any source shows a run', () => {
+    expect(everRan({ lifetime: { ...NONE, total: 72 } })).toBe(true)
+    expect(everRan({ lifetime: NONE, recent: [{ id: 'e1' }] })).toBe(true)
+    expect(everRan({ lifetime: NONE, stats: BUSY })).toBe(true)
+    expect(everRan({ lifetime: { ...NONE, running_count: 1 } })).toBe(true)
+    expect(everRan({ lifetime: { ...NONE, queued_count: 2 } })).toBe(true)
+    // a run seen elsewhere is a run even before the count has answered
+    expect(everRan({ lifetime: null, recent: [{ id: 'e1' }] })).toBe(true)
+  })
+
+  it('no, only when the all-time count answered zero and nothing else shows a run', () => {
+    expect(everRan({ lifetime: NONE, recent: [], stats: EMPTY })).toBe(false)
+    expect(everRan({ lifetime: NONE })).toBe(false)
+  })
+
+  it('unknown until the all-time count has answered', () => {
+    expect(everRan()).toBeNull()
+    expect(everRan({ lifetime: null, recent: [], stats: EMPTY })).toBeNull()
+  })
+
+  it('a body that is not an all-time count is unknown, never a zero', () => {
+    // the read answered nothing, or a shape with no count in it
+    expect(everRan({ lifetime: {} })).toBeNull()
+    expect(everRan({ lifetime: { running_count: 0, queued_count: 0 } })).toBeNull()
+    expect(everRan({ lifetime: { ...NONE, total: null } })).toBeNull()
+    // the route fell back to its 24-hour default: zero there says nothing about last month
+    expect(everRan({ lifetime: { ...NONE, hours: 24 } })).toBeNull()
+    expect(everRan({ lifetime: { total: 0, running_count: 0, queued_count: 0 } })).toBeNull()
+  })
+
+  it('a run counted in any window is still a run', () => {
+    expect(everRan({ lifetime: { ...NONE, total: 3, hours: 24 } })).toBe(true)
   })
 })
 
@@ -294,27 +343,107 @@ describe('lists', () => {
   })
 })
 
+// The `/history/buckets` payload (#4686): dense hourly buckets over
+// [window_start, window_end], the first and last partial.
+const H = 3600000
+const usIso = (t) => new Date(t).toISOString().replace('Z', '000Z')
+const EMPTY_HOUR = { checks: 0, reachable: 0, latency_samples: 0, avg_latency_ms: null }
+function week({ end = NOW + 17.5 * 60000, hours = 168, fill = () => null } = {}) {
+  const start = end - hours * H
+  const buckets = []
+  for (let t = Math.floor(start / H) * H, i = 0; t <= end; t += H, i += 1) {
+    buckets.push({ bucket_start: usIso(t), ...(fill(i) || EMPTY_HOUR) })
+  }
+  return {
+    agent_name: 'a', check_type: 'network', hours, bucket_seconds: 3600,
+    window_start: usIso(start), window_end: usIso(end),
+    checks: buckets.reduce((n, b) => n + b.checks, 0), buckets,
+  }
+}
+const UP = { checks: 120, reachable: 120, latency_samples: 120, avg_latency_ms: 40 }
+const localTime = (t) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+
 describe('health blocks', () => {
-  it('is null with no checks, so the card can say monitoring is off', () => {
-    expect(healthBlocks([])).toBeNull()
+  it('is null with no payload or no checks in it, so the card can say monitoring is off', () => {
+    expect(healthBlocks(null)).toBeNull()
+    expect(healthBlocks(week())).toBeNull()
   })
 
-  it('covers the span the checks cover and labels it', () => {
-    const checks = []
-    for (let m = 0; m <= 480; m += 10) checks.push({ checked_at: iso(m), reachable: !(m >= 200 && m < 230) })
-    const out = healthBlocks(checks, { blocks: 24, now: NOW })
-    expect(out.spanLabel).toBe('8h ago')
-    expect(out.blocks).toHaveLength(24)
-    const states = new Set(out.blocks.map((b) => b.state))
-    expect(states.has('ok')).toBe(true)
-    expect(states.has('down') || states.has('degraded')).toBe(true)
+  it('rolls 169 hourly buckets into 28 blocks of 6 hours that span the whole week', () => {
+    const payload = week({
+      fill: (i) => (i === 0 ? { ...UP, checks: 85, reachable: 85, latency_samples: 85 }
+        : i === 100 ? { checks: 120, reachable: 0, latency_samples: 0, avg_latency_ms: null }
+          : i >= 121 && i <= 126 ? { checks: 120, reachable: 0, latency_samples: 0, avg_latency_ms: null }
+            : UP),
+    })
+    expect(payload.buckets).toHaveLength(169)
+    const out = healthBlocks(payload, { blocks: 28 })
+    expect(out.blocks).toHaveLength(28)
+    expect(out.spanLabel).toBe('7d ago')
+    const states = out.blocks.map((b) => b.state)
+    // The outage hour (bucket 100) sits in block 16; buckets 121-126 are block 20.
+    expect(states[16]).toBe('degraded')
+    expect(states[20]).toBe('down')
+    expect(states.filter((s) => s === 'ok')).toHaveLength(26)
+    // The oldest block absorbs the partial first hour: 85 + 6 × 120 checks.
+    expect(out.blocks[0].title).toMatch(/100% reachable \(805 checks\)/)
+    expect(out.blocks[27].title).toMatch(/100% reachable \(720 checks\)/)
   })
-})
 
-it('a monitor that has only just started gets one block per check, packed against now', () => {
-  const out = healthBlocks([{ checked_at: iso(1), reachable: true }, { checked_at: iso(2), reachable: false }], { blocks: 24, now: NOW })
-  expect(out.blocks.map((b) => b.state)).toEqual([...Array(22).fill('none'), 'down', 'ok'])
-  expect(out.spanLabel).toBe('2m ago')
+  it('a window 28 does not divide gets blocks within an hour of each other', () => {
+    for (const hours of [167, 100, 30]) {
+      const out = healthBlocks(week({ hours, fill: () => UP }), { blocks: 28 })
+      expect(out.blocks).toHaveLength(28)
+      const sizes = out.blocks.map((b) => Number(b.title.match(/\((\d+) checks\)/)[1]) / 120)
+      expect(sizes.reduce((a, b) => a + b, 0)).toBe(hours + 1)
+      const inner = sizes.slice(1)
+      expect(Math.max(...inner) - Math.min(...inner)).toBeLessThanOrEqual(1)
+      expect(sizes[0]).toBeLessThanOrEqual(Math.max(...inner) + 1)
+    }
+  })
+
+  it('a block that missed one check says 99%, never 100%, and one that found one says 1%', () => {
+    const out = healthBlocks(week({
+      fill: (i) => (i >= 163 ? { ...UP, reachable: i === 168 ? 119 : 120 }
+        : i >= 157 ? { ...UP, reachable: i === 162 ? 1 : 0, latency_samples: i === 162 ? 1 : 0 } : null),
+    }), { blocks: 28 })
+    expect(out.blocks[27].state).toBe('degraded')
+    expect(out.blocks[27].title).toMatch(/ 99% reachable \(720 checks\)/)
+    expect(out.blocks[26].state).toBe('degraded')
+    expect(out.blocks[26].title).toMatch(/ 1% reachable \(720 checks\)/)
+  })
+
+  it('checks from only the last 30 hours leave the older blocks empty, not down', () => {
+    const out = healthBlocks(week({ fill: (i) => (i >= 139 ? UP : null) }), { blocks: 28 })
+    const states = out.blocks.map((b) => b.state)
+    expect(states.slice(0, 23)).toEqual(Array(23).fill('none'))
+    expect(states.slice(23)).toEqual(Array(5).fill('ok'))
+    expect(out.blocks[0].title).toMatch(/no checks recorded/)
+    expect(out.spanLabel).toBe('7d ago')
+  })
+
+  it('a block says when it was, how much was reachable, out of how many, and latency weighted by samples', () => {
+    const end = NOW + 17.5 * 60000
+    const payload = week({
+      end,
+      fill: (i) => ({
+        163: { checks: 1, reachable: 1, latency_samples: 1, avg_latency_ms: 10 },
+        164: { checks: 3, reachable: 3, latency_samples: 3, avg_latency_ms: 40 },
+        165: { checks: 2, reachable: 0, latency_samples: 0, avg_latency_ms: null },
+      })[i] || null,
+    })
+    const out = healthBlocks(payload, { blocks: 28 })
+    const last = out.blocks[27]
+    expect(last.state).toBe('degraded')
+    expect(last.title).toMatch(/67% reachable \(6 checks\)/)
+    // Σ(avg × samples) / Σ samples = (10 + 120) / 4 = 32.5, not the hours' mean of 25.
+    expect(last.title).toMatch(/avg 33 ms/)
+    // Absolute times, clipped to the window: the strip ends at window_end, not at the hour.
+    expect(last.title).toContain(localTime(end))
+    expect(out.blocks[0].title).toContain(localTime(end - 168 * H))
+    expect(out.blocks[26].title).toMatch(/no checks recorded/)
+    expect(out.blocks[26].title).not.toMatch(/reachable|avg/)
+  })
 })
 
 it('attention counts notifications, asks and failed syncs', () => {

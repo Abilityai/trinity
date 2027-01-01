@@ -1,8 +1,13 @@
 <template>
-  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is -->
+  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is.
+       On a phone that is just above the button (6rem). A page that keeps a row
+       of its own there (the Grid's legend) says how far up the hello must sit
+       instead (`store.peekLift`, px); one `bottom` utility reads it, so from
+       768 px up `md:bottom-auto` still puts it by the top bar. -->
   <div
     v-if="store.peek && !store.off && !isOpen && !firstRun.overlayOpen"
-    class="assistant-peek fixed z-50 bottom-24 left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    class="assistant-peek fixed z-50 bottom-[var(--peek-bottom,6rem)] left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    :style="store.peekLift ? { '--peek-bottom': `${store.peekLift}px` } : null"
     data-testid="assistant-peek"
   >
     <button type="button" class="flex-1 text-left text-[13.5px] leading-snug pl-3.5 py-2.5 focus:outline-none focus-visible:underline" data-testid="assistant-peek-open" @click="open()">
@@ -135,9 +140,37 @@
         <p class="flex items-center gap-1.5 text-xl font-bold leading-tight">
           <!-- Held open for the gliding wordmark above on md+; shown as is on a phone. -->
           <span class="md:invisible" data-testid="assistant-title">Trinity</span>
-          <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20">PRO</span>
+          <!-- ent#1698: with a plan to show, the badge opens the plan section -->
+          <button
+            v-if="store.subscribed && store.planSection"
+            type="button"
+            class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 hover:bg-white/30 uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            aria-label="Your plan"
+            data-testid="assistant-plan-badge"
+            @click="store.openPlan()"
+          >{{ store.planName }}</button>
+          <span v-else-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 uppercase" data-testid="assistant-plan-badge">{{ store.planName }}</span>
+          <!-- ent#1698: no paid plan yet (a payment going through) or one that has ended: the section is still reachable -->
+          <button
+            v-else-if="store.planSection"
+            type="button"
+            class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 hover:bg-white/30 uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            data-testid="assistant-plan-open"
+            @click="store.openPlan()"
+          >Your plan</button>
         </p>
-        <p class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
+        <!-- ent#1697: in credits, the line opens into what they were spent on -->
+        <button
+          v-if="store.creditsSpent.length"
+          type="button"
+          class="block max-w-full text-left text-[12.5px] text-white/90 hover:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+          :aria-expanded="creditsOpen ? 'true' : 'false'"
+          aria-controls="assistant-credits-spent"
+          title="What the credits were spent on"
+          data-testid="assistant-plan"
+          @click="creditsOpen = !creditsOpen"
+        >{{ store.planLine }}</button>
+        <p v-else class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
       </div>
       <button
         v-if="!store.off"
@@ -146,7 +179,7 @@
         aria-label="New conversation"
         title="New conversation"
         :disabled="store.sending || store.messages.length === 0"
-        @click="store.newConversation()"
+        @click="store.newConversation(route)"
       >
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
@@ -160,6 +193,19 @@
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19l-7-7 7-7M19 19l-7-7 7-7" /></svg>
       </button>
     </header>
+
+    <!-- ent#1697: what the credits were spent on, in the instance's own words; opened from the line above -->
+    <section
+      v-if="creditsOpen && store.creditsSpent.length"
+      id="assistant-credits-spent"
+      class="shrink-0 px-4 py-2 border-b border-gray-200 dark:border-gray-750 bg-gray-100 dark:bg-gray-750 text-[12.5px] text-gray-600 dark:text-gray-300"
+      data-testid="assistant-credits-spent"
+    >
+      <p class="font-semibold text-gray-900 dark:text-gray-100">Spent so far</p>
+      <ul class="mt-1 space-y-0.5 tabular-nums">
+        <li v-for="(line, i) in store.creditsSpent" :key="i">{{ line }}</li>
+      </ul>
+    </section>
 
     <!--
       Getting started: the same server-derived steps the systems rail shows where
@@ -303,7 +349,7 @@
               <ChatBubble :role="m.role" :content="m.content" boxed />
             </div>
 
-            <template v-for="c in m.cards || []" :key="c.id">
+            <template v-for="c in shownCards(m)" :key="c.id">
             <!-- A question answered with a click (or by writing instead) -->
             <div v-if="c.card.action === 'choice'" class="space-y-1.5" data-testid="assistant-choice">
               <p class="font-medium text-gray-900 dark:text-gray-100">{{ c.card.question }}</p>
@@ -334,7 +380,8 @@
                 <p v-if="c.card.design.summary" class="text-gray-900 dark:text-gray-100">{{ c.card.design.summary }}</p>
                 <ul class="space-y-2" data-testid="assistant-design">
                   <li v-for="a in c.card.design.agents" :key="a.name" class="rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2">
-                    <p class="font-medium text-gray-900 dark:text-gray-100">{{ a.name }}</p>
+                    <p class="font-medium text-gray-900 dark:text-gray-100" data-testid="assistant-design-agent">{{ a.title || a.name }}</p>
+                    <p v-if="a.title" class="font-mono text-[11px] text-gray-500 dark:text-gray-400" data-testid="assistant-design-slug">{{ a.name }}</p>
                     <p class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ a.job }}</p>
                     <p v-if="a.schedule" class="text-[12.5px] text-gray-600 dark:text-gray-300">Schedule: {{ a.schedule.name }} (added switched off)</p>
                     <p v-if="a.calls.length" class="text-[12.5px] text-gray-600 dark:text-gray-300">Hands work to: {{ a.calls.join(', ') }}</p>
@@ -399,7 +446,32 @@
                   <input v-model="c.auto" type="checkbox" class="rounded" data-testid="assistant-auto-create" />
                   Create them here as soon as they're ready
                 </label>
+                <!-- ent#1616: one made earlier can be let go while it is made; the build it holds is freed -->
+                <BaseButton
+                  v-if="c.card.action === 'job' && c.card.job_id"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
               </div>
+              <!-- ent#1756: a card the page could not show is its visible line (the label), with nothing to press -->
+              <template v-else-if="c.card.action === 'unshown'" />
+              <!-- ent#1756: workflows, drawn from the card's arguments and the saved forms; one press saves them in order -->
+              <AssistantWorkflowsCard
+                v-else-if="c.card.action === 'workflows'"
+                :entry="c"
+                :live="c.state === 'open'"
+                :read-form="store.readWorkflowForm"
+                :read-catalog="store.readWorkflowCatalog"
+                :check="store.checkWorkflow"
+                :busy="store.sending"
+                @press="answer(m.id, c.id, true)"
+                @decline="answer(m.id, c.id, false)"
+                @named="(read) => store.nameWorkflowsCard(m.id, c.id, read)"
+              />
               <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
               <!-- Agents run on the person's own machine: the steps, written by the page (ent#1353) -->
@@ -425,6 +497,17 @@
                   :disabled="c.state === 'running' || store.sending"
                   @click="answer(m.id, c.id, false)"
                 >Not now</BaseButton>
+                <!-- ent#1616: a design made from nothing can be let go; the build it holds is freed at once -->
+                <BaseButton
+                  v-if="c.card.action === 'build' && c.card.job_id && c.state === 'open'"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  :disabled="store.sending"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
               </div>
               <!-- A run the instance could not find for a minute: said, with a way to look again (ent#1460) -->
               <div v-else-if="c.state === 'lost'" class="space-y-1.5" data-testid="assistant-run-lost">
@@ -486,29 +569,61 @@
         >
           <p class="font-medium text-gray-900 dark:text-gray-100">{{ limitWords }}</p>
           <p class="text-[12.5px] text-gray-600 dark:text-gray-300">
-            <template v-if="trialEnded">Subscribe to Trinity Pro to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <!-- trinity-enterprise#1663: subscribing is offered only when Trinity says so -->
+            <template v-if="trialEnded && store.subscribing">Subscribe to {{ store.offeredPlanName }} to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <template v-else-if="trialEnded">Nothing you built is stopped. Ask stays free.</template>
             <template v-else>
               <template v-if="resetWords">It comes back {{ resetWords }}. </template>
-              <template v-if="!store.subscribed">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+              <template v-if="!store.subscribed && store.subscribing">{{ store.offeredPlanName }} gives you credits every month. Ask stays free either way.</template>
+              <template v-else-if="!store.subscribed">Ask stays free.</template>
             </template>
           </p>
-          <BaseButton v-if="!store.subscribed" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount(route?.name)">Subscribe to {{ store.offeredPlanName }}</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->
         <div
-          v-if="store.account.step"
+          v-if="(store.account.step === 'plan' && store.planSection) || (store.account.step && store.account.step !== 'plan' && store.subscribing)"
           class="mx-4 mb-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-3 text-sm"
           data-testid="assistant-account"
         >
           <div class="flex items-center justify-between gap-2">
-            <p class="font-medium text-gray-900 dark:text-gray-100">Subscribe to Trinity Pro</p>
-            <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" @click="store.closeAccount()">Cancel</BaseButton>
+            <p v-if="store.account.step === 'plan'" class="font-medium text-gray-900 dark:text-gray-100">Your plan</p>
+            <p v-else class="font-medium text-gray-900 dark:text-gray-100">Subscribe to {{ store.offeredPlanName }}</p>
+            <!-- ent#1698: "Close" on the plan step, so it is not read as "Cancel plan" beside it -->
+            <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" data-testid="assistant-account-close" @click="store.closeAccount()">{{ store.account.step === 'plan' ? 'Close' : 'Cancel' }}</BaseButton>
+          </div>
+
+          <!-- ent#1698: the plan section. Trinity's notice and cancel words are shown exactly as sent. -->
+          <div v-if="store.account.step === 'plan'" class="space-y-3" aria-live="polite" data-testid="assistant-plan-section">
+            <p v-if="store.planSection.notice" class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-notice">{{ store.planSection.notice }}</p>
+            <p class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-line">{{ store.planSection.line }}</p>
+            <p v-if="store.account.done" class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-cancelled">{{ store.account.done }}</p>
+            <InlineError v-if="store.account.error" :message="store.account.error" />
+            <a
+              v-if="store.account.manageUrl"
+              :href="store.account.manageUrl"
+              target="_blank"
+              rel="noopener"
+              class="block underline font-medium text-action-primary-700 dark:text-action-primary-300"
+              data-testid="assistant-plan-manage-link"
+            >Open the card and invoices page</a>
+            <div v-if="store.account.confirming" class="space-y-2" data-testid="assistant-plan-confirm">
+              <p class="text-gray-900 dark:text-gray-100">Cancel {{ store.planSection.name }}? It stays on until the end of the period you paid for.</p>
+              <div class="flex flex-wrap gap-2">
+                <BaseButton size="sm" variant="danger" :loading="store.account.busy" loading-label="Cancelling…" data-testid="assistant-plan-cancel-confirm" @click="store.cancelPlan()">Cancel plan</BaseButton>
+                <BaseButton size="sm" variant="secondary" :disabled="store.account.busy" data-testid="assistant-plan-keep" @click="store.askCancelPlan(false)">Keep it</BaseButton>
+              </div>
+            </div>
+            <div v-else-if="store.planSection.manage || store.planSection.cancel" class="flex flex-wrap gap-2">
+              <BaseButton v-if="store.planSection.manage" size="sm" variant="secondary" :loading="store.account.busy" loading-label="Opening…" data-testid="assistant-plan-manage" @click="store.managePlan()">Card and invoices</BaseButton>
+              <BaseButton v-if="store.planSection.cancel" size="sm" variant="ghost" :disabled="store.account.busy" data-testid="assistant-plan-cancel" @click="store.askCancelPlan()">Cancel plan</BaseButton>
+            </div>
           </div>
 
           <!-- Subscribing by code (trinity-enterprise#1331): the terms, then the code sent to the registered admin -->
           <form
-            v-if="store.account.step === 'sub-terms'"
+            v-else-if="store.account.step === 'sub-terms'"
             class="space-y-3"
             data-testid="assistant-sub-terms"
             @submit.prevent="store.sendSubscriptionCode()"
@@ -661,12 +776,23 @@
           <div v-else-if="store.account.step === 'subscribe'" class="space-y-3">
             <p class="text-gray-900 dark:text-gray-100">Signed in as <span class="font-medium">{{ store.status.email }}</span>.</p>
             <InlineError v-if="store.account.error" :message="store.account.error" />
-            <BaseButton size="sm" :loading="store.account.busy" loading-label="Starting…" data-testid="assistant-subscribe" @click="store.subscribe(route)">Start Trinity Pro</BaseButton>
+            <BaseButton size="sm" :loading="store.account.busy" loading-label="Starting…" data-testid="assistant-subscribe" @click="store.subscribe(route)">Start {{ store.offeredPlanName }}</BaseButton>
           </div>
 
-          <p v-else class="text-gray-900 dark:text-gray-100">
-            Finish paying in the tab that opened, then come back here.
-          </p>
+          <!-- ent#1698: the payment tab is open; coming back to this tab reads the status again -->
+          <div v-else-if="store.account.step === 'checkout'" class="space-y-3" aria-live="polite" data-testid="assistant-checkout">
+            <p v-if="store.paymentFailedText" class="text-gray-900 dark:text-gray-100" data-testid="assistant-payment-notice">{{ store.paymentFailedText }}</p>
+            <template v-if="store.account.waitingOn">
+              <p class="text-gray-900 dark:text-gray-100" data-testid="assistant-checkout-waiting">Your plan hasn't started yet. If you finished paying, it can take a minute — this checks again when you come back to this tab.</p>
+              <div class="flex flex-wrap gap-2">
+                <BaseButton size="sm" :loading="store.account.checking" loading-label="Checking…" data-testid="assistant-checkout-check" @click="store.checkoutReturned(route)">Check again</BaseButton>
+                <BaseButton v-if="store.account.checkout" size="sm" variant="secondary" data-testid="assistant-checkout-reopen" @click="store.reopenCheckout()">Open the payment page again</BaseButton>
+              </div>
+            </template>
+            <p v-else class="text-gray-900 dark:text-gray-100">
+              Finish paying in the tab that opened, then come back here.
+            </p>
+          </div>
         </div>
 
         <!-- Composer -->
@@ -774,6 +900,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import AssistantWorkflowsCard from './AssistantWorkflowsCard.vue'
 import AssistantFindings from './AssistantFindings.vue'
 import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
@@ -787,6 +914,7 @@ import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
 import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
+import { track } from '../../utils/productAnalytics'
 
 defineProps({
   // A route may name tabs where the launcher would cover a page control (#3446).
@@ -803,6 +931,7 @@ const OUTCOME = Object.freeze({
   declined: { words: 'Not now.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   refused: { words: "That didn't work.", tone: 'text-status-danger-700 dark:text-status-danger-400', icon: 'M6 18L18 6M6 6l12 12' },
   unsure: { words: 'Not sure it all worked.', tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
+  discarded: { words: 'Discarded.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   lost: { words: "Couldn't follow this run.", tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
 })
 const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
@@ -813,8 +942,8 @@ const SHOWN_STEPS = 4
 const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
-const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
-const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const ENDED = Object.freeze({ discarded: 'Discarded', done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
+const BUILT = Object.freeze({ discarded: 'Discarded', running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
@@ -1010,9 +1139,21 @@ function elapsed(since) {
 
 // Which limit was reached, in one sentence (Abilityai/trinity-gateway#37): the trial's days
 // end it for good, so nothing "comes back"; messages name their number and period.
-const trialEnded = computed(() => store.limit?.reached === 'days')
+// ent#1697: a trial counted in credits has no reset, so using them ends it the same way.
+// ent#1876: an instance with no plan has used no trial: its credits say `plan_needed`.
+const noPlan = computed(() => store.limit?.credits?.plan_needed === true)
+const creditsTrialEnded = computed(() => store.limit?.reached === 'credits' && !store.subscribed && !noPlan.value && store.limit?.credits && store.limit.credits.resets_at == null)
+const trialEnded = computed(() => store.limit?.reached === 'days' || Boolean(creditsTrialEnded.value))
+const creditsOpen = ref(false)
+// trinity-enterprise#1663: an offer to subscribe kept from before is not shown while subscribing is off.
+const shownCards = (m) => (m.cards || []).filter((c) => c.card?.action !== 'upgrade' || store.subscribing)
 const limitWords = computed(() => {
   const l = store.limit || {}
+  // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
+  if (typeof l.notice === 'string' && l.notice.trim()) return l.notice.trim()
+  if (noPlan.value) return 'This instance has no plan yet.'
+  if (creditsTrialEnded.value) return 'Your trial credits are used.'
+  if (l.reached === 'credits') return "You've used this period's credits."
   if (trialEnded.value) return l.days_limit ? `Your ${l.days_limit}-day free trial has ended.` : 'Your free trial has ended.'
   if (store.subscribed) return "You've reached this period's allowance."
   const period = l.period_hours === 24 ? "today's" : l.period_hours === 168 ? "this week's" : 'the'
@@ -1021,7 +1162,9 @@ const limitWords = computed(() => {
 
 // When the allowance comes back, in the person's own words for time.
 const resetWords = computed(() => {
-  const at = store.limit?.resets_at ? new Date(store.limit.resets_at) : null
+  // ent#1697: in credits, they come back when the credits reset.
+  const resetsAt = store.limit?.credits ? store.limit.credits.resets_at : store.limit?.resets_at
+  const at = resetsAt ? new Date(resetsAt) : null
   if (!at || Number.isNaN(at.getTime())) return ''
   const hours = Math.max(1, Math.round((at.getTime() - Date.now()) / 3600000))
   if (hours <= 1) return 'within the hour'
@@ -1054,11 +1197,13 @@ async function open({ quiet = false } = {}) {
   if (!quiet) {
     rememberOpen(true)
     focusInput()
+    track('assistant_opened', { from: route?.name })  // trinity-enterprise#1872: opened by the person
   }
   // What the empty screen offers depends on the agents; reading them is local.
   setup.fetchChecklist(true)
   const fleet = store.messages.length || store.off ? null : store.refreshFleet().catch(() => {})
   if (!store.status) await store.loadStatus()
+  store.loadOpenDesigns(route)       // ent#1616: a design an earlier conversation left unbuilt is found here again
   await Promise.all([fleet, firstRun.fetchState()])     // which agents are the install's examples: read once, kept
   // ent#1416: read again when the fleet already holds a core agent that read
   // did not list (it was asked while the seed pass was still creating them).
@@ -1164,6 +1309,12 @@ function answer(messageId, cardId, confirm) {
 }
 
 let stopKeeping = null
+// ent#1698: this tab is in front again; the store reads the status only while a payment is open, once at a time.
+function onTabBack() {
+  if (document.visibilityState === 'hidden') return
+  store.checkoutReturned(route)
+}
+
 onMounted(() => {
   if (!store.status) store.loadStatus()
   setup.fetchChecklist()
@@ -1176,6 +1327,8 @@ onMounted(() => {
   setWidth(savedWidth || DEFAULT_W)
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('keydown', onKey)
+  window.addEventListener('focus', onTabBack)                 // ent#1698: back from the payment tab
+  document.addEventListener('visibilitychange', onTabBack)
   wideQuery = typeof window.matchMedia === 'function' ? window.matchMedia(WIDE) : null
   wide.value = Boolean(wideQuery?.matches)
   wideQuery?.addEventListener?.('change', onWide)
@@ -1204,6 +1357,8 @@ onBeforeUnmount(() => {
   wideQuery?.removeEventListener?.('change', onWide)
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('focus', onTabBack)
+  document.removeEventListener('visibilitychange', onTabBack)
   store.setOpen(false)
   store.stopSettling()
   store.stopHeld()       // ent#1463: a held message's retry dies with the panel

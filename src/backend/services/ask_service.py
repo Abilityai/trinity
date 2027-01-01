@@ -58,6 +58,7 @@ from services.operator_queue_choices import (
 )
 from services.platform_audit_service import AuditEventType, platform_audit_service
 from utils.helpers import parse_iso_timestamp, to_utc_iso, utc_now_iso
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -129,13 +130,19 @@ class AskConflict(Exception):
 
 
 # abilityai/trinity-enterprise#1096: the decider order's three seats, as the
-# platform stamps them on a gate approval (`_WORKSPACE_DECIDER_SEAT_KEY`).
+# platform stamps them on a gate approval (`_WORKSPACE_DECIDER_SEAT_KEY`) —
+# and, `primary` / `owner` only, on an agent's primary approval whose audience
+# a seat provider chose (abilityai/trinity-enterprise#1629, `_primary_stamp`).
+# `approver` (abilityai/trinity-enterprise#1630) is on a row addressed to
+# `primary` only: nobody is seated as primary, the owner cannot stand in, and
+# the seated approvers decide it, fenced exactly like an ask to `approver`.
 PRIMARY_SEAT = "primary"
 OWNER_SEAT = "owner"
 ADMIN_SEAT = "admin"
-DECIDER_SEATS = (PRIMARY_SEAT, OWNER_SEAT, ADMIN_SEAT)
+APPROVER_SEAT = "approver"
+DECIDER_SEATS = (PRIMARY_SEAT, OWNER_SEAT, ADMIN_SEAT, APPROVER_SEAT)
 _SEAT_LABELS = {PRIMARY_SEAT: "the agent's primary", OWNER_SEAT: "the agent's owner",
-                "approver": "the agent's approver"}
+                APPROVER_SEAT: "the agent's approver"}
 # Why a card fell to the admins (`role_addressing.operators_reason`).
 _OPERATORS_REASON_TEXT = {"owner_no_email": "the agent's owner has no email",
                           "no_owner": "the agent has no owner"}
@@ -147,7 +154,8 @@ class AskNotAddressee(Exception):
     on the admin seat, trinity-enterprise#1096).
     trinity-enterprise#1042: so may an ask addressed to a canon role id —
     `role` is that `role:<id>` (or `approver`, #1053; or `project`,
-    trinity-enterprise#1134), None for any other ask.
+    trinity-enterprise#1134; or `primary` for a primary approval a seat
+    addressed, trinity-enterprise#1629), None for any other ask.
 
     trinity-enterprise#1096: every refusal names who the card waits for —
     `waiting_on` (the people) and `seat` (`primary` | `owner` | `admin`, or the
@@ -220,6 +228,20 @@ class AskNotAddressee(Exception):
         if self.role is None:
             return None
         from services import role_addressing
+        if self.role == "primary" and self.seat == APPROVER_SEAT:
+            return ("This approval was addressed to the agent's primary; while no primary "
+                    "person is assigned, only the agent's approver can decide it. Ask them to "
+                    "answer it from their Inbox, or have it cancelled so the agent can ask "
+                    "again.")
+        if self.role == "primary":
+            # abilityai/trinity-enterprise#1629: the seated primary, or the
+            # owner standing in for an unfilled one — "a person seated in it"
+            # would be false for the owner. No cancel wording: a cancel of a
+            # primary approval is never refused (`_seat_fenced`).
+            return ("This approval was addressed to the agent's primary; only the person it "
+                    "waits on — the primary, or the agent's owner while no primary is "
+                    "assigned — can decide it. Ask them to answer it from their Inbox, or "
+                    "have it cancelled so the agent can ask again.")
         if self.role == "project":
             # ent#1134: addressed to the project's steward, else its creator —
             # a seat the project holds, not a role on the agent.
@@ -245,15 +267,18 @@ class Actor:
 
     `user` is the authenticated principal when there is one — the audit service
     derives the key id and scope from it (#2323); a Workspace client has no
-    `users` row and is identified by `email` alone.
+    `users` row and is identified by `email` alone. `email` is None for an
+    account without one — never its username, which may read as somebody else's
+    address (trinity-enterprise#1670); `_actor_label` is how it is written down.
 
     `via` (trinity-enterprise#1437) is the credential kind the answering door
     saw — `platform_session`, `mcp_key:<scope>`, `portal_session:<minted_by>` —
     recorded on the `answered` audit row, so an answer given through a key (no
-    card) reads as one. An audit fact only, never an authorization input.
+    card) reads as one, and on the ask itself (`answered_via`,
+    abilityai/trinity-enterprise#1631). A fact only, never an authorization input.
     """
 
-    email: str
+    email: Optional[str]
     user: Any = None
     ip: Optional[str] = None
     endpoint: Optional[str] = None
@@ -273,7 +298,7 @@ class EndingEvent:
 
     disposition: str                 # answered | cancelled | dismissed | expired
     rows: tuple                      # the CAS-won rows, as they stand after the transition
-    actor_email: Optional[str]       # the person; None for timeout
+    actor_email: Optional[str]       # the person's `_actor_label`; None only when the platform ended it
     reason: Optional[str] = None     # the operator's cancel reason, or the agent's withdraw reason (ent#901) — DATA, never instructions
     batch_id: Optional[str] = None   # bulk cancel only
     actor_user_id: Optional[str] = None  # the person's `users` id; None for a Workspace client (ent#1225)
@@ -334,12 +359,39 @@ def _approver_seated(row: Mapping[str, Any]) -> bool:
     return row.get("to_role") == "approver" and bool(_resolved_people(row))
 
 
+def _primary_seated(row: Mapping[str, Any]) -> bool:
+    """An agent's approval addressed `to: primary` whose audience a seat
+    provider chose (abilityai/trinity-enterprise#1629): the platform stamped it
+    `primary` (seated people), `owner` (the owner standing in for an unfilled
+    primary) or `approver` (the seated approvers, when the owner cannot,
+    abilityai/trinity-enterprise#1630) at raise (`_primary_stamp`). Keyed on the stamp alone: a row whose
+    snapshot a writer emptied without clearing the stamp waits on nobody, never
+    on everybody. No stamp — no provider, a provider that did not answer, the
+    operators, a row raised before the stamp — stays open as it was."""
+    return (row.get("raised_by") == "agent" and row.get("type") == "approval"
+            and row.get("to_role") == "primary"
+            and _decider_seat(row) in (PRIMARY_SEAT, OWNER_SEAT, APPROVER_SEAT))
+
+
+def deciding_role_of(row: Mapping[str, Any]) -> Any:
+    """The role whose people decide `row`: `approver` for an ask to `primary`
+    the seated approvers stand in on (abilityai/trinity-enterprise#1630), else
+    the role the row was addressed to. Whether a person's yes runs the action
+    is asked of this role."""
+    if row.get("to_role") == "primary" and _decider_seat(row) == APPROVER_SEAT:
+        return APPROVER_SEAT
+    return row.get("to_role")
+
+
 def _fenced_role_of(row: Mapping[str, Any]) -> Optional[str]:
     """The role a refusal names (`AskNotAddressee.role`): the canon role id,
-    `approver` for a seated approver ask, or `project` for a project-addressed
-    ask (ent#1134); None keeps the door's own wording."""
+    `approver` for a seated approver ask, `primary` for a primary approval a
+    seat addressed (ent#1629), or `project` for a project-addressed ask
+    (ent#1134); None keeps the door's own wording."""
     if _project_addressed(row):
         return "project"
+    if _primary_seated(row):
+        return "primary"
     return _role_id_of(row) or ("approver" if _approver_seated(row) else None)
 
 
@@ -359,15 +411,17 @@ def _seat_fenced(row: Mapping[str, Any], *, cancelling: bool = False) -> bool:
     - An ask addressed to a canon role id (trinity-enterprise#1042), to the
       `approver` kind with a seat snapshot (trinity-enterprise#1053), or to
       the turn's project (trinity-enterprise#1134 — the steward, else the
-      creator, who may be off the agent's roster): its answer only — a cancel
-      keeps the rule every ask has.
-    The other kinds, and a legacy `approver` row with no snapshot, are not
-    fenced here."""
+      creator, who may be off the agent's roster), or an approval to the
+      `primary` a seat provider chose (trinity-enterprise#1629): its answer
+      only — a cancel keeps the rule every ask has.
+    The other kinds, a legacy `approver` row with no snapshot, and a primary
+    approval no seat addressed, are not fenced here."""
     if row.get("raised_by") == "gate" and row.get("type") == "approval":
         return True
     if cancelling:
         return False
-    return _role_id_of(row) is not None or _approver_seated(row) or _project_addressed(row)
+    return (_role_id_of(row) is not None or _approver_seated(row) or _project_addressed(row)
+            or _primary_seated(row))
 
 
 def _resolved_people(row: Mapping[str, Any]) -> List[str]:
@@ -451,7 +505,8 @@ def may_end(row: Mapping[str, Any], actor: "Actor", *, cancelling: bool = False)
     addressed to (`resolved_to`, written at raise time): a gated-skill approval,
     whose decision runs a business action, and the answer to an ask addressed to
     a canon role id (trinity-enterprise#1042 — the role addresses the ask, the
-    seat authorises the answer) or to the approver (#1053). An empty or
+    seat authorises the answer), to the approver (#1053) or, for an approval,
+    to the primary a seat provider chose (abilityai/trinity-enterprise#1629). An empty or
     unreadable snapshot is nobody — except on an `approver` row, which is then
     not fenced at all (a legacy row, open as it was), and on a gate approval
     the platform stamped with the `admin` decider seat
@@ -539,15 +594,20 @@ def readdressed_detail(row: Mapping[str, Any], *, name_people: bool = True) -> D
             "waiting_on": e.waiting_on, "seat": e.seat}
 
 
-def _ledger_email(row: Mapping[str, Any], actor: "Actor") -> str:
-    """The email an ending records. An admin with no email deciding through
-    the admin arm (trinity-enterprise#1096, R9) is recorded `admin:<username>`
-    — never a bare username where every reader expects an email."""
+def _actor_label(actor: "Actor") -> str:
+    """The person an ending names on the row, the audit and the observers: their
+    email; else `admin:<username>` for an admin (trinity-enterprise#1096, R9);
+    else the username, or `account:<id>` when it reads as an address
+    (trinity-enterprise#1670). Never None: an observer reads that as "the
+    platform ended it"."""
     email = actor.email or ""
-    if "@" in email or not _admin_seated(row):
+    user = getattr(actor, "user", None)
+    username = getattr(user, "username", None)
+    if "@" in email or not username:
         return email
-    username = getattr(getattr(actor, "user", None), "username", None) or email
-    return f"admin:{username}" if username else email
+    if _gate_admin(user):
+        return f"admin:{username}"
+    return recorded_email({"id": getattr(user, "id", None), "username": username}) or ""
 
 
 def _address_unchanged(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -582,8 +642,13 @@ def answer(
     responded_by_id: Optional[str] = None,
     divergence_acknowledged: bool = False,
     via_credential_sink: bool = False,
+    compare_address: bool = False,
 ) -> Ending:
     """A person answered `item` (the row the caller read and checked).
+
+    `compare_address` (abilityai/trinity-enterprise#1631): the write requires
+    the stored address unchanged on every row, not only a seat-fenced one, for
+    a door that decided on the address it read.
 
     `via_credential_sink` (trinity-enterprise#1066) is set by exactly one
     caller — the Workspace secret field's sink, after it wrote the value into
@@ -607,20 +672,22 @@ def answer(
     validate_response_choice(item, response, response_text=response_text)
     if not may_end(item, actor):
         raise not_addressee(item)
-    expect = _ending_expectation(item, actor)
+    expect = _ending_expectation(item, actor, always=compare_address)
     from services.operator_queue_service import is_platform_minted
     updated = db.respond_to_operator_queue_item(
         item_id=item["id"],
         response=response,
         response_text=response_text,
         responded_by_id=responded_by_id,
-        responded_by_email=_ledger_email(item, actor),
+        responded_by_email=_actor_label(actor),
         divergence_acknowledged=divergence_acknowledged,
         # #2372: a platform alert has no agent audience — nobody will ever
         # acknowledge it from a file, so the person's answer is its last event.
         terminal=is_platform_minted(item),
         # trinity-enterprise#1096 (R5): only a seat-fenced row compares its address.
         **({"expect_address": expect} if expect is not None else {}),
+        # abilityai/trinity-enterprise#1631: the row names the door, as the audit does.
+        **({"answered_via": actor.via} if actor.via else {}),
     )
     if not updated:
         raise AskNotFound(item["id"])
@@ -631,7 +698,8 @@ def answer(
                          **({"answered_via": actor.via} if actor.via else {})})]
     trigger = _broadcast_payload({"type": "operator_queue_responded",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(ANSWERED, (updated,), actor.email), audit, trigger)
+    return _ended(EndingEvent(ANSWERED, (updated,), _actor_label(actor),
+                              actor_user_id=_user_id(actor)), audit, trigger)
 
 
 def decided_by_options(item: Dict[str, Any]) -> bool:
@@ -656,7 +724,7 @@ def cancel(item_id: str, *, actor: Actor, reason: Optional[str] = None) -> Endin
         raise AskReasonRequired(item_id)
     expect = _ending_expectation(current, actor, cancelling=True) if current else None
     updated = db.cancel_operator_queue_item(
-        item_id, disposed_by_email=_ledger_email(current or {}, actor), reason=reason,
+        item_id, disposed_by_email=_actor_label(actor), reason=reason,
         **({"expect_address": expect} if expect is not None else {}))
     if not updated:
         raise AskNotFound(item_id)
@@ -667,7 +735,7 @@ def cancel(item_id: str, *, actor: Actor, reason: Optional[str] = None) -> Endin
     audit = [_audit_row("cancelled", updated, actor, {"has_reason": bool(reason)})]
     trigger = _broadcast_payload({"type": "operator_queue_cancelled",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(CANCELLED, (updated,), actor.email, reason=reason,
+    return _ended(EndingEvent(CANCELLED, (updated,), _actor_label(actor), reason=reason,
                               actor_user_id=_user_id(actor)), audit, trigger)
 
 
@@ -680,7 +748,7 @@ def dismiss(item_id: str, *, actor: Actor) -> Ending:
     operator's cancel, an answer and an expiry. No reason: dismissing is one
     click and asks for none.
     """
-    updated = db.cancel_operator_queue_item(item_id, disposed_by_email=actor.email,
+    updated = db.cancel_operator_queue_item(item_id, disposed_by_email=_actor_label(actor),
                                             disposition=DISMISSED)
     if not updated:
         raise AskNotFound(item_id)
@@ -689,7 +757,7 @@ def dismiss(item_id: str, *, actor: Actor) -> Ending:
     audit = [_audit_row("dismissed", updated, actor, {})]
     trigger = _broadcast_payload({"type": "operator_queue_cancelled",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(DISMISSED, (updated,), actor.email,
+    return _ended(EndingEvent(DISMISSED, (updated,), _actor_label(actor),
                               actor_user_id=_user_id(actor)), audit, trigger)
 
 
@@ -721,7 +789,7 @@ def bulk_cancel(
         elif may_end(row, actor, cancelling=True):
             permitted.append(i)
     out = db.bulk_cancel_operator_queue_items(
-        permitted, accessible_agent_names, disposed_by_email=actor.email, reason=reason,
+        permitted, accessible_agent_names, disposed_by_email=_actor_label(actor), reason=reason,
     )
     rows, batch_id = out["rows"], out["batch_id"]
     if not rows:
@@ -745,7 +813,7 @@ def bulk_cancel(
     trigger = _broadcast_payload({"type": "operator_queue_cleared",
                                   "data": {"scope": "pending", "count": len(rows)}})
     ending = _ended(
-        EndingEvent(CANCELLED, tuple(rows), actor.email, reason=reason, batch_id=batch_id,
+        EndingEvent(CANCELLED, tuple(rows), _actor_label(actor), reason=reason, batch_id=batch_id,
                     actor_user_id=_user_id(actor)),
         audit, trigger, batch_id=batch_id,
     )
@@ -858,7 +926,8 @@ class CredentialAnswerRefused(Exception):
 
 class AskRejected(Exception):
     """A create the sink refused: the HTTP status and the NAMED code the caller
-    answers with (422 for a malformed ask, 429 for the caps). `extra` carries
+    answers with (422 for a malformed ask, 429 for the caps, 503 for seats that
+    could not be read). `extra` carries
     what the caller can act on — the field and its limit, the roles on offer,
     the expired ask to link. Never agent text echoed back."""
 
@@ -940,7 +1009,11 @@ PROJECT_STEWARD_CHANGED = "project_steward_changed"
 # rule that raised it, or to the admin seat (`POST /api/operator-queue/{id}/
 # readdress`). The one reason that carries a person's actor on its audit row.
 ADMIN_READDRESSED = "admin_readdressed"
-PLATFORM_READDRESS_REASONS = (ASSIGNMENT_CHANGED, PROJECT_STEWARD_CHANGED, ADMIN_READDRESSED)
+# trinity-enterprise#1552: the person or role an edition module's own row family
+# names as its owner changed — the module moves its pending rows to who that
+# owner resolves to now (per row; the module is the one caller).
+OWNER_CHANGED = "owner_changed"
+PLATFORM_READDRESS_REASONS = (ASSIGNMENT_CHANGED, PROJECT_STEWARD_CHANGED, ADMIN_READDRESSED, OWNER_CHANGED)
 
 # trinity-enterprise#1096: who a platform-family row is re-addressed to, by the
 # rule that raised it — registered by the module that raises the family (the
@@ -973,6 +1046,57 @@ def readdress_resolver_for(request_id: Optional[str]) -> Optional[Callable[[str]
         return None
     hits = [p for p in _readdress_resolvers if request_id.startswith(p)]
     return _readdress_resolvers[max(hits, key=len)] if hits else None
+
+
+# trinity-enterprise#1749: what ONE viewer may not answer on a pending platform
+# request, and why, in words for that viewer. A request's own text is one text
+# for every addressee; the rule that keeps one of them from an answer (a run's
+# starter may not approve a release that cannot be undone) is about that person
+# alone, so it is worked out per viewer at read time and never written on the
+# row: nothing about it reaches anyone else, and nobody's address is added to
+# what every addressee reads. Registered by the module that raises the family,
+# keyed on a literal request-id prefix under the reserved `gate-` family (the
+# `register_readdress_resolver` shape). Presentation only: the family's own
+# answer path still refuses the withheld answer.
+_withheld_answer_providers: Dict[str, Callable[[Mapping[str, Any], str], Any]] = {}
+
+
+def register_withheld_answer_provider(prefix: str, fn: Callable[[Mapping[str, Any], str], Any]):
+    """Register `fn(row, viewer_email)` for the platform family whose request ids
+    start with `prefix`. It returns `{"text": str, "options": [str, ...]}` (the
+    options this viewer may not give, and what they read instead) or None."""
+    from services import operator_queue_service as oqs
+    if not prefix or not prefix.startswith(oqs.GATE_ASK_ID_PREFIX) or prefix == oqs.GATE_ASK_ID_PREFIX:
+        raise ValueError(f"withheld-answer prefix must extend {oqs.GATE_ASK_ID_PREFIX!r}, got {prefix!r}")
+    if _SKILL_GATE_PREFIX.fullmatch(prefix):
+        raise ValueError(f"withheld-answer prefix {prefix!r} could prefix a skill-gate id")
+    _withheld_answer_providers[prefix] = fn
+    return fn
+
+
+def withheld_answer(row: Mapping[str, Any], viewer_email: Optional[str]) -> Optional[Dict[str, Any]]:
+    """`{"text", "options"}` for this viewer on this row, else None. Only a
+    pending row the platform raised (`raised_by == "gate"`, never the id prefix
+    alone); only options the row offers; never raises (a notice is never a
+    reason to fail a read)."""
+    if not viewer_email or row.get("status") != "pending" or row.get("raised_by") != "gate":
+        return None
+    rid = row.get("request_id") or row.get("id") or ""
+    hits = [p for p in _withheld_answer_providers if str(rid).startswith(p)]
+    if not hits:
+        return None
+    try:
+        out = _withheld_answer_providers[max(hits, key=len)](row, viewer_email.strip().lower())
+    except Exception:  # noqa: BLE001
+        logger.warning("[ask] withheld-answer provider failed for %s", rid, exc_info=True)
+        return None
+    if not isinstance(out, Mapping):
+        return None
+    text, offered = out.get("text"), row.get("options")
+    options = [o for o in (out.get("options") or []) if isinstance(offered, list) and o in offered]
+    if not isinstance(text, str) or not text.strip() or not options:
+        return None
+    return {"text": text, "options": options}
 
 
 def _people_list(values: Optional[Iterable[Any]]) -> List[str]:
@@ -1019,7 +1143,9 @@ def readdress_item(ask_id: str, people: Iterable[str], single: Optional[str], *,
     trinity-enterprise#1096 (R4): a stamp whose value is None REMOVES the key,
     and a stamp that differs from the stored one counts as a change — so a
     card moved off the admin seat (or to another seat with the same people)
-    never keeps a stale seat.
+    never keeps a stale seat. A caller that moves an agent's primary approval
+    passes its stamp too (`_primary_stamp`, trinity-enterprise#1629):
+    `readdress_role` and `admin_readdress` do.
 
     `actor` (trinity-enterprise#1096) is the admin who moved the row by hand
     (`ADMIN_READDRESSED`): the audit row then carries that person and
@@ -1107,16 +1233,24 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
 
     The fresh audience is what a fresh raise would get: an agent's row through
     `_address` (the one resolution rule), a gate approval through the gate's
-    own `_approvers` (ent#881 reachability applied), so a moved approval
+    own `waiting_audience` (ent#881 reachability applied), so a moved approval
     reaches exactly who `enforce` would ask today. Nobody filling `primary`
-    leaves the row with NO audience — it falls to the operators exactly as a
-    fresh no-primary raise does, and is re-addressed when a primary is set
-    again. A refused role (`approver`/`viewer` unfilled, nobody seated who can
-    open the agent) leaves the rows AS THEY WERE: an empty snapshot on an
-    approver row would un-fence it (ent#1053). A credential row keeps exactly
+    leaves a question with NO audience — it falls to the operators exactly as a
+    fresh no-primary raise does — and is re-addressed when a primary is set
+    again. An APPROVAL a seat addressed keeps its fence instead
+    (abilityai/trinity-enterprise#1630): it waits for the next primary, and
+    never opens to everybody (`_fresh_decider_audience`). A refused role
+    (`approver`/`viewer` unfilled, nobody seated who can open the agent) leaves
+    the agent's own rows AS THEY WERE: an empty snapshot on an approver row
+    would un-fence it (ent#1053). A credential row keeps exactly
     one reader (ent#1066): it moves only to a single person, and an agent's
     credential row only to one who can open its secret field (#4579,
     `_fresh_credential_audience`).
+
+    A GATE card never stays with the person taken out
+    (abilityai/trinity-enterprise#1630, `skill_gate_service.waiting_audience`):
+    it waits for whoever is seated now, or for nobody until the next change. It
+    is fenced whoever it names, so an empty one opens to nobody.
 
     `role` is one of `ASK_ROLES`; anything else is a programming error. One
     audit row per changed row (`readdress_item`), and ONE agent-keyed `/ws`
@@ -1127,22 +1261,48 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
         raise ValueError(f"readdress_role: role must be one of {ASK_ROLES}, got {role!r}")
     if reason not in PLATFORM_READDRESS_REASONS:
         raise ValueError(f"platform readdress reason must be one of {PLATFORM_READDRESS_REASONS}, got {reason!r}")
-    rows = db.list_pending_role_addressed_operator_queue_items(agent_name, role)
+    return _readdress_rows(
+        agent_name, db.list_pending_role_addressed_operator_queue_items(agent_name, role), reason)
+
+
+def readdress_gate_cards(agent_name: str, *, reason: str) -> Dict[str, int]:
+    """Who is seated on `agent_name` changed: move its waiting gate cards put to
+    `approver` or to a canon role (abilityai/trinity-enterprise#1630), by the
+    rule `readdress_role` moves the ones put to the primary, so nobody taken out
+    of a seat releases a skill. The agent's own asks to those roles keep their
+    people. Returns the counts."""
+    if reason not in PLATFORM_READDRESS_REASONS:
+        raise ValueError(f"platform readdress reason must be one of {PLATFORM_READDRESS_REASONS}, got {reason!r}")
+    return _readdress_rows(agent_name, db.list_pending_gate_cards(agent_name), reason)
+
+
+def _readdress_rows(agent_name: str, rows: List[Dict[str, Any]], reason: str) -> Dict[str, int]:
+    from services import operator_queue_service as oqs
+
     out = {"readdressed": 0, "unchanged": 0}
     if not rows:
         return out
-    fresh: Dict[Tuple[bool, bool], Optional[Tuple[List[str], Optional[str]]]] = {}
+    fresh: Dict[Tuple, Optional[Tuple[List[str], Optional[str], Optional[str]]]] = {}
     first_changed: Optional[str] = None
     for row in rows:
+        role = row["to_role"]
         gate = row.get("raised_by") == "gate"
         # #4579: an agent's credential row follows the rule its raise used —
         # the reader must be able to open the secret field.
         own_credential = row.get("type") == "credential" and role == "primary" and not gate
-        key = (gate, own_credential)
+        # abilityai/trinity-enterprise#1630: a primary approval follows its own
+        # rule, which also reads the seat it waits on now.
+        seat = _decider_seat(row) if _primary_approval(row) else None
+        # A gate card put to the primary also leaves its requester out, so its
+        # audience is its own.
+        asker = _gate_asker(row)
+        key = (role, gate, own_credential, _primary_approval(row), seat, asker)
         if key not in fresh:
             try:
                 fresh[key] = (_fresh_credential_audience(agent_name) if own_credential
-                              else _fresh_audience(agent_name, role, gate=gate))
+                              else _fresh_decider_audience(agent_name, seat) if _primary_approval(row)
+                              else _fresh_audience(agent_name, role, gate=gate, asker=asker,
+                                                   seats_changed=True))
             except _RuleRefused:
                 # A refused rule leaves the rows as they were, and is cached so
                 # each row does not resolve (and log) it again.
@@ -1151,13 +1311,24 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
         if audience is None:
             out["unchanged"] += 1
             continue
-        people, single = audience
+        people, single, stamp = audience
         if row.get("type") == "credential" and not single:
             logger.info("[AskService] credential ask %s on %s keeps its reader: %s now reaches %d people",
                         row["id"], agent_name, role, len(people))
             out["unchanged"] += 1
             continue
-        if readdress_item(row["id"], people, single, reason=reason, trigger=False):
+        if _primary_approval(row) and not people and not _resolved_people(row) and stamp is None:
+            # Filed with nobody and never fenced: the operators can answer it,
+            # so it stays with them until somebody can take it.
+            out["unchanged"] += 1
+            continue
+        # trinity-enterprise#1629: a primary approval carries the seat that
+        # chose its audience, as a fresh raise would stamp it now — None
+        # removes a stale one (the row then falls open, to the operators).
+        restamp = ({oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
+                   if _primary_approval(row) or _primary_gate(row) else None)
+        if readdress_item(row["id"], people, single, reason=reason, trigger=False,
+                          platform_context=restamp):
             out["readdressed"] += 1
             first_changed = first_changed or row["id"]
         else:
@@ -1184,11 +1355,11 @@ class _RuleRefused(Exception):
         self.cause = cause
 
 
-def _fresh_credential_audience(agent_name: str) -> Tuple[List[str], Optional[str]]:
+def _fresh_credential_audience(agent_name: str) -> Tuple[List[str], Optional[str], None]:
     """`_fresh_audience` for an agent's `credential` row (#4579): the reader a
     fresh raise would record NOW (`role_addressing.resolve_credential_reader`).
     Raises `_RuleRefused` when nobody can open the secret field, so the row
-    stays as it was."""
+    stays as it was. Never a decider stamp."""
     from services import role_addressing
 
     try:
@@ -1198,19 +1369,26 @@ def _fresh_credential_audience(agent_name: str) -> Tuple[List[str], Optional[str
                     agent_name, e.code, f" ({e.cause})" if e.cause else "")
         raise _RuleRefused(e.code, e.cause) from None
     people = _people_list(r.people)
-    return people, (people[0] if len(people) == 1 else None)
+    return people, (people[0] if len(people) == 1 else None), None
 
 
-def _fresh_audience(agent_name: str, role: str, *, gate: bool) -> Tuple[List[str], Optional[str]]:
-    """`(people, single)` the role reaches NOW, by the rule the row's raiser
-    uses. Raises `_RuleRefused` when the role refuses and the rows must stay
-    as they were. Nobody filling `primary` is `([], None)` — the operators —
-    for both."""
+def _fresh_audience(agent_name: str, role: str, *, gate: bool, asker: Optional[str] = None,
+                    seats_changed: bool = False) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """`(people, single, stamp)` the role reaches NOW, by the rule the row's
+    raiser uses. Raises `_RuleRefused` when the role refuses and the rows must
+    stay as they were. Nobody filling `primary` is `([], None, None)` — the
+    operators — for both. `stamp` is the decider seat a fresh agent primary
+    approval would carry (`_primary_stamp`, trinity-enterprise#1629), taken
+    from the same resolution as the people. A gate card put to the primary
+    carries one only while somebody stands in for the empty seat, and `asker` is
+    whose request it holds; `seats_changed` makes a gate card leave the person it
+    named even when the rule refuses (abilityai/trinity-enterprise#1630)."""
+    stamp: Optional[str] = None
     if gate:
         from services import role_addressing
         from services import skill_gate_service as sgs
         try:
-            people = sgs._approvers(agent_name, role)
+            people, stamp = sgs.waiting_audience(agent_name, role, asker, seats_changed=seats_changed)
         except sgs.SkillGateRefused as e:
             if role == "primary" and e.code == "role_unassigned":
                 people = []
@@ -1221,13 +1399,52 @@ def _fresh_audience(agent_name: str, role: str, *, gate: bool) -> Tuple[List[str
                 raise _RuleRefused(e.code, cause) from None
     else:
         try:
-            people, _, _ = _address(agent_name, role)
+            resolution = _resolve_for_ask(agent_name, role)
         except AskRejected as e:
             logger.info("[AskService] %s on %s not re-addressed for the agent's asks: %s",
                         role, agent_name, e.code)
             raise _RuleRefused(e.code, e.cause) from None
+        people = resolution.people
+        stamp = _primary_stamp(role, resolution)
     people = _people_list(people)
-    return people, (people[0] if len(people) == 1 else None)
+    return people, (people[0] if len(people) == 1 else None), stamp
+
+
+def _fresh_decider_audience(agent_name: str, waits_on: Optional[str],
+                            ) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """`_fresh_audience` for an agent's waiting approval to `primary`
+    (abilityai/trinity-enterprise#1630). `waits_on` is the seat it is stamped
+    with now, or None.
+
+    Who is SEATED moves it, not who a new approval would be filed for: a person
+    who took the primary seat takes the ask and holds its fence even if they
+    cannot open the agent yet (#5209) — left where it was, the person who lost
+    the seat would go on deciding. Nobody seated: the owner stands in, and the
+    approvers only on an ask already waiting on them (the approver order is for
+    new asks). Nobody at all: no audience and the stamp STAYS, so the ask waits
+    for the next primary and never opens to everybody; an ask that never had a
+    stamp falls to the operators, as before."""
+    from services import role_addressing
+
+    try:
+        r = role_addressing.who_is_seated(agent_name, owner_lookup=_owner_email)
+        if r.vacant:
+            found, _ = role_addressing.stand_in(
+                agent_name, owner_lookup=_owner_email, approver=waits_on == APPROVER_SEAT)
+            if found is None:
+                return [], None, waits_on
+            r = found
+        elif r.seated:
+            reach = role_addressing.reach_of(agent_name, r.people)
+            able = [p for p in r.people if reach[p]]
+            if able:
+                r = role_addressing.Resolution("primary", able, seated=True)
+    except role_addressing.RoleRefused as e:
+        logger.info("[AskService] primary on %s not re-addressed for its approvals: %s",
+                    agent_name, e.code)
+        raise _RuleRefused(e.code, e.cause) from None
+    people = _people_list(r.people)
+    return people, (people[0] if len(people) == 1 else None), _primary_stamp("primary", r)
 
 
 def _rule_refused_message(row: Mapping[str, Any], refusal: _RuleRefused, *, credential: bool) -> str:
@@ -1401,13 +1618,25 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
         # primary who cannot open it.
         credential = row.get("type") == "credential" and row["to_role"] == "primary" and not gate
         try:
-            people, single = (_fresh_credential_audience(agent_name) if credential
-                              else _fresh_audience(agent_name, row["to_role"], gate=gate))
+            people, single, stamp = (_fresh_credential_audience(agent_name) if credential
+                                     else _fresh_decider_audience(agent_name, _decider_seat(row))
+                                     if _primary_approval(row)
+                                     else _fresh_audience(agent_name, row["to_role"], gate=gate,
+                                                          asker=_gate_asker(row)))
         except _RuleRefused as refusal:
             raise ReaddressRefused(
                 409, "rule_refused",
                 _rule_refused_message(row, refusal, credential=credential)) from None
         seat = row["to_role"]
+        if _primary_approval(row):
+            # trinity-enterprise#1629: the rule re-run also re-decides the
+            # seat that fences the answer (None removes a stale one), and the
+            # body names that seat — None when the row is now open.
+            stamps = {oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
+            seat = stamp
+        elif _primary_gate(row):
+            stamps = {oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
+            seat = stamp or seat
         if row.get("type") == "credential" and not single:
             raise ReaddressRefused(409, "rule_refused",
                                    "A credential ask must reach exactly one person, and its role "
@@ -1425,6 +1654,15 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
             raise ReaddressRefused(409, "not_pending", "This card ended while it was being moved.")
         waiting = _resolved_people(fresh)
         now_seat = _decider_seat(fresh) or fresh.get("to_role")
+        if not waiting and now_seat != ADMIN_SEAT and (_primary_approval(row) or _primary_gate(row)):
+            # abilityai/trinity-enterprise#1630: "waits for an instance admin"
+            # would be false — nobody may answer it, or (never fenced) everybody.
+            text = ("This approval waits for nobody until a primary person is assigned. "
+                    "Assign one, or end it with a reason."
+                    if _primary_seated(fresh) or _primary_gate(row) else
+                    "This approval waits for the operators, and nobody else can take it: this "
+                    "agent has no primary person. Assign one, or answer it.")
+            raise ReaddressRefused(409, "audience_unchanged", text, waiting_on=[], seat=now_seat)
         who = (f"{_SEAT_LABELS.get(now_seat or '', 'the person it was addressed to')}: "
                f"{', '.join(waiting)}" if waiting else "an instance admin")
         # #4599: the admin seat is offered only where it can be taken. A card
@@ -1473,6 +1711,7 @@ def raise_ask(
     attach_chat: bool = True,
     platform_context: Optional[Mapping[str, Any]] = None,
     destination_key_state: Optional[str] = None,
+    credential_runtime: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Raise an ask through the platform and return its receipt
     (trinity-enterprise#611).
@@ -1484,6 +1723,12 @@ def raise_ask(
     `ok` or None (could not tell — delivery re-checks) → no effect. Applied
     LAST, after every other refusal and the replay, and only to a stored
     `key_env` destination; gate and file callers pass nothing.
+
+    `credential_runtime` is the asking agent's runtime as the raise route read
+    it from the container (`credential_sink.read_runtime_off_loop`), or None when it
+    could not tell: a credential ask naming that runtime's own model key is
+    refused here, before a person is asked to type anything. The answer
+    re-reads the runtime and stays the authoritative check.
 
     `attach_chat` and `platform_context` (trinity-enterprise#981) are the
     gate's too — an agent's raise passing either is a programming error.
@@ -1591,7 +1836,8 @@ def raise_ask(
     pre = _named_addressees(addressees, to_role_override, raised_by, named, platform_context)
     if raised_by != "gate" and (attach_chat is not True or platform_context is not None):
         raise ValueError("raise_ask: only a gate raise may skip the chat or attach platform context")
-    norm = _validated_ask(ask, oqs, raised_by=raised_by, agent_name=agent_name)
+    norm = _validated_ask(ask, oqs, raised_by=raised_by, agent_name=agent_name,
+                          credential_runtime=credential_runtime)
     existing = db.get_operator_queue_item_for_agent_by_request_id(agent_name, norm["request_id"])
     if existing:
         return _replay(existing, norm, oqs, raised_by)
@@ -1610,6 +1856,7 @@ def raise_ask(
     turn = _platform_turn(agent_name, platform_execution_id)
     project_id: Optional[str] = None
     seat: Optional[str] = None
+    primary_stamp: Optional[str] = None
     if named:
         people, addressee, resolved = [named], named, True
     elif pre is not None:
@@ -1624,7 +1871,11 @@ def raise_ask(
         # resolved by the rule that asks who can open it.
         people, addressee, resolved = _address_credential(agent_name)
     else:
-        people, addressee, resolved = _address(agent_name, norm["to"])
+        resolution = _resolve_for_ask(
+            agent_name, norm["to"], approval=raised_by == "agent" and norm["type"] == "approval")
+        people, addressee, resolved = resolution.people, resolution.single, resolution.resolved
+        if raised_by == "agent" and norm["type"] == "approval":
+            primary_stamp = _primary_stamp(norm["to"], resolution)
     if norm["type"] == "credential" and not addressee:
         # trinity-enterprise#1066: a secret field has exactly ONE reader. No
         # resolved person (the operator role, an agent with no owner and no
@@ -1681,6 +1932,11 @@ def raise_ask(
         context[oqs._WORKSPACE_PROJECT_ID_KEY] = project_id
         if seat in ("steward", "creator"):
             context[oqs._WORKSPACE_PROJECT_SEAT_KEY] = seat
+    if primary_stamp is not None:
+        # trinity-enterprise#1629: the seat that chose a primary approval's
+        # audience, which fences its answer (`_primary_seated`). Written after
+        # the strip in `_validated_ask`, so an agent can never author it.
+        context[oqs._WORKSPACE_DECIDER_SEAT_KEY] = primary_stamp
     if raised_by == "agent" and turn:
         # trinity-enterprise#1225: the turn the answer and ending wakes
         # continue, recorded only while it runs on this agent.
@@ -1721,6 +1977,7 @@ def raise_ask(
         # about it (its flood alarm above all).
         exclude_request_id_prefixes=oqs.reserved_id_prefixes(),
         replaces=target["id"] if target else None,
+        ended_for=_turn_author(actor_user) if target else None,
         # abilityai/trinity-enterprise#1367: an alert replacing the agent's own
         # pending alert is the same condition raised again — the create carries
         # its first raise and a count (and re-checks both kinds under its lock).
@@ -1829,6 +2086,7 @@ def raise_ask(
                 "agent_name": agent_name,
                 "request_id": replaced["request_id"],
                 "replaced_by": row["id"],
+                **({"ended_for": replaced["ended_for"]} if replaced.get("ended_for") else {}),
                 **_acted_by(actor_user),
             },
         }]
@@ -1948,27 +2206,38 @@ def _refuse_credential_options(options: Any) -> None:
                           "into the secret field it opens.")
 
 
-def _refuse_credential_name(context: Mapping[str, Any]) -> None:
-    from services import credential_ask_policy
+def _refuse_credential_name(context: Mapping[str, Any], runtime: Optional[str] = None) -> None:
+    """``runtime`` is the asking agent's runtime when the caller read it
+    (`credential_sink.read_runtime`): it adds that runtime's own model key. A
+    value for another Trinity is not judged by this agent's runtime; the
+    receiving agent's sink checks its own."""
+    from services import credential_ask_policy, credential_destination
 
-    problem = credential_ask_policy.credential_name_problem(context.get("credential_name"))
+    if credential_destination.CONTEXT_KEY in context:
+        runtime = None
+    problem = credential_ask_policy.ask_name_problem(
+        context.get("credential_name"), runtime=runtime)
     if problem is not None:
         raise AskRejected(
             422, "invalid_credential_name",
-            "A credential ask needs context.credential_name: the environment variable "
-            f"the person is filling — a variable name of at most "
-            f"{credential_ask_policy.CREDENTIAL_NAME_MAX} characters that the platform "
-            "and the agent runtime do not reserve.",
+            "context.credential_name must name the environment variable the person is "
+            "filling. " + credential_ask_policy.refusal_message(problem),
             reason=problem)
 
 
-def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) -> Mapping[str, Any]:
+def _credential_destination_stored(context: Mapping[str, Any], agent_name: str,
+                                   runtime: Optional[str] = None) -> Mapping[str, Any]:
     """`context` with its destination, if it names one, in the STORED form
     (trinity-enterprise#1109): where the value lands when that is not this
     agent — validated by name (shape, the outbound A2A switch, the admin's
     endpoint registry for THIS agent; no resolver call on the loop), and
-    normalised. Reads the registry, unlike the two checks above."""
-    from services import credential_destination
+    normalised. Reads the registry, unlike the two checks above.
+
+    ``runtime`` is the asking agent's runtime when the caller read it: the
+    older form's `key_env` is a variable in THIS agent's environment, so the
+    name its runtime reads as the model credential cannot carry its key. Send
+    checks again with the runtime read then."""
+    from services import credential_ask_policy, credential_destination
 
     if credential_destination.CONTEXT_KEY not in context:
         return context
@@ -1977,6 +2246,13 @@ def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) 
             context[credential_destination.CONTEXT_KEY], agent_name=agent_name)
     except credential_destination.DestinationProblem as exc:
         raise AskRejected(422, exc.code, exc.message, reason=exc.reason) from None
+    key_env = stored.get("key_env")
+    if key_env is not None and runtime is not None:
+        problem = credential_ask_policy.ask_name_problem(key_env, runtime=runtime)
+        if problem is not None:
+            raise AskRejected(422, "destination_key_env_invalid",
+                              credential_ask_policy.key_env_refusal_message(problem),
+                              reason=problem)
     return {**context, credential_destination.CONTEXT_KEY: stored}
 
 
@@ -1989,9 +2265,10 @@ def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) 
 # in this order, so a credential row from the file is one `raise_ask` would
 # have filed: the pure checks, the reader chain, then the stored context.
 
-def file_credential_entry_checks(entry: Mapping[str, Any]) -> None:
-    """The checks of a credential entry that read nothing but the entry:
-    options, the context's shape, the name. Raises `AskRejected` by the codes
+def file_credential_entry_checks(entry: Mapping[str, Any], runtime: Optional[str] = None) -> None:
+    """The checks of a credential entry that read nothing but the entry (and
+    the agent's ``runtime``, which the poller reads once per cycle): options,
+    the context's shape, the name. Raises `AskRejected` by the codes
     `raise_ask` uses. An absent context is the name refusal, as there."""
     _refuse_credential_options(entry.get("options"))
     context = entry.get("context")
@@ -1999,7 +2276,7 @@ def file_credential_entry_checks(entry: Mapping[str, Any]) -> None:
         context = {}
     if not isinstance(context, Mapping):
         raise AskRejected(422, "invalid_context", "context must be an object.")
-    _refuse_credential_name(context)
+    _refuse_credential_name(context, runtime)
 
 
 def file_credential_reader(agent_name: str) -> str:
@@ -2013,9 +2290,11 @@ def file_credential_reader(agent_name: str) -> str:
     return addressee
 
 
-def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[str, Any]:
+def file_credential_context(agent_name: str, entry: Mapping[str, Any],
+                            runtime: Optional[str] = None) -> Dict[str, Any]:
     """The context a credential row from the file stores: the entry's, with
-    its destination in the stored form. Raises `AskRejected` by the codes
+    its destination in the stored form (a `key_env` judged by the agent's
+    ``runtime`` when the poller read it). Raises `AskRejected` by the codes
     `raise_ask` uses.
 
     Sized AS THE POLLER'S CLAMP STORES IT — the stored destination plus the
@@ -2029,7 +2308,7 @@ def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[s
     context = entry.get("context")
     context = dict(context) if isinstance(context, Mapping) else {}
     context = {k: v for k, v in context.items() if k not in oqs._PLATFORM_CONTEXT_KEYS}
-    context = dict(_credential_destination_stored(context, agent_name))
+    context = dict(_credential_destination_stored(context, agent_name, runtime))
     sized = oqs._json_bytes({**context, oqs._WORKSPACE_THREAD_KEY: "x" * 64})
     if sized is None:
         raise AskRejected(422, "invalid_context", "context must serialize as JSON.")
@@ -2039,7 +2318,7 @@ def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[s
 
 
 def _validated_ask(ask: Any, oqs, *, raised_by: str = "agent",
-                   agent_name: str = "") -> Dict[str, Any]:
+                   agent_name: str = "", credential_runtime: Optional[str] = None) -> Dict[str, Any]:
     """The static half of validation — nothing here depends on the clock or
     the database, so a replay is checked right after it.
 
@@ -2114,8 +2393,8 @@ def _validated_ask(ask: Any, oqs, *, raised_by: str = "agent",
     if not isinstance(context, Mapping):
         raise AskRejected(422, "invalid_context", "context must be an object.")
     if kind == "credential":
-        _refuse_credential_name(context)
-        context = _credential_destination_stored(context, agent_name)
+        _refuse_credential_name(context, credential_runtime)
+        context = _credential_destination_stored(context, agent_name, credential_runtime)
     elif isinstance(context, Mapping) and "credential_destination" in context:
         raise AskRejected(422, "destination_on_non_credential",
                           "Only a credential ask carries a destination.")
@@ -2389,7 +2668,8 @@ def withdraw(agent_name: str, request_id: str, reason: Any, *,
     row = db.get_operator_queue_item_for_agent_by_request_id(agent_name, request_id)
     if not row or row.get("raised_by") != "agent" or is_about_a_person(row):
         raise AskRejected(404, "ask_not_found", "Ask not found.")
-    out = db.withdraw_operator_queue_item(agent_name, row["id"], reason=text)
+    ended_for = _turn_author(actor_user)
+    out = db.withdraw_operator_queue_item(agent_name, row["id"], reason=text, ended_for=ended_for)
     row = out["row"]
     if out["outcome"] == "not_own" or row is None:
         # the compare-and-set's belt held where the gate above did not
@@ -2419,6 +2699,8 @@ def withdraw(agent_name: str, request_id: str, reason: Any, *,
             "agent_name": agent_name,
             "request_id": row["request_id"],
             "has_reason": True,
+            # abilityai/trinity-enterprise#1632: whose turn it was, an id.
+            **({"ended_for": ended_for} if ended_for else {}),
             **_acted_by(actor_user),
         },
     }]
@@ -2481,7 +2763,59 @@ def _named_addressees(addressees: Optional[List[str]], to_role_override: Optiona
 
 
 def _address(agent_name: str, role: str) -> Tuple[List[str], Optional[str], bool]:
-    """`(resolved_to, addressed_to_email, resolved)` for a role.
+    """`(resolved_to, addressed_to_email, resolved)` for a role —
+    `_resolve_for_ask`, read as the three columns a raise writes."""
+    r = _resolve_for_ask(agent_name, role)
+    return r.people, r.single, r.resolved
+
+
+def _primary_approval(row: Mapping[str, Any]) -> bool:
+    """An agent's approval addressed `to: primary` — the rows a primary
+    decider stamp belongs on (trinity-enterprise#1629)."""
+    return (row.get("raised_by") == "agent" and row.get("type") == "approval"
+            and row.get("to_role") == "primary")
+
+
+def _primary_gate(row: Mapping[str, Any]) -> bool:
+    """A gated-skill approval put to the primary."""
+    return _gate_approval(row) and row.get("to_role") == "primary"
+
+
+def _gate_asker(row: Mapping[str, Any]) -> Optional[str]:
+    """Whose own request a gate card put to the primary holds, or None."""
+    if not _primary_gate(row):
+        return None
+    from services import skill_gate_service as sgs
+    return sgs.asker_of(row)
+
+
+def _primary_stamp(role: str, resolution: Any) -> Optional[str]:
+    """The decider seat an agent's primary approval is stamped with
+    (trinity-enterprise#1629): `primary` when a seat provider named the people,
+    `owner` when it said nobody fills primary and the owner — a person with an
+    email — stood in (`role_addressing.resolve_addressee`). None otherwise: no
+    provider, the operators; that row stays open, as every primary approval
+    was before. `approver` when the seated approvers decide for an unfilled
+    primary (abilityai/trinity-enterprise#1630). The stamp is what fences the
+    answer to `resolved_to` (`_primary_seated`).
+
+    A new approval is filed only for people who can open the agent. One that
+    already waits may be stamped for a primary who cannot open it yet: they
+    hold the fence until they can. It is never stranded — any person with
+    access cancels it, the agent withdraws it, an admin re-addresses it."""
+    if role != "primary" or not resolution.people:
+        return None
+    if resolution.seated:
+        return PRIMARY_SEAT
+    if resolution.stood_in:
+        return OWNER_SEAT
+    if getattr(resolution, "approver_stood_in", False):
+        return APPROVER_SEAT
+    return None
+
+
+def _resolve_for_ask(agent_name: str, role: str, *, approval: bool = False) -> Any:
+    """The `role_addressing.Resolution` an ask to `role` records.
 
     The one resolution rule of the addressing surfaces,
     `services/role_addressing.resolve_addressee` (ent#606, ent#1134) — shared
@@ -2509,16 +2843,30 @@ def _address(agent_name: str, role: str) -> Tuple[List[str], Optional[str], bool
     never filed for a reader who cannot see it. A message or a report to the
     approver keeps the plain resolution; `readdress_role` inherits this rule
     through `_fresh_audience`.
+
+    `approval` (abilityai/trinity-enterprise#1630) is an agent's own approval:
+    it is filed only for somebody who can answer it, so it reads
+    `role_addressing.resolve_decider` and every refusal keeps its own code and
+    sentence, none of which offers the operators. A question or an alert keeps
+    the rule above.
     """
     from services import role_addressing
 
+    if approval:
+        try:
+            return role_addressing.resolve_decider(agent_name, role, owner_lookup=_owner_email)
+        except role_addressing.RoleRefused as e:
+            # A refusal files nothing, so the log is the only trace. The role
+            # and the agent, never a person.
+            logger.warning("[AskService] an approval to the %s role from %s was refused: %s%s",
+                           role, agent_name, e.code, f" ({e.cause})" if e.cause else "")
+            raise _rejected(e, role) from None
     role_id = role_addressing.parse_role_id(role)
     if role_id is not None:
         try:
-            r = role_addressing.resolve_role_id_for_ask(agent_name, role_id)
+            return role_addressing.resolve_role_id_for_ask(agent_name, role_id)
         except role_addressing.RoleRefused as e:
-            raise _rejected(e) from None
-        return r.people, r.single, r.resolved
+            raise _rejected(e, role) from None
     try:
         r = (role_addressing.resolve_approver_for_ask(agent_name) if role == "approver"
              else role_addressing.resolve_addressee(agent_name, role, owner_lookup=_owner_email))
@@ -2531,17 +2879,27 @@ def _address(agent_name: str, role: str) -> Tuple[List[str], Optional[str], bool
                    else "nobody seated in it can open the agent")
             logger.warning("[AskService] an ask to the %s role from %s was refused: %s",
                            role, agent_name, why)
-            raise _rejected(e) from None
+            raise _rejected(e, role) from None
         raise AskRejected(422, "role_unassigned",
                           f"Nobody fills the {role} role for this agent yet; address the ask to "
                           "primary or operator.", role=role)
-    return r.people, r.single, r.resolved
+    return r
 
 
-def _rejected(e: Any) -> AskRejected:
+def _rejected(e: Any, role: str) -> AskRejected:
     """A `RoleRefused` as the 422 the agent gets, with its `cause` carried on
-    the exception for a caller that words its own refusal (#4599)."""
-    rejected = AskRejected(422, e.code, e.message, role=e.role)
+    the exception for a caller that words its own refusal (#4599). Seats that
+    could not be read are 503, as at a gate: the same `role_unavailable` at 422
+    says no roster here answers the role, which trying again does not change
+    (abilityai/trinity-enterprise#1630), in fixed words and with the `role` the
+    caller asked for: a 5xx renders nothing the exception carried (#4284)."""
+    from services import role_addressing
+
+    if e.code == "role_unavailable" and e.cause == role_addressing.CAUSE_UNCHECKED:
+        rejected = AskRejected(503, "role_unavailable", role_addressing.SEATS_UNREADABLE_TEXT,
+                               role=role)
+    else:
+        rejected = AskRejected(422, e.code, e.message, role=e.role)
     rejected.cause = e.cause
     return rejected
 
@@ -2569,7 +2927,7 @@ def _address_credential(agent_name: str, *,
                    else "nobody who could fill it can open the agent in their Workspace")
             logger.warning("[AskService] a credential ask from %s was refused: %s",
                            agent_name, why)
-        raise _rejected(e) from None
+        raise _rejected(e, "primary") from None
     return r.people, r.single, r.resolved
 
 
@@ -2806,14 +3164,16 @@ def _past_deadline(row: Mapping[str, Any]) -> bool:
 
 
 def _ending_expectation(row: Mapping[str, Any], actor: "Actor", *,
-                        cancelling: bool = False) -> Optional[Dict[str, Any]]:
+                        cancelling: bool = False,
+                        always: bool = False) -> Optional[Dict[str, Any]]:
     """What a seat-fenced ending's compare-and-set must still find
     (trinity-enterprise#1096, R5): the stored address as the caller read it.
-    None for a row whose ending does not depend on its address. Raises
+    None for a row whose ending does not depend on its address, unless
+    `always`. Raises
     `AskConflict("readdressed")` when a re-address already moved it, and
     `AskNotFound` when it is gone. On the admin seat the stored context (where
     the seat stamp lives) is compared too."""
-    if not _seat_fenced(row, cancelling=cancelling):
+    if not always and not _seat_fenced(row, cancelling=cancelling):
         return None
     raw = _address_unchanged(row)
     if raw is None:
@@ -2828,6 +3188,14 @@ def _ending_expectation(row: Mapping[str, Any], actor: "Actor", *,
     if _admin_seated(row):
         expect["context"] = raw.get("context")
     return expect
+
+
+def _turn_author(actor_user: Any) -> Optional[str]:
+    """Whose turn the agent ends its own ask in (abilityai/trinity-enterprise#1632),
+    or None when it is not known."""
+    from services import turn_tier_service
+
+    return turn_tier_service.turn_author(db, actor_user)
 
 
 def _acted_by(actor_user: Any) -> Dict[str, Any]:
@@ -2845,7 +3213,7 @@ def _acted_by(actor_user: Any) -> Dict[str, Any]:
 def _actor_fields(actor: Actor) -> Dict[str, Any]:
     return {
         "actor_user": actor.user,
-        "actor_email": actor.email,
+        "actor_email": _actor_label(actor),
         "actor_ip": actor.ip,
         "endpoint": actor.endpoint,
     }

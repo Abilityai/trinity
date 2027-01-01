@@ -130,7 +130,7 @@ Agents you explicitly **expose** for A2A also get a public discovery card at `GE
 
 ## Can my agent run a long multi-stage pipeline, and can I watch its progress?
 
-Yes — pipelines are owned by the agent, not by Trinity. The `/agent-dev:add-pipeline` skill scaffolds a long-running, multi-stage pipeline inside the agent (a `pipeline.yaml` definition, per-instance state, tick/status/recover/pause/resume skills, and a heartbeat schedule that advances stages). The agent publishes its pipeline definitions and state to a read surface under `~/.trinity/`, and Trinity exposes them read-only through the `list_agent_pipelines` and `get_agent_pipeline_state` MCP tools — the platform displays progress but never runs a central DAG engine. See the [agent-dev Plugin](../abilities/agent-dev-plugin.md).
+Yes — pipelines are owned by the agent, not by Trinity. The `/agent-dev:add-pipeline` skill scaffolds a long-running, multi-stage pipeline inside the agent (a `pipeline.yaml` definition, per-instance state, tick/status/recover/pause/resume skills, and a heartbeat schedule that advances stages). The agent publishes its pipeline definitions and state to a read surface under `~/.trinity/`, and Trinity exposes them read-only through the `list_agent_pipelines` and `get_agent_pipeline_state` MCP tools — the platform displays progress and never runs the agent's pipeline for it; the open-source core runs no central DAG engine. See the [agent-dev Plugin](../abilities/agent-dev-plugin.md).
 
 ## What are agent reports?
 

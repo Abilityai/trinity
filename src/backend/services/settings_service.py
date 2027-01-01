@@ -37,6 +37,7 @@ _PLATFORM_MODEL_CACHE_TTL = 60.0
 # let the agent's own `get_default_model()` decide" — a hardcoded local-model
 # id here would be wrong on every install that does not run that model.
 PLATFORM_DEFAULT_MODEL_OPENCODE_KEY = "platform_default_model_opencode"
+OPENCODE_BASE_URL_SETTING = "opencode_default_provider_base_url"
 
 # #894: current-gen models an agent owner may select as a per-agent override for
 # public-facing channels. Derived from the single source of truth,
@@ -87,6 +88,7 @@ OPS_SETTINGS_DESCRIPTIONS = {
     "ops_health_check_interval": "Seconds between automated health checks (default: 60)",
     "ssh_access_enabled": "Enable ephemeral SSH access to agent containers via MCP tool (default: false)",
     "apply_unassign_on_failed_gate": "When a system apply cannot write the gate a manifest declares on a skill the agent already holds, unassign that skill instead of leaving it running with no approval gate (default: true)",
+    "opencode_core_tool_list": "Show OpenCode agents a core set of Trinity tools plus a tool finder instead of every tool, which keeps their first request small (default: true)",
     "execution_log_retention_days": "Days to retain the JSONL transcript on schedule_executions (default: 30, 0 = disabled, #772)",
     "execution_row_retention_days": "Days to retain finished schedule_execution rows; rows older than this are deleted (default: 90, 0 = disabled, #772)",
     "health_check_retention_days": "Days to retain agent_health_checks rows (default: 7, 0 = disabled, #772)",
@@ -347,7 +349,7 @@ class SettingsService:
         Not a credential (a URL), so a plain setting.
         """
         return (
-            self.get_setting('opencode_default_provider_base_url')
+            self.get_setting(OPENCODE_BASE_URL_SETTING)
             or os.getenv('OPENCODE_DEFAULT_PROVIDER_BASE_URL', '')
         ).strip()
 
@@ -1143,7 +1145,7 @@ def get_opencode_provider_env() -> dict:
 OPENCODE_PROVIDER_ENV_KEYS = ('OPENROUTER_API_KEY', 'OPENCODE_DEFAULT_PROVIDER_BASE_URL')
 
 
-def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
+def apply_opencode_provider_env(env_vars: dict, runtime, agent_name=None) -> None:
     """Re-derive the platform provider tier into ``env_vars`` — OpenCode only.
 
     The single writer for create (``crud._build_base_env``) and both rebuild
@@ -1151,12 +1153,45 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     platform setting. Any other runtime returns WITHOUT touching
     ``env_vars``: a Claude agent's container env is byte-identical with or
     without this feature, and must not grow a second provider's key.
+
+    trinity-enterprise#1385: also the agent owner's own provider address
+    (``agent_opencode_provider_service``), the only place an OpenCode agent's
+    provider address comes from, since its ``.env`` cannot set one.
+    ``agent_name`` defaults to the env's ``AGENT_NAME``.
     """
     if (runtime or '').strip().lower() != 'opencode':
+        return
+    # trinity-enterprise#1350: an agent on the managed model source has one
+    # payer; the seam owns these names there (blanked / removed), so the
+    # instance provider is not written back over them.
+    from services import model_source_provider
+    if model_source_provider.has_leftover(env_vars):
         return
     for key in OPENCODE_PROVIDER_ENV_KEYS:
         env_vars.pop(key, None)
     env_vars.update(get_opencode_provider_env())
+    # Lazy: the service imports `database`, which harnesses that load this
+    # module beside a stand-in may not provide.
+    from services import agent_opencode_provider_service
+    agent_opencode_provider_service.apply_container_env(
+        env_vars, agent_name or env_vars.get('AGENT_NAME'))
+
+
+def apply_gemini_api_key_env(env_vars: dict, runtime) -> None:
+    """Give a Gemini agent the platform Gemini key, as ``GEMINI_API_KEY`` (the
+    name the Gemini CLI reads). The single writer for create
+    (``crud._apply_gemini_and_otel_env``) and the rebuild of an agent with no
+    container left (``lifecycle._apply_persisted_auth_env``, #5118): that
+    rebuild has no old container to take the key from. Any other runtime
+    returns without touching ``env_vars``; with no key configured nothing is
+    written, and an agent with the key in its own ``.env`` still runs."""
+    if (runtime or '').strip().lower() not in ('gemini-cli', 'gemini'):
+        return
+    key = get_gemini_api_key()
+    if key:
+        env_vars['GEMINI_API_KEY'] = key
+    else:
+        logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
 
 
 def get_github_pat() -> str:

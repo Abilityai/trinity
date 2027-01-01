@@ -19,7 +19,9 @@ And for each nightly's write-token `comment` job:
   * leg identity comes from the trusted `discover` matrix via
     `legsFromMatrix`, never from artifact contents or file names;
   * artifacts are extracted outside the workspace root, where the trusted
-    verdict module lives;
+    verdict module lives (since abilityai/trinity-enterprise#1125 the `test`
+    artifacts are downloaded only by the no-write `verdict` job, and
+    `comment` downloads only that job's artifact, by ID);
   * (backend-unit-nightly) the empty-sweep failure counts ACCEPTED legs, so a
     sweep whose every status was rejected cannot pass green.
 
@@ -98,14 +100,22 @@ def test_no_setup_python_step_enables_the_pip_cache(wf):
                 )
 
 
+# abilityai/trinity-enterprise#1125: the `test` artifacts are downloaded by
+# the `verdict` job only, into the runner's temp dir; `comment` downloads only
+# the trusted verdict artifact.
 _ARTIFACT_DIRS = {
-    "backend-unit-nightly.yml": "nightly-artifacts",
-    "integration-nightly.yml": "integration-artifacts",
+    "backend-unit-nightly.yml": "${{ runner.temp }}/untrusted",
+    "integration-nightly.yml": "${{ runner.temp }}/untrusted",
 }
+_TRUSTED_DIR = "${{ runner.temp }}/verdicts"
 
 
 def _comment_steps(wf: Path) -> list[dict]:
     return _jobs(wf)["comment"]["steps"]
+
+
+def _verdict_steps(wf: Path) -> list[dict]:
+    return _jobs(wf)["verdict"]["steps"]
 
 
 def _post_step(wf: Path) -> dict:
@@ -124,33 +134,69 @@ def test_dispatch_input_is_not_interpolated_into_the_script():
 
 @pytest.mark.parametrize("wf", _pr_code_workflows(), ids=lambda p: p.name)
 def test_artifacts_are_not_extracted_into_the_workspace_root(wf):
-    dl = next(s for s in _comment_steps(wf)
+    dl = next(s for s in _verdict_steps(wf)
               if str(s.get("uses", "")).startswith("actions/download-artifact"))
     assert dl["with"].get("path") == _ARTIFACT_DIRS[wf.name], (
         "extracting into the root lets a forged artifact overwrite "
-        "scripts/ci/nightly-verdict.js before it is required"
+        "the trusted scripts/ci/ helper before it runs"
     )
     assert not dl["with"].get("merge-multiple"), (
         "merge-multiple flattens legs into one directory, last writer wins"
     )
+    trusted = next(s for s in _comment_steps(wf)
+                   if str(s.get("uses", "")).startswith("actions/download-artifact"))
+    assert trusted["with"].get("path") == _TRUSTED_DIR, (
+        "extracting into the root lets an artifact overwrite "
+        "scripts/ci/nightly-verdict.js before it is required"
+    )
 
 
-@pytest.mark.parametrize("wf", _pr_code_workflows(), ids=lambda p: p.name)
-def test_a_lone_artifact_is_still_found(wf):
+def _verdict_helper():
+    import importlib.util
+    path = _WF_DIR.parents[1] / "scripts" / "ci" / "nightly-leg-verdict.py"
+    spec = importlib.util.spec_from_file_location("nightly_leg_verdict_3103", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("legs,found", [(1, True), (2, False)])
+def test_a_lone_artifact_is_found_only_for_a_one_leg_matrix(tmp_path, legs, found):
     """download-artifact extracts into `<path>/<name>/` only when the pattern
     matched more than one artifact (`artifacts.length === 1 ? resolvedPath`
     in its source). With one open PR the named directory never exists, and
-    without the fallback the comment job finds nothing and says nothing."""
-    code = _uncommented(_post_step(wf)["with"]["script"])
-    assert "fs.existsSync(d) ? d : artDir" in code
+    without the fallback the sweep finds nothing and says nothing.
+
+    abilityai/trinity-enterprise#1125: the fallback now lives in the verdict
+    helper and applies only to a ONE-leg matrix. With more legs, one
+    surviving artifact in the root would otherwise answer for all of them."""
+    import json
+    sha = "c" * 40
+    matrix = [{"pr_number": n, "head_sha": sha} for n in range(1, legs + 1)]
+    root = tmp_path / "untrusted"
+    root.mkdir()
+    xml = '<?xml version="1.0"?><testsuite><testcase classname="t" name="a"/></testsuite>'
+    for entry in matrix:
+        n = entry["pr_number"]
+        (root / f"status-pr{n}.json").write_text(json.dumps(
+            {"pr_number": n, "head_sha": sha, "merge_conflict": False}))
+        (root / f"junit-base-pr{n}.xml").write_text(xml)
+        (root / f"junit-head-pr{n}.xml").write_text(xml)
+    out = tmp_path / "verdicts"
+    rc = _verdict_helper().main(["--kind", "integration", "--matrix",
+                                 json.dumps({"include": matrix}),
+                                 "--artifacts", str(root), "--out", str(out)])
+    assert rc == 0
+    assert (out / "status-pr1.json").exists() is found
 
 
 @pytest.mark.parametrize("wf", _pr_code_workflows(), ids=lambda p: p.name)
 def test_the_verdict_module_is_checked_out_from_this_commit(wf):
-    co = next(s for s in _comment_steps(wf)
-              if str(s.get("uses", "")).startswith("actions/checkout"))
-    assert co["with"]["ref"] == "${{ github.sha }}"
-    assert co["with"]["persist-credentials"] is False
+    for steps in (_comment_steps(wf), _verdict_steps(wf)):
+        co = next(s for s in steps
+                  if str(s.get("uses", "")).startswith("actions/checkout"))
+        assert co["with"]["ref"] == "${{ github.sha }}"
+        assert co["with"]["persist-credentials"] is False
 
 
 @pytest.mark.parametrize("wf", _pr_code_workflows(), ids=lambda p: p.name)

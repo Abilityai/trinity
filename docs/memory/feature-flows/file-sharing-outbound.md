@@ -8,6 +8,7 @@
 | 2026-09-07 | #2582 — the doc caught up with ent#461 (disposition is a server-decided allowlist, not a flat `attachment`) and with #568 (the `session_token` gate and the `require_email` policy check were deleted; both are AST-pinned dead). Added the one-way `?download=1` flag, the `HEAD` route, and the counter/audit split for a ranged prefix read. |
 | 2026-09-21 | trinity-enterprise#549 — a shared file has an addressee. New section *Who a file is for*: the turn→addressee table, the two questions `services/turn_audience.py` keeps apart, the `audience_email` override, the honest-status result fields, the two platform-side WhatsApp callers, the two readers, known limits. Three nullable columns on `agent_shared_files` (both migration tracks), the "For" column on the owner's panel, three named share errors, and the addressee withheld from key-authenticated callers of the list route. |
 | 2026-09-23 | #2955 — `audience_source` is withheld from key-authenticated callers of the owner's list with the two address fields; the addressee normaliser moved to the leaf `utils/addressee.py` (re-exported by `turn_audience`) and both `audience_email` validators now call it, so the Share 400 `INVALID_AUDIENCE` is unreachable through the route; the owner's panel derives each row's "For" once. |
+| 2026-12-16 | The download route serves a JavaScript media type as `application/octet-stream` (`normalize_mime` → `_JAVASCRIPT_TYPES`, the WHATWG list); the stored `mime_type`, the bytes and the filename are unchanged, and every other type keeps its own name. Tests: `tests/unit/test_ent1685_shared_file_types.py`. |
 
 ## Overview
 
@@ -84,6 +85,8 @@ User clicks URL →
     ├── Content-Disposition: inline for _INLINE_SAFE_TYPES, else attachment
     │    (RFC 6266 UTF-8) — server-decided; ?download=1 may force attachment
     │    ONLY, never inline (#2582)
+    ├── Content-Type: the stored type, normalized (audio/x-wav → audio/wav);
+    │    a JavaScript type goes out as application/octet-stream
     ├── X-Content-Type-Options: nosniff
     ├── bump download_count + last_downloaded_at — full transfers excluding `?preview=1` (#2582)
     └── audit: EXECUTION/file_share_download (details.ranged_prefix, details.preview)
@@ -98,7 +101,7 @@ A share has ONE addressee (trinity-enterprise#549). The platform decides it from
 | The turn came from | The file is for |
 |--------------------|-----------------|
 | a Workspace chat, or a room turn, with Ada | Ada (`source_channel_client`) |
-| a WhatsApp / Telegram / Slack conversation | that channel identity; ALSO Ada's email when she is a **verified speaker in a one-to-one chat** — never in a group, where the verified email is the unlocker's, not the speaker's |
+| a WhatsApp / Telegram / Slack conversation | that channel identity; ALSO Ada's email when she is a **verified speaker in a one-to-one chat** — never in a group, where the verified email is the unlocker's, nor in a Slack channel, which the whole channel reads, not the speaker's |
 | a schedule, operator chat, MCP call, loop, voice post-session turn, agent-to-agent child | nobody — the owner only |
 
 The decision is stored on the row: `addressed_to_email` (decides the listing), `addressed_to_channel` (display only) and `audience_source` (how it was decided). NULL email AND NULL channel = **the owner only**.
@@ -334,7 +337,7 @@ See `docs/drafts/amazing-file-outbound.md` §6 for the full threat model. Key pr
 | S3 | Predictable tokens | 192-bit `secrets.token_urlsafe(32)`; constant-time compare via `secrets.compare_digest` |
 | S6 | XSS via agent-uploaded HTML | **`inline` is an ALLOWLIST, not a relaxation** (ent#461): only `_INLINE_SAFE_TYPES` (audio/video/image/PDF) — `text/html`, `application/xhtml+xml` and `image/svg+xml` stay `attachment`, and the type is python-magic-detected from the bytes, never agent-supplied, with an unavailable-fallback outside the allowlist. `X-Content-Type-Options: nosniff` is kept and becomes MORE load-bearing once anything is inline. The requester's `?download=1` is one-way toward `attachment` (#2582), so no requester input can widen this |
 | S7 | Filename header injection (CRLF) | Sanitizer allows `[A-Za-z0-9._\- ]` only; RFC 6266 UTF-8 percent-encoding for non-ASCII |
-| S8 | MIME spoofing | python-magic detects actual MIME; blocklist rejects PE/ELF/Mach-O/shebang before storage (it checks the byte prefix first, so the ZIP-signature fallback in `detect_mime()` cannot relabel an executable) |
+| S8 | MIME spoofing | python-magic detects actual MIME; blocklist rejects PE/ELF/Mach-O/shebang before storage (it checks the byte prefix first, so the ZIP-signature fallback in `detect_mime()` cannot relabel an executable). At download, a JavaScript media type is served as `application/octet-stream` (`normalize_mime`); the stored type is unchanged |
 | S9 | Storage DoS | 50 MB per-file + 500 MB per-agent quota (setting-configurable) |
 | S10 | Token enumeration | 192-bit entropy + IP rate limit + audit log |
 | S11 | Cross-tenant download | File addressed by `file_id` only; agent_name resolved from DB row |

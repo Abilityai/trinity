@@ -18,7 +18,7 @@
 | `DATABASE_URL` unset, no SQLite data | Runs on the bundled PostgreSQL |
 | `DATABASE_URL=postgresql://...`, database has users | Runs. A kept `trinity.db` is ignored |
 | `trinity.db` has data, PostgreSQL has no users | **Refused**: backend logs the guidance, `start.sh` stops before pulling |
-| `DATABASE_URL=` (empty) | **Refused**, unless `TRINITY_ALLOW_SQLITE=1` is also set |
+| `DATABASE_URL=` (empty) | **Refused** |
 
 A refused backend appears as an unhealthy container whose workers keep respawning. The reason
 is in `docker compose logs backend`.
@@ -84,9 +84,6 @@ unchanged. `update.sh --rollback` does the rebuild for you.
 | 4 | Load error, a NUL byte in a text value, or the target already holds data | The message names the table and row. Remove the NUL byte from `trinity.db` and run it again |
 
 **Starting fresh instead:** move `trinity.db` aside and start the stack.
-
-**Staying on SQLite for this release only:** set both `DATABASE_URL=` (empty) and
-`TRINITY_ALLOW_SQLITE=1` in `.env`. The next release removes this.
 
 ### An install already on a separate PostgreSQL container
 

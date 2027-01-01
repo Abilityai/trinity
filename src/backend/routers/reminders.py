@@ -15,13 +15,22 @@ Every by-id operation is tenant-scoped in the DB layer (``agent_name`` in the
 predicate), so a reminder id belonging to another agent is a uniform 404, never a
 200/404 oracle.
 
-Idempotency (Invariant #18): create routes through ``idempotency_service`` scoped
-per agent. A caller ``Idempotency-Key`` header wins; absent, the backend derives a
-key over the RAW input (message + literal fire spec), so a naive retry dedupes.
+A reminder follows the person who set it (``owner_id``). Each handler asks
+``viewer_row_scope`` once, before it reads a row: the owner and an admin list and
+cancel every reminder of the agent, and a person the agent is shared with lists
+and cancels the reminders they set. The agent works with every reminder in a turn
+that may set one, and with the reminders of the turn's person otherwise.
+
+Idempotency (Invariant #18): create routes through ``idempotency_service``. A
+caller ``Idempotency-Key`` header wins; absent, the backend derives a key over the
+RAW input (message + literal fire spec), so a naive retry dedupes. The key is
+matched with the caller's own earlier requests; a derived key of a caller with the
+full view is matched per agent, so the owner and the agent share one.
 Terminal (cancelled/fired) stored rows are excluded from replay — a
 cancel-then-recreate-identical yields a fresh pending reminder.
 """
 
+import asyncio
 import logging
 import os
 from typing import List, Optional
@@ -36,6 +45,7 @@ from dependencies import (
     get_current_user,
     _reject_connector_principal,
     resolve_source_agent,
+    viewer_row_scope,
 )
 from models import Reminder, ReminderCreate, ReminderSummary, User
 from services import idempotency_service, rate_limiter, reminder_service
@@ -112,10 +122,14 @@ async def create_reminder_endpoint(
     )
 
     # Idempotency — caller header wins, else a key over the RAW input. A header
-    # key is the caller's (trinity-enterprise#830); the derived one stays the
-    # agent's, out of any header key's reach.
+    # key is the caller's (trinity-enterprise#830), and so is the derived one of a
+    # caller who works with their own reminders. With the full view (the owner, an
+    # admin, the agent) the derived one stays the agent's, out of any header key's
+    # reach.
+    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
     scope = (
-        idempotency_service.make_caller_scope(name, current_user) if idempotency_key
+        idempotency_service.make_caller_scope(name, current_user)
+        if idempotency_key or whose is not None
         else idempotency_service.make_agent_scope(name)
     )
     key = idempotency_key or idempotency_service.derive_reminder_key(
@@ -200,11 +214,13 @@ async def list_reminders_endpoint(
         description="Filter by status (default 'pending'); 'all' lists every status.",
     ),
 ):
-    """List one agent's reminders (WHERE agent_name=?), soonest fire first."""
+    """List the caller's reminders on one agent, soonest fire first; the owner
+    and an admin list every one."""
     assert_own_agent(current_user, name, detail=_OWN_REMINDERS)
     _reject_connector_principal(current_user)
+    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
     effective = None if status_filter in (None, "", "all") else status_filter
-    rows = db.list_reminders(name, status=effective)
+    rows = db.list_reminders(name, status=effective, owner_id=whose)
     # #1806: one autonomy lookup for the whole page — every row belongs to the
     # same agent, so a per-row resolve would be a pointless N+1.
     autonomy = db.get_autonomy_enabled(name) if rows else True
@@ -224,12 +240,13 @@ async def cancel_reminder_endpoint(
 ):
     """Cancel a pending reminder (CAS pending→cancelled, tenant-scoped).
 
-    already-cancelled → 200 no-op; firing/fired/failed → 409; foreign/unknown id
-    → uniform 404.
+    already-cancelled → 200 no-op; firing/fired/failed → 409; an unknown id, or
+    one the caller does not work with → uniform 404.
     """
     assert_own_agent(current_user, name, detail=_OWN_REMINDERS)
     _reject_connector_principal(current_user)
-    outcome = db.cancel_reminder(name, reminder_id)
+    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
+    outcome = db.cancel_reminder(name, reminder_id, owner_id=whose)
     if outcome == "not_found":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Reminder not found"

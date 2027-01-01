@@ -1,0 +1,215 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-14",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1318-seat-reach",
+  "merge_base": "16f6f31a0",
+  "issue": "abilityai/trinity-enterprise#1318",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "no image was built in this run; image-internal checks are coverage gaps",
+  "phases_run": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "behaviour_change": "a person an optional module seats on an agent is rated (owner, seat, person): the agent works in full inside its container while its key's platform reach stays that person's; one new boolean in the per-agent guardrails object, changed from a signed-in session only"
+  },
+  "accepted_by_ruling": [
+    "a turn with the shell can read the agent's own key; without the turn's id after the turn has ended, or from a process the turn left running, it reaches what the agent's key always reaches",
+    "the same turn can read and edit the agent's own home (instructions, skills, .env, .mcp.json); an edit stays for later turns",
+    "a user-scoped key kept in the agent's .env is readable the same way",
+    "Gemini, Codex and OpenCode ask once, when the turn starts",
+    "while a seated person's turn runs, the owner's concurrent runs on that agent are fenced and read narrowed",
+    "three schedule texts still describe the rating before seats (display only)",
+    "with the switch off, the managed-hooks refusal and the path and search refusal use the shared-person text"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "seat-reach-on-system-agent",
+      "owasp_2025": "A01",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 7,
+      "file": "src/backend/services/turn_tier_service.py",
+      "title": "A seat on the built-in system agent would have opened the shell beside a system-scope key, which passes the admin gates and which no turn fences",
+      "exploit": "an admin shares the system agent with a non-admin and seats them on it; that person asks the agent to print its environment; the key is accepted by every admin-gated route",
+      "fix": "a seat gives no reach on the system agent; an unreadable answer to that question counts as yes"
+    },
+    {
+      "id": 2,
+      "severity": "MEDIUM",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "setting-gate-read-apart-from-write",
+      "owasp_2025": "A01",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/routers/agent_config.py",
+      "title": "The session-only rule for the switch was judged on one read and written on another",
+      "exploit": "a key repeats a save that echoes 'on'; one of them is judged before the owner's switch-off commits and written after it",
+      "fix": "the gate runs inside the save against the row it replaces; the write is a compare-and-set on that row"
+    },
+    {
+      "id": 3,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "stale-echo-of-a-security-setting",
+      "owasp_2025": "A06",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/frontend/src/components/GuardrailsPanel.vue",
+      "title": "Every save from Settings echoed the switch as it was when the form opened",
+      "exploit": "the owner turns the switch off in one tab; a tab opened earlier saves the turn limits and writes the older 'on' back with a valid session",
+      "fix": "only the switch itself sends the key; the backend keeps the stored value otherwise"
+    },
+    {
+      "id": 4,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "unreadable-setting-dropped-to-default",
+      "owasp_2025": "A10",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/services/tool_access_profiles.py",
+      "title": "A stored non-boolean switch (no reach) was dropped by a save that left the key out, and absent means on",
+      "exploit": "not writable through the routes; reachable after a direct store write or a restored row",
+      "fix": "a save that leaves the key out keeps whatever is stored; setting it takes a session"
+    },
+    {
+      "id": 5,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "consent-text-overstated-the-fence",
+      "owasp_2025": "A06",
+      "asi": "ASI09",
+      "llm": null,
+      "phase": 7,
+      "file": "src/frontend/src/components/GuardrailsPanel.vue",
+      "title": "The switch's text said the agent cannot change its instructions or credentials in that turn; the shell edits the agent's own files",
+      "exploit": "an owner leaves the switch on believing the agent's instructions are out of reach",
+      "fix": "the text says 'cannot use Trinity to change' and names the files the shell reaches"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "no image was built: the image's refusal wording is covered by the two test_ent926 suites only; the hook suite needs Linux /proc and 45 of its cases fail on the audit host at the merge-base too",
+    "guards that import the assembled app could not run on the audit host (a missing Python package, at the merge-base too); the diff adds no route; CI runs them",
+    "the optional module's provider is in a private repository and not in this diff",
+    "gitleaks over full history and zizmor: not run in diff mode",
+    "no live end-to-end run was part of this audit"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency, lockfile, image base or workflow change in the diff)"
+  },
+  "checks": {
+    "new_tests": {
+      "tests/unit/test_ent1318_seat_reach.py": 446,
+      "src/frontend/tests/unit/guardrailsSeatReach.mount.spec.js": 10
+    },
+    "pinned_guards_and_related": "402 files, 17,370 passed. The failing ids are the audit host's known local ones (the hook suite and the app-import guards under Coverage gaps); the one id that differs from the merge-base is an order-dependent test, reproduced on an untouched copy of the merge-base.",
+    "full_unit_run_before_review_fixes": "47,058 passed; no failure caused by the change",
+    "sync_on_loop_ratchet": "holds",
+    "mutations_with_a_named_red_test": 31,
+    "public_docs_guard_hits_in_added_lines": 0
+  },
+  "filter_stats": {
+    "candidates": 13,
+    "reported": 5,
+    "dropped": 8,
+    "dropped_reasons": [
+      "accepted by ruling: the agent's key read through the shell and used outside the turn",
+      "accepted by ruling: the agent's own files edited in the turn",
+      "accepted by ruling: a user-scoped key in the agent's .env",
+      "accepted by ruling: the runtimes that ask once per turn",
+      "accepted by ruling: the owner's concurrent runs fenced",
+      "accepted by ruling: three schedule texts (display only)",
+      "accepted by ruling: two refusals with the shared-person text",
+      "test-only: a misnamed test, a constant asserted against itself and an unexecuted branch, all fixed"
+    ]
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 3,
+    "open": 0,
+    "fixed_on_branch": 5
+  },
+  "verifier": "findings 1, 3, 4, 5: independent fresh-context read of the diff against the stated requirements, confirmed by reading the cited lines; finding 2: found by the producer, sequential in-context challenge, pinned by a test that is red on the old shape",
+  "trend": "Diff run: no trend."
+}

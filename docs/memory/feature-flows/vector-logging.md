@@ -388,11 +388,13 @@ Files rotate automatically at midnight UTC.
 The backend runs a nightly job (default: 3 AM UTC) using APScheduler:
 
 1. **Finds old files**: Identifies logs older than retention period via filename date parsing
-2. **Compresses**: Gzip level 9 (~90% size reduction) to `/tmp/archives/`
+2. **Compresses**: Gzip level 9 (~90% size reduction) to a staging directory of its own for each run, `/data/archives/.staging/run-*/` (`/tmp/archives/` when the storage backend is not local or the directory is unusable)
 3. **Verifies**: SHA256 integrity check (decompresses and compares checksums)
 4. **Stores locally**: Moves to archive volume via `LocalArchiveStorage`
 5. **Writes metadata**: JSON sidecar file with original size, compression ratio, timestamp
 6. **Cleans up**: Deletes original files after successful archive
+
+All file work runs in worker threads, so a multi-GB file does not hold the event loop, and one worker runs the job at a time (Redis lease `log_archive:running`, fail-open). A manual `POST /api/logs/archive` during a run answers 409 (#5234).
 
 ### Storage Backend
 
@@ -543,7 +545,7 @@ docker run --rm \
 |----------|----------|--------|---------|
 | `/data/logs/` | Active log files | `trinity-logs` | Daily logs (current + retention period) |
 | `/data/archives/` | Compressed archives | `trinity-archives` | Local storage of archived logs |
-| `/tmp/archives/` | Staging area | tmpfs | Temporary compression before storage |
+| `/data/archives/.staging/run-*/` | Staging area, one directory per run | `trinity-archives` | Temporary compression before storage |
 
 ### Archive File Structure
 

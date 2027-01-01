@@ -68,6 +68,7 @@ input/output aids, not a mode.
    agent_on_roster ∧ get_portal_session(thread, agent, email) ── evaluated BEFORE branching → one 404
    realtime_voice_capability ── off ──► 503 with the reason
    prompt = voice_prompt_service.get_voice_system_prompt + thread context + WORKSPACE_PANEL_INSTRUCTIONS
+            + canvas_context_section (main canvas, one line per block, fenced as reference, not instructions)
    voice_service.create_session(chat_session_id=None, portal_session_id, client_email,
                                 workspace_mode=True, canvas_audience="operator",
                                 max_duration=WORKSPACE_VOICE_MAX_DURATION)

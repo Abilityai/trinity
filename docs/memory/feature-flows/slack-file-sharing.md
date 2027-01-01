@@ -33,7 +33,8 @@ Step 7b: _handle_file_uploads(adapter, message, agent_name, container, session_i
 process_file_uploads() for each file:
   ├── Unsupported format? → skip with message
   ├── sanitize_filename(): NFKC + basename + safe-chars + 200-char
-  │     truncation + collision dedup (-1, -2, …) (#487)
+  │     truncation + collision dedup (-1, -2, …) (#487) + path policy
+  │     (some names → <stem>-upload.<ext>; none allowed → not saved)
   ├── size check against limit
   ├── magic-byte MIME validation (python-magic, graceful fallback)
   ├── Image? → base64 vision block → image_data list (via stream-json)
@@ -86,7 +87,8 @@ No frontend changes. File handling is entirely backend (Slack → adapter → ro
 ### Upload Service (`services/upload_service.py`) — shared since #364
 - `process_file_uploads()` — core logic: sanitize, size-check, MIME-validate, image/file dispatch
 - `sanitize_filename()`: NFKC normalize → `os.path.basename` → safe-chars → hidden-dotfile
-  rejection → 200-char truncation → collision dedup with `-1`, `-2`, … suffix (#487)
+  rejection → 200-char truncation → collision dedup with `-1`, `-2`, … suffix (#487) → path policy
+  (`upload_name`: some names are saved as `<stem>-upload.<ext>`; none allowed → the file is not saved)
 - Channel limits: `CHANNEL_MAX_FILES=10`, `CHANNEL_MAX_FILE_SIZE=10MB`
 - Image budget: `CHANNEL_MAX_IMAGE_SIZE=5MB`, `CHANNEL_MAX_TOTAL_IMAGE_SIZE=10MB`
 - Unsupported MIME rejection: tar, gzip, rar, video/*, audio/*; PDF requires `ALLOW_PDF_UPLOADS=true` (disabled by default); enabled PDFs and ZIP use unchanged-byte workspace delivery

@@ -151,6 +151,7 @@ The dark tinted-ground recipe `token-500 at 16%` is expressible as `token-500/16
 **Rules:** one primary per view (principle 11); destructive verbs are named ("Delete agent", never "OK").
 
 - **Do:** `<BaseButton variant="danger">Delete agent</BaseButton>`
+- **Do:** give `reserve` every label the button can show when something stands beside it: `:reserve="['Pull', 'Pull (99+)']"`. The button is then as wide as the widest label, `loadingLabel` and its spinner included, and a change of label moves nothing (#5238).
 - **Don't:** `<button class="bg-red-600 text-white rounded px-3 py-1">OK</button>` — raw palette, unnamed verb, no focus ring.
 
 ### BaseInput

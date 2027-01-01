@@ -196,3 +196,42 @@ def test_fan_out_freezes_each_subtask_with_the_batch_prompt_apart(monkeypatch):
         agent_name=W.FIN, max_concurrency=1, timeout_seconds=5, system_prompt="Be brief.",
         tasks=[fos.FanOutTaskInput(id="a", message="weekly report")]))
     assert calls[0]["gate_replay"] == _GATE.frozen_replay("weekly report", "Be brief.")
+
+
+def test_a_stated_form_is_frozen_and_replayed_and_no_form_replays_none(world):
+    """#1512: the form a caller stated (`execute_task(expected_form=...)`) is
+    frozen with the gated request and reaches the approved run, so the door
+    refuses a replay whose playbook is no longer in that form. A request that
+    stated none replays with none, as before."""
+    row = db.create_task_execution(agent_name=W.FIN, message="/pay-invoice 3 EUR", triggered_by="fan_out")
+    with pytest.raises(_GATE.SkillApprovalRequired) as info:
+        W.execute(message="/pay-invoice 3 EUR", triggered_by="fan_out", execution_id=row.id,
+                  expected_form="script")
+    assert db.get_gate_request(info.value.request_id)["dispatch"]["expected_form"] == "script"
+    _approve_run(info.value.request_id, "exec-form-1")
+    assert world.spawned[0]["expected_form"] == "script"
+
+    row = db.create_task_execution(agent_name=W.FIN, message="/pay-invoice 4 EUR", triggered_by="fan_out")
+    with pytest.raises(_GATE.SkillApprovalRequired) as info:
+        W.execute(message="/pay-invoice 4 EUR", triggered_by="fan_out", execution_id=row.id)
+    assert "expected_form" not in db.get_gate_request(info.value.request_id)["dispatch"]
+    _approve_run(info.value.request_id, "exec-form-2")
+    assert world.spawned[1].get("expected_form") is None
+
+
+def test_a_queued_approved_run_keeps_the_stated_form(world, monkeypatch):
+    """The busy-executor branch: the backlog payload carries the stated form."""
+    import services.capacity_manager as _CM
+    calls = []
+
+    async def _acquire(**kw):
+        calls.append(kw)
+        return SimpleNamespace(state="queued", queue_position=1)
+
+    monkeypatch.setattr(_CM, "get_capacity_manager", lambda: SimpleNamespace(acquire=_acquire))
+    row = db.create_task_execution(agent_name=W.FIN, message="/pay-invoice 5 EUR", triggered_by="fan_out")
+    with pytest.raises(_GATE.SkillApprovalRequired) as info:
+        W.execute(message="/pay-invoice 5 EUR", triggered_by="fan_out", execution_id=row.id,
+                  expected_form="model")
+    _approve_run(info.value.request_id, "exec-form-3")
+    assert calls[0]["overflow_payload"].expected_form == "model"

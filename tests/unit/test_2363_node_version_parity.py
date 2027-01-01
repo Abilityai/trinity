@@ -82,7 +82,16 @@ _WORKFLOW_IMAGE = {
 
 # Workflows that pin Node but answer to no image, with the reason. Empty on
 # purpose: every entry is a job whose runtime nothing checks.
-_EXEMPT: dict[str, str] = {}
+_EXEMPT: dict[str, str] = {
+    "opencode-managed-real-binary.yml": (
+        "answers to docker/base-image/Dockerfile, which installs Node from NodeSource and has no "
+        "`FROM node:` line; the job's own pins step fails when the two majors differ"
+    ),
+    "opencode-real-binary.yml": (
+        "stands for docker/base-image/Dockerfile, which installs Node 24 from NodeSource "
+        "and has no `FROM node:` line to compare against; pinned to 24 by hand"
+    ),
+}
 
 # Workflows that invoke Node tooling without pinning a version, with the reason.
 _UNPINNED_OK: dict[str, str] = {}

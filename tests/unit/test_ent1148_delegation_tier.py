@@ -9,8 +9,9 @@ and the dispatch stamping. Two rules are added there:
 
   rule A  a row the caller AGENT dispatched (`source_agent_name` set) for a
           person P who cannot open the callee at all rates OWNER — bounded by
-          the clamp: only when the calling agent's owner is owner/admin of the
-          callee (ruling T1, 2026-11-07). P who CAN open the callee keeps P's
+          the clamp: only when the calling agent's owner is the callee's
+          recorded owner (ruling T1, 2026-11-07, which also let an admin's agent
+          through until trinity-enterprise#1857). P who CAN open the callee keeps P's
           tier (AC2). Every lookup fails closed to SHARE.
   rule B  a registered person-tier provider (an optional private module) may
           rate a person the owner of one agent; the OSS answer without a
@@ -137,9 +138,10 @@ class TestRuleADelegation:
         db = _Db(owners={CALLER: OTHER_OWNER, CALLEE: HUB_OWNER})
         assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, caller=CALLER)) == ("share", "person", MATE)
 
-    def test_a_caller_owned_by_an_admin_passes_the_clamp(self):
+    def test_a_caller_owned_by_an_admin_does_not_pass_the_clamp(self):
+        """Changed by trinity-enterprise#1857: an admin's role is not their agents'."""
         db = _Db(owners={CALLER: ADMIN, CALLEE: HUB_OWNER})
-        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, caller=CALLER)) == ("owner", "delegated", MATE)
+        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, caller=CALLER)) == ("share", "person", MATE)
 
     def test_unreadable_access_lookup_stays_share(self):
         db = _Db()
@@ -170,10 +172,11 @@ class TestRuleADelegation:
         db = _Db()
         assert tts.turn_actor(db, CALLER, execution=_row(CALLER, caller=CALLER, trigger="self_task")) == ("share", "person", MATE)
 
-    def test_a_visitors_delegation_stays_a_visitor(self):
-        """No person on the row: the callee's `visitor_shell` governs, as before."""
+    def test_a_delegation_with_nobody_on_it_is_a_shared_person(self):
+        """No person on the row, and an agent's call is not a visitor's door: a
+        shared person with nobody behind it, whatever the callee's `visitor_shell`."""
         db = _Db()
-        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, uid=None, caller=CALLER)) == ("share", "visitor", None)
+        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, uid=None, caller=CALLER)) == ("share", "person", None)
         assert db.access_calls == []
 
     def test_the_owner_delegating_is_still_the_owner(self):

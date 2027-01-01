@@ -74,6 +74,13 @@ const q = (w, id) => w.find(`[data-testid="${id}"]`)
 const rowFor = (w, name) => w.findAll('li').find((li) => li.text().includes(name))
 const refused = (status, detail) => Object.assign(new Error(String(status)), { response: { status, data: { detail } } })
 const shares = () => ax.post.mock.calls.filter(([u]) => u.endsWith('/share'))
+// trinity-enterprise#1626: every Remove asks first.
+async function removeRow(w, name) {
+  await rowFor(w, name).find('[data-testid="assignment-remove"]').trigger('click')
+  await flushPromises()
+  document.body.querySelector('[data-testid="confirm-dialog-confirm"]').click()
+  await flushPromises()
+}
 
 // ent#1154: the Person field is a picker over the scoped read. An account with no
 // email is never a picker row, so it is reached the way an admin still can: the
@@ -314,8 +321,7 @@ describe('the "Shared with …" note says only what is still true (#3664)', () =
     await add(w, 3)
     expect(q(w, 'assignments-share-note').text()).toBe('Shared with Cat Moe so they can use it in the Workspace.')
     expect(rowFor(w, 'Cat Moe').find('[data-testid="assignment-not-shared"]').exists()).toBe(false)
-    await rowFor(w, 'Cat Moe').find('[data-testid="assignment-remove"]').trigger('click')
-    await flushPromises()
+    await removeRow(w, 'Cat Moe')
     expect(rowFor(w, 'Cat Moe')).toBeUndefined()
     expect(q(w, 'assignments-share-note').exists()).toBe(false)
   })
@@ -334,8 +340,8 @@ describe('the "Shared with …" note says only what is still true (#3664)', () =
     const ctx = renderLive()
     await flushPromises()
     await add(ctx.w, 3)
-    await rowFor(ctx.w, 'Bob Ray').find('[data-testid="assignment-remove"]').trigger('click')
-    await flushPromises()
+    await removeRow(ctx.w, 'Bob Ray')
+    expect(rowFor(ctx.w, 'Bob Ray')).toBeUndefined()
     await ctx.unshare('lee@example.com')
     await flushPromises()
     expect(q(ctx.w, 'assignments-share-note').text()).toBe('Shared with Cat Moe so they can use it in the Workspace.')
@@ -347,8 +353,7 @@ describe('the "Shared with …" note says only what is still true (#3664)', () =
     await rowFor(ctx.w, 'Bob Ray').find('[data-testid="assignment-share"]').trigger('click')
     await flushPromises()
     expect(q(ctx.w, 'assignments-share-note').text()).toBe('Shared with Bob Ray so they can use it in the Workspace.')
-    await rowFor(ctx.w, 'Bob Ray').find('[data-testid="assignment-remove"]').trigger('click')
-    await flushPromises()
+    await removeRow(ctx.w, 'Bob Ray')
     expect(q(ctx.w, 'assignments-share-note').exists()).toBe(false)
   })
 })

@@ -503,6 +503,19 @@ def test_the_substring_fallback_still_classifies_when_the_code_is_none(chat):
     assert "10-minute" in timeout.detail
 
 
+@pytest.mark.parametrize("said", ["at capacity", "timed out"])
+def test_a_scripts_own_output_is_not_read_as_the_platforms_verdict(chat, said):
+    """#1512: a script's output rides in `error`. "At capacity" in it is not an
+    admission refusal, so the person is never told to simply send it again."""
+    svc, state = chat
+    result = _Result(status="failed", error=f"script exited 1\n\nstderr:\n{said}",
+                     error_code=_code("AGENT_ERROR"))
+    result.script_run = True
+    refused = _refuse(svc, state, result=result)
+    assert refused.status_code == 502
+    assert refused.category not in ("capacity", "timeout")
+
+
 # ---------------------------------------------------------------------------
 # What the background task records
 # ---------------------------------------------------------------------------

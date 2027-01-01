@@ -11,6 +11,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import axios from 'axios'
 import ChangePasswordPanel from '../../src/components/settings/ChangePasswordPanel.vue'
 import { useAuthStore } from '../../src/stores/auth'
+import { useEnterpriseStore } from '../../src/stores/enterprise'
 
 const GOOD = 'New-Passw0rd-xyz!'
 
@@ -146,5 +147,60 @@ describe('ChangePasswordPanel', () => {
     const note = wrapper.get('[data-testid="api-keys-active"]')
     expect(note.text()).toContain('1 API key you created still works')
     expect(note.findComponent(RouterLinkStub).props('to')).toBe('/settings?tab=mcp-keys')
+  })
+
+  describe('sign-ins from apps (trinity-enterprise#1753)', () => {
+    const PLAIN = 'Also revoke the MCP API keys I created.'
+    const BOTH = 'Also revoke the MCP API keys I created and disconnect the apps I signed in to.'
+
+    async function change(features, answer) {
+      useEnterpriseStore()._setFeaturesForTest(features)
+      vi.spyOn(axios, 'put').mockResolvedValue({
+        data: { access_token: 't', other_sessions_signed_out: true, admin_env_stale: false, ...answer },
+      })
+      const wrapper = mount(ChangePasswordPanel)
+      await fill(wrapper, 'Old-Passw0rd-xyz!', GOOD)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('names the apps only where people can sign in from one', async () => {
+      useEnterpriseStore()._setFeaturesForTest([])
+      expect(mount(ChangePasswordPanel).text()).toContain(PLAIN)
+      useEnterpriseStore()._setFeaturesForTest(['mcp_sign_in'])
+      expect(mount(ChangePasswordPanel).text()).toContain(BOTH)
+    })
+
+    it.each([[1, '1 app connection still works.'], [2, '2 app connections still work.']])('says how many still work: %s', async (apps_connected, words) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_connected })
+      expect(wrapper.get('[data-testid="apps-connected"]').text()).toBe(
+        `${words} To disconnect, remove Trinity in the app or ask your administrator.`)
+    })
+
+    it.each([[1, 'Disconnected 1 app connection.'], [2, 'Disconnected 2 app connections.']])('says how many it ended: %s', async (apps_disconnected, words) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected })
+      expect(wrapper.get('[data-testid="apps-disconnected"]').text()).toBe(words)
+      expect(wrapper.find('[data-testid="apps-not-disconnected"]').exists()).toBe(false)
+    })
+
+    it('says so when they could not be ended', async () => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected: null })
+      const note = wrapper.get('[data-testid="apps-not-disconnected"]')
+      expect(note.text()).toBe('Your app connections could not be ended. Ask your administrator to disconnect them.')
+      expect(note.classes()).toContain('text-status-warning-700')
+      expect(wrapper.find('[data-testid="apps-disconnected"]').exists()).toBe(false)
+    })
+
+    it.each([[0], [undefined]])('says nothing about ending any for %s', async (apps_disconnected) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected })
+      expect(wrapper.find('[data-testid="apps-disconnected"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="apps-not-disconnected"]').exists()).toBe(false)
+    })
+
+    it.each([[0], [null], [undefined]])('says nothing for %s', async (apps_connected) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_connected })
+      expect(wrapper.find('[data-testid="apps-connected"]').exists()).toBe(false)
+    })
   })
 })

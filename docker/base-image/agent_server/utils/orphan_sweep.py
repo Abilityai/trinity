@@ -39,9 +39,11 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Iterator, Optional, Union
 
 # Same flat-vs-relative dance as subprocess_pgroup.py: when this module
 # is loaded by the unit tests (sys.path-injected, no package context),
@@ -111,6 +113,30 @@ _CGROUP_PROCS_PATH = Path("/sys/fs/cgroup/cgroup.procs")
 _AGENT_CONTAINER_MARKER = Path("/opt/trinity/agent-container")
 
 
+# #5383: a child the agent server has just spawned is a live child of the agent
+# server and nothing else until its owner records it (a registry entry, a
+# transient pid). A sweep that reads the cgroup in that window cannot tell it
+# from an orphan and SIGKILLs it: measured on OpenCode, where the next task's
+# `opencode --version` probe was killed by another run's drain and the task was
+# refused "CLI is not available". A spawner holds this guard from just before
+# `Popen` until the pid is recorded; a sweep holds it while it reads the cgroup,
+# builds the allowlist and kills, so it sees either no process or a recorded
+# one. Re-entrant, so a sweep inside a guarded spawn cannot deadlock.
+_SPAWN_GUARD = threading.RLock()
+
+
+@contextmanager
+def spawn_guard() -> Iterator[None]:
+    """Hold off every sweep until the child spawned inside is recorded."""
+    with _SPAWN_GUARD:
+        yield
+
+
+# #5492: whether the previous sweep saw a cgroup entry with no pid here, so the
+# skip is logged once per appearance. Read and written under `_SPAWN_GUARD`.
+_unlisted_seen = False
+
+
 # Cap the per-sweep log volume. A truly broken container could have
 # dozens of orphans; we log each one's identity up to this cap then a
 # count-only summary. Matches the same pattern in the legacy
@@ -123,6 +149,19 @@ _LOG_DETAIL_CAP = 10
 _CMDLINE_LOG_CAP = 200
 
 
+def is_signal_target(pid: object) -> bool:
+    """May this number be handed to ``os.kill`` or ``os.killpg``? (#5492)
+
+    Only another process, or another process's group. ``0`` and a negative
+    number address whole groups: ``os.kill(0, SIGKILL)`` kills the caller's own
+    group, the agent server with it. ``1`` is the container's main process (and
+    the group ``startup.sh`` leads); this process and its own group are the
+    agent server. Every raw signal in the agent server asks this right before
+    it is sent, whatever list or record the number came from.
+    """
+    return isinstance(pid, int) and pid > 1 and pid not in (os.getpid(), os.getpgrp())
+
+
 def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     """Read every PID in the container's cgroup.
 
@@ -130,6 +169,11 @@ def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     not stable, but we don't depend on stability) or ``None`` if the
     cgroup file is missing / unreadable. ``None`` lets callers skip
     the sweep cleanly on cgroup v1 hosts or read errors.
+
+    The list is raw. It can hold ``0``, which is how the kernel writes a member
+    that has no pid in this PID namespace, and it must keep PID 1, which
+    :func:`cgroup_is_container_root` looks for. An entry is not a signal
+    target until :func:`is_signal_target` says so (#5492).
     """
     try:
         text = path.read_text()
@@ -198,7 +242,7 @@ def cgroup_is_container_root(cgroup_pids: Iterable[int]) -> bool:
 
 def kill_cgroup_orphans(
     *,
-    extra_pids: Iterable[int] = (),
+    extra_pids: Union[Iterable[int], Callable[[], Iterable[int]]] = (),
     sweep_pid: Optional[int] = None,
     dry_run: bool = False,
 ) -> int:
@@ -212,7 +256,9 @@ def kill_cgroup_orphans(
             Typical caller: active claude PIDs/pgids from
             :class:`ProcessRegistry`, so in-flight executions and
             their tool subprocesses stay alive while other tasks'
-            orphans get reaped.
+            orphans get reaped. Pass the callable (#5383) rather than
+            its result: it is then read under :func:`spawn_guard`,
+            after every spawn in progress has recorded its pid.
         sweep_pid: pid attributed to this sweep (defaults to the
             caller's pid). The allowlist protects this pid and its
             parent chain.
@@ -226,7 +272,34 @@ def kill_cgroup_orphans(
     environments.
     """
     sweep_pid = sweep_pid if sweep_pid is not None else os.getpid()
+    with _SPAWN_GUARD:
+        return _kill_cgroup_orphans(extra_pids, sweep_pid, dry_run)
 
+
+def _note_unlisted_entries(cgroup_pids: list[int]) -> None:
+    """#5492: log entries that are no pid here (``0``), once per appearance:
+    not again while consecutive sweeps keep seeing one."""
+    global _unlisted_seen
+    count = sum(1 for pid in cgroup_pids if pid < 1)
+    if count and not _unlisted_seen:
+        logger.info(
+            "[OrphanSweep] skipped %d cgroup entr%s with no pid in this "
+            "container (listed as 0): not a signal target",
+            count, "y" if count == 1 else "ies",
+        )
+    _unlisted_seen = bool(count)
+
+
+def _sigkill(pid: int) -> bool:
+    """The only ``os.kill`` in the agent server. False, and nothing is sent,
+    for a number that is not another process (#5492)."""
+    if not is_signal_target(pid):
+        return False
+    os.kill(pid, signal.SIGKILL)
+    return True
+
+
+def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
     if not is_agent_container():
         # Checked before the cgroup is read: outside an agent container the
         # refusal must not depend on what that file happens to say.
@@ -253,9 +326,14 @@ def kill_cgroup_orphans(
         )
         return 0
 
+    if callable(extra_pids):
+        extra_pids = list(extra_pids())
     allowlist = resolve_allowlist(sweep_pid, extra_pids=extra_pids)
 
-    orphan_pids = [pid for pid in cgroup_pids if pid not in allowlist]
+    _note_unlisted_entries(cgroup_pids)
+    orphan_pids = [
+        pid for pid in cgroup_pids if pid not in allowlist and is_signal_target(pid)
+    ]
     if not orphan_pids:
         return 0
 
@@ -299,8 +377,8 @@ def kill_cgroup_orphans(
     killed = 0
     for pid in orphan_pids:
         try:
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
+            if _sigkill(pid):
+                killed += 1
         except ProcessLookupError:
             # Already gone — fine, counts as success.
             killed += 1

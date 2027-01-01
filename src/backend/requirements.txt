@@ -20,16 +20,6 @@ pydantic[email]>=2.10.4,<3
 # tests/unit/test_ent1124_pyjwt_swap.py asserts this pin == the test
 # requirements == the installed version.
 pyjwt==2.15.1
-# python-jose is no longer imported by the OSS backend; a private module still
-# imports it, so its pin stays until that module moves, then this line goes.
-# 3.5.0 clears GHSA-6c5p-j8vq-pqhj and GHSA-cjwg-qfpm-7377 (fixed in 3.4.0).
-# Recorded, not fixed: GHSA-3qf3-8w2g-rqmx (Critical) affects every release up
-# to and including 3.5.0, and no fixed release exists. Its attack needs an HMAC
-# algorithm accepted with a public key as the secret. The only importer in this
-# image (the private SSO module) verifies id_tokens with `algorithms` limited to
-# RS/ES/PS 256/384/512, so no HS* algorithm is ever accepted. The record goes
-# away when that module moves to PyJWT and this pin is dropped.
-python-jose[cryptography]==3.5.0
 # cryptography and grpcio move together: bump both in one change, in this file
 # and in tests/requirements-test.txt, and backend-image-smoke must be green.
 # grpcio comes in through the OTLP gRPC exporter. In v0.7.0 a rebuild that

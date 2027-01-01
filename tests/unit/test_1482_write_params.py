@@ -150,6 +150,7 @@ class TestCreateExecution:
             "open_canvas_id": "canvas-1", "chain_depth": 2,
             "a2a_caller_identity": "aauth:echo@a.example",
             "continues_execution_id": "exec-origin-1",
+            "source_matched_user_id": 7,
         }
         # Guard the guard: this test covers every field the object has.
         assert set(values) == {f.name for f in dataclasses.fields(TaskExecutionFields)}

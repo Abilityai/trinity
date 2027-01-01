@@ -132,13 +132,13 @@ def _deleted_at(_db, sid: str):
 
 
 # -----------------------------------------------------------------------------
-# delete_schedule → soft-delete
+# delete_schedule_with_outcome → soft-delete (trinity-enterprise#1627: the only delete)
 # -----------------------------------------------------------------------------
 
 def test_delete_schedule_sets_deleted_at(tmp_schedule_db, schedule_ops):
     _seed_schedule(tmp_schedule_db, "sid-1")
 
-    assert schedule_ops.delete_schedule("sid-1", "owner") is True
+    assert schedule_ops.delete_schedule_with_outcome("sid-1", "owner")["outcome"] == "changed"
 
     # Row still present, deleted_at set
     assert _count(tmp_schedule_db, "agent_schedules", "id=?", ("sid-1",)) == 1
@@ -150,8 +150,8 @@ def test_delete_schedule_sets_deleted_at(tmp_schedule_db, schedule_ops):
 def test_delete_schedule_idempotent(tmp_schedule_db, schedule_ops):
     _seed_schedule(tmp_schedule_db, "sid-1", deleted_at="2026-01-01T00:00:00Z")
 
-    # Second delete on already-soft-deleted row → True (idempotent)
-    assert schedule_ops.delete_schedule("sid-1", "owner") is True
+    # Second delete on an already-soft-deleted row: allowed, changes nothing
+    assert schedule_ops.delete_schedule_with_outcome("sid-1", "owner")["outcome"] == "unchanged"
 
 
 def test_delete_schedule_rejects_non_owner(tmp_schedule_db, schedule_ops):
@@ -160,13 +160,13 @@ def test_delete_schedule_rejects_non_owner(tmp_schedule_db, schedule_ops):
     # Create another user
     seed_user(3, "eve", "user")
 
-    assert schedule_ops.delete_schedule("sid-1", "eve") is False
+    assert schedule_ops.delete_schedule_with_outcome("sid-1", "eve")["outcome"] == "refused"
     assert _deleted_at(tmp_schedule_db, "sid-1") is None  # still live
 
 
 def test_admin_can_soft_delete_any_schedule(tmp_schedule_db, schedule_ops):
     _seed_schedule(tmp_schedule_db, "sid-1")
-    assert schedule_ops.delete_schedule("sid-1", "admin") is True
+    assert schedule_ops.delete_schedule_with_outcome("sid-1", "admin")["outcome"] == "changed"
     assert _deleted_at(tmp_schedule_db, "sid-1") is not None
 
 

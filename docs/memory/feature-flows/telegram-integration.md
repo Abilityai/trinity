@@ -740,7 +740,12 @@ user sends "/login 123456"
     v
 handle_command:
     email = _PENDING_LOGINS[(binding_id, user_id)]
+    check_login_rate_limit_account_only(email)   ← the address's sign-in budget, shared
+        with the web sign-in (abilityai/trinity-enterprise#1625); spent →
+        "Too many attempts. Try again in a few minutes." even for the right code
     db.verify_login_code(email, "123456") → OK
+        (a wrong code, or one the login policy refuses, is charged to that budget;
+        record_login_attempt_account_only(email, success=True) clears it)
     db.set_telegram_verified_email(binding_id, user_id, email)
     _PENDING_LOGINS.pop(...)
     reply: "✅ Verified as user@example.com"
@@ -833,7 +838,8 @@ ChannelMessageRouter.handle_message()
     |     |- Size validation (TOCTOU)
     |     |- Magic-byte MIME validation (if available)
     |     |- sanitize_filename: NFKC + basename + safe-char regex +
-    |     |    200-char truncation + collision dedup (-1, -2, …)
+    |     |    200-char truncation + collision dedup (-1, -2, …) +
+    |     |    path policy (some names -> <stem>-upload.<ext>)
     |     |- container_put_archive → /home/developer/uploads/{session}/{name}
     |     |- Audit log (includes uploader and dest_path)
     |     |- Inject "[File uploaded by {uploader}]: {name} ({size}) saved to {path}"
@@ -867,12 +873,15 @@ the Slack pattern).
    fullwidth `．．／`) cannot survive `os.path.basename`.
 2. **`os.path.basename`** — strips any leading directory components.
 3. **Safe-char regex** — replaces anything outside `\w.\-()` with `_`.
-4. **Empty/dot-only fallback** — defaults to `file_{file_id}`.
+4. **Empty/dot-only fallback** — defaults to `file_{file_id}`, the id reduced to the same safe characters.
 5. **200-char truncation** — preserves the extension when possible
    (`stem[:keep].ext`) so file type stays detectable.
 6. **Collision dedup** — appends `-1`, `-2`, … before the extension when
    the sanitized name is already in the per-message set. Each
    `_handle_file_uploads` call gets a fresh `used_names` set.
+7. **Path policy** — `upload_name` asks `file_path_policy.decide(SHARE, WRITE, …)` about the
+   final name in the session folder; some names are saved as `<stem>-upload.<ext>`, and when
+   no name is allowed the file is not saved and the agent is told.
 
 **Chat injection format** (every channel, not just Telegram):
 - Successful file: `[File uploaded by {uploader}]: {filename} ({size}) saved to {dest_path}`
@@ -1123,6 +1132,40 @@ rendering). Telegram-side surface added here:
 - The proactive group-send endpoint is deliberately NOT gated on this flag
   (follow-up: coherence gate with ent#223's Slack shape).
 
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+A DM whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`); a group message never is, the unlocking one included. Only while the link's `verified_at` is strictly under 30 days old (`config.CHAT_LINK_MATCH_MAX_AGE_DAYS`) and not before the account's `created_at`: `resolve_verified_email` reads the address and `verified_at` from one row (`db.get_telegram_chat_link`) and puts the time on the message for `door_match`; an older link, a missing or unreadable time, or an account created after the code is a visitor until a fresh `/login <code>` rewrites `verified_at`. Stated limit: an account that existed before the link and later binds its address (an email change with a code, setup binding the admin's address) is bounded only by the 30 days. `/login <code>` is charged to the address's sign-in budget (5 wrong codes in 15 minutes, the web sign-in's bucket, so wrong guesses here also lock that address's web sign-in for the window). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+
+## Answering an Approval (abilityai/trinity-enterprise#1631)
+
+`/approvals` and `/answer <code> <number> [note]` let a person who holds the deciding seat answer an agent's own approval in their private chat with the bot. The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate.
+
+```
+telegram_webhook._process_update            secret header (constant time), dedup, blocked sender
+  └─ TelegramAdapter.handle_command → _approval_command (any case, @bot suffix)
+       └─ channel_approval_service.handle    limit 20 / 10 min first; private chat; not forwarded
+            ├─ adapter.resolve_verified_email
+            └─ worker thread (anyio, so the sink's audit and wake reach the host loop)
+                 ├─ message_router.matched_account_detail → turn_tier_service.door_match_detail
+                 ├─ db.list_operator_queue_items(this agent, addressed to this person)
+                 ├─ role_addressing.decides_detail       yes / no / None = could not check;
+                 │    asked of ask_service.deciding_role_of(row): `approver` when the seated
+                 │    approvers stand in for an empty primary seat
+                 └─ ask_service.answer(compare_address=True, Actor.via="channel:telegram")
+                      └─ respond_to_item: compare-and-set on pending + deadline + address,
+                         writes answered_via in the same UPDATE
+       └─ receipt email (EmailService), after the write, best effort
+```
+
+- **The code** is the first 8 base32 characters of an HMAC-SHA256 with `config.SECRET_KEY` over a label, the bot, the sender, the ask id and its title, question, proposed action and options. Nothing is stored. The key is the backend's own signing secret: it is in no agent's environment and no route returns it (`test_ent1631_channel_approval.py::TestTheCode`).
+- **The card** is one message, never split. It carries a code only when `approver_run_service.plain_proposal`, `plain_option` and `printable` hold and it fits Telegram's limit; otherwise it says to open the approval in the Workspace. Bold labels are the platform's; the agent's text is escaped and quoted, one numbered label per part of the proposed action, so a line break cannot pass for another part. Letters that imitate bold labels get no code.
+- **Refusals** are sentences in `channel_approval_service`; none writes anything. `None` from a seat, reach or account lookup is "try again".
+- **A failure in the sink** is looked up before the reply: the row holds this person's answer (reported as recorded, receipt sent) or the reply says it could not confirm.
+- **Elsewhere**: a command in a file's caption is answered "send it as text"; an untagged one in a mention-mode group is dropped and not kept as context (`_approval_command_elsewhere`).
+- **The label**: `db/operator_queue.py::ANSWER_DOOR_LABELS` turns `answered_via` into `answered_through` ("Telegram"); the raw door name stays in the row and the audit log. Shown in the Operations page's Resolved list (`ResolvedCard.vue`, through `utils/operatorQueue.js::queueEndingBy`), in `/m` Recently ended (`queueEndingText`) and on the Workspace card (`workspaceOwnAnswer`).
+- **Limits**: Telegram private chats only; the 30-day link; no message when an approval starts to wait; the approved action's result is not posted to the chat.
+
+**Tests**: `tests/unit/test_ent1631_channel_approval.py` (real webhook, adapter, sink and rows), `src/frontend/tests/unit/answeredThrough1631.mount.spec.js`, `src/frontend/tests/unit/mobileAdminRecentlyEnded.spec.js`, `tests/unit/test_1402_prompt_contract.py` (the prompt's rule).
+
 ## Related Flows
 - [channel-completion-report.md](channel-completion-report.md) — Delegated/background terminals report into the originating chat (ent#224/ent#265)
 - [unified-channel-access-control.md](unified-channel-access-control.md) — Cross-channel access primitive (policy, router gate, access requests, group_auth_mode) (#311)
@@ -1148,5 +1191,6 @@ rendering). Telegram-side surface added here:
 | 2026-06-10 | #1130: Transcription model no longer hardcoded. Google retired `gemini-2.0-flash` (404 on every voice message); `_transcribe_audio_gemini` now uses `GEMINI_TRANSCRIPTION_MODEL` from config.py (default `gemini-3.5-flash`, env-overridable, #1076 empty-string-safe wiring in both compose files). Explicit retired-model log hint on 404. |
 | 2026-07-31 | ent#264: In-progress status indicator — 👀 reaction ack + 30s-threshold elapsed-time placeholder via the new channel-agnostic start/progress/resolve seam (router-owned driver, `indicate_progress` hook). Default-ON per-binding toggle (`progress_indicator_enabled`, dual migration, dedicated human-only PUT); GET /telegram access-hardened to `AuthorizedAgentByName`. 61 unit tests. |
 | 2026-07-31 | ent#265: Completion report-back — `telegram_group_configs.allow_proactive` (default allow), per-group "Completion reports" toggle, human-only PUT arm. Mechanism in [channel-completion-report.md](channel-completion-report.md). |
+| 2026-12-23 | abilityai/trinity-enterprise#1631: `/approvals` and `/answer` — a seated person answers an agent's own approval from a verified private chat. The webhook's secret header is compared in constant time; a command may reply with several messages; `/help` lists every command. |
 
 Long-reply validation: `test_3746_telegram_long_replies.py` covers inline code, Unicode/entity boundaries, bounded flood waits, HTML fallback, partial proactive delivery and token-free failure diagnostics. Request exceptions are not logged because their URLs may contain the bot token. Proactive `auto` delivery retains its existing fallback policy: after an unsuccessful Telegram attempt (including a confirmed prefix), it may send the full message through Slack or web within the same call. Only the successful channel receives the persisted outbound turn. This does not add durable per-chunk deduplication: a separate attempt or crash recovery retains the existing effect-level behavior.

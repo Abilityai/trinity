@@ -28,8 +28,10 @@ For `Bash`:
   The Bash schema wants an object there: a string rewrite is rejected and the
   whole result becomes a `tool_use_error`, while a Bash-shaped object is
   accepted. So a string Bash response is rewritten as `{stdout, stderr,
-  interrupted}` (`_as_bash`); observed live on 2.1.281, and the same code path
-  was read in 2.1.322 (not re-run live); see CLI_FACTS_TO_REAUDIT.
+  interrupted}` (`_as_bash`); observed live on 2.1.281 and re-run on 2.1.322
+  and 2.1.355 (#5403). Since 2.1.354 the rewritten result of a failed call
+  keeps its error flag; before that the model saw it as a success. See
+  CLI_FACTS_TO_REAUDIT.
   An MCP error result does the same with a string; MCP output has no schema
   check, so that string is rewritten as a string.
 
@@ -47,7 +49,10 @@ because a `-I -S` hook cannot import it, behind the one `credential_boundary`
 `\\n`/`\\t`, `%XX`, an ANSI escape; `_` is a separator). A key that colour
 codes split (`credential_escape` runs inside it) is found in the text with the
 escape runs removed and redacted whole. Events go to the guardrails log with
-shape names only, never a value.
+shape names only, never a value. A value starting with any prefix in the
+runtime config's `extra_secret_prefixes` (the container's
+`TRINITY_EXTRA_SECRET_PREFIXES`, written there at boot by
+`write-runtime-config.py`, ent#1597) is one more shape, `extra_prefix`.
 """
 import bisect
 import json
@@ -62,10 +67,16 @@ from lib import load_config, log_event, run_hook  # noqa: E402
 
 # The CLI build these facts were read from. A test fails when the image pins
 # another one, until each fact below is re-checked against it.
-OUTPUT_SCANNER_CLI_VERIFIED = "2.1.322"
+# Re-run on 2.1.355 (#5403) in the image against a stub API, with 2.1.322
+# beside it as the control. Not run on either release: the WebFetch item (no
+# network), the Grep item (the tool is not offered in this image's sessions),
+# the image, pdf and notebook Read shapes, an MCP image block, and the interrupt
+# item.
+OUTPUT_SCANNER_CLI_VERIFIED = "2.1.355"
 CLI_FACTS_TO_REAUDIT = (
     "PostToolUse hookSpecificOutput.updatedToolOutput replaces what the model sees for a built-in tool",
-    "a rewrite that fails the tool's output schema is dropped and the original used (outputSchema.safeParse)",
+    "a rewrite that fails the tool's output schema is refused: the model gets a tool_use_error that names "
+    "the mismatch, never the original output",
     "the Bash output schema: stdout, stderr, interrupted required; isImage, structuredContent, "
     "persistedOutputPath, persistedOutputSize, the hint strings and the background, tail and note fields "
     "(backgroundOutputPath, stdoutHoldsOutputEnd, tailInputPath, memoryLimitNote, ...) optional",
@@ -78,7 +89,7 @@ CLI_FACTS_TO_REAUDIT = (
     "exit 2 on PostToolUse shows stderr to the model and the original output still goes through",
     "a failed Bash call fires PostToolUseFailure AND a managed PostToolUse whose tool_response is the error "
     "string; a string rewrite fails the schema and becomes a tool_use_error, a {stdout, stderr, interrupted} "
-    "object is accepted (the model then sees the result without is_error)",
+    "object is accepted (the model sees it with is_error since 2.1.354, without it before)",
     "a matcher of only letters, digits, _ and | is an exact list of tool names; any other matcher is an "
     "UNANCHORED JavaScript regex, so `Read` as a regex would also match NotebookRead and ReadMcpResourceTool",
     "the Read output schema: a union on `type` (text: file.content; image and pdf: file.base64; notebook: "
@@ -90,8 +101,9 @@ CLI_FACTS_TO_REAUDIT = (
     "an MCP tool's tool_response is a list of Anthropic content blocks (an image is {type: image, source: "
     "{type: base64, data}}) or a string, and a rewrite of it is not checked against any schema",
     "an MCP result with isError fires PostToolUseFailure AND PostToolUse, whose tool_response is the error "
-    "string prefixed `Error: `; a string rewrite is accepted",
-    "background Bash output is written to a tasks/*.output file the model is told to Read",
+    "string prefixed `Error: `; a string rewrite is accepted (and keeps is_error since 2.1.354)",
+    "background Bash output is written to a tasks/*.output file the model is told to Read (tool_response "
+    "carries backgroundTaskId, and backgroundOutputPath on 2.1.355)",
     "output piped into `tail` is also saved whole to a tailInputPath file the model is told about; reading it "
     "goes through a scanned Read or Bash",
     "a hook whose stdout has not closed 500 ms after it exits (10 s at most) has every rewrite refused, so the "
@@ -106,6 +118,9 @@ PERSISTED_CAP_BYTES = 8 * 1024 * 1024
 TOOL_RESULTS_ROOT = "/home/developer"
 TOOL_RESULTS_DIR = "tool-results"
 _NAME = re.compile(r"[a-z0-9_]{1,32}")
+# ent#1597: the rule `write-runtime-config.py` and the response sanitizer use.
+_EXTRA_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
+EXTRA_PREFIX_SHAPE = "extra_prefix"
 _PLAIN_GROUPS = ("(?:", "(?=", "(?!", "(?<=", "(?<!", "(?P<")
 PLATFORM_MCP_PREFIX = "mcp__trinity__"
 # Strings that are binary payloads: Read's image/pdf `base64`, a notebook
@@ -201,6 +216,16 @@ def _shapes(config):
         groups.append(f"(?P<s{len(names)}>{pattern})")
         names.append(name)
         starts.add(_first_char(pattern))
+    # ent#1597 (F2): the prefixes the platform names in the container env,
+    # written into the runtime config by `write-runtime-config.py` (root, at
+    # boot) and re-checked here with the same rule. One shape for all of them.
+    extra = [p for p in (config.get("extra_secret_prefixes") or [])
+             if isinstance(p, str) and _EXTRA_PREFIX.fullmatch(p)]
+    if extra:
+        pattern = "(?:" + "|".join(re.escape(p) for p in extra) + ")[A-Za-z0-9_-]{16,}"
+        groups.append(f"(?P<s{len(names)}>{pattern})")
+        names.append(EXTRA_PREFIX_SHAPE)
+        starts.update(p[0] for p in extra)
     ahead = "" if None in starts else "(?=[" + "".join(sorted(starts)) + "])"
     return (re.compile(boundary + ahead + "(?:" + "|".join(groups) + ")"), names,
             re.compile(f"(?:{escape})+"))

@@ -281,6 +281,8 @@ class TestBootReport:
         monkeypatch.setenv("PULL_MODE_PILOT_AGENTS", allowlist)
         container = _container(env)
         container.status = status
+        # #4239: the key half of the report is pinned in test_4239; here the key is good.
+        monkeypatch.setattr(sas, "check_agent_mcp_key_matches", lambda c, n: True)
         with patch("services.platform_alerts.observe", return_value="filed") as observe, \
              patch("services.platform_alerts.clear", return_value=0) as clear:
             sas.SystemAgentService()._report_pull_mode(container)

@@ -9,6 +9,7 @@ import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, humanOnlyToolAccess, HUMAN_ONLY_WHO_MAY_CALL } from "../access.js";
 import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 /**
  * #4281: the `detail` the backend's trigger route sends on its running-lock 409
@@ -161,9 +162,11 @@ export function createScheduleTools(
         FIRE_STATE_DESCRIPTION +
         "List all schedules configured for an agent with their status, last/next execution times. " +
         "Returns schedule details including cron expression, message, enabled status, and timezone. " +
-        "Each schedule also says what access its runs get: `runs_as` is `owner` or `shared_person` (runs with no shell " +
-        "and no owner-added tools, because its creator is not the agent's owner or an admin), with `runs_as_reason` " +
-        "{code, message}; `created_by_you`, and `created_by` (the creator's name) when the caller may see it. " +
+        "Each schedule also says what access its runs get: `runs_as` is `owner`, `seat` (the access of its creator's " +
+        "seat on this agent) or `shared_person` (runs with no shell and no owner-added tools, because its creator is " +
+        "not the agent's owner or an admin), with `runs_as_reason` {code, message}; `created_by_you`, and `created_by` " +
+        "(the creator's name) and `created_by_has_access` (false: the creator can no longer open the agent, so it " +
+        "does not run) when the caller may see them. " +
         "Access control: agents can only list schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent to list schedules for"),
@@ -274,7 +277,9 @@ export function createScheduleTools(
             "high-priority operator alert; it does NOT retry, because retries key on technical " +
             "failure and validation only runs after technical success. A run with an empty " +
             "response is not validated: it records business_status = validation_unavailable, " +
-            "raises no alert, and never counts as a pass."
+            "raises no alert, and never counts as a pass. A run that had the access of the person " +
+            "who started it rather than the schedule's own (a reviewed Run now) is not validated " +
+            "either: it records business_status = not_validated_caller_access."
           ),
         validation_prompt: z
           .string()
@@ -387,7 +392,8 @@ export function createScheduleTools(
       description:
         FIRE_STATE_DESCRIPTION +
         "Get detailed information about a specific schedule including full configuration and execution history timestamps. " +
-        "Includes `runs_as` (`owner` | `shared_person`), `runs_as_reason`, `created_by_you` and, when the caller may see it, `created_by`. " +
+        "Includes `runs_as` (`owner` | `seat` | `shared_person`), `runs_as_reason`, `created_by_you` and, when the caller " +
+        "may see them, `created_by` and `created_by_has_access`. " +
         "Access control: agents can only get schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
@@ -478,7 +484,9 @@ export function createScheduleTools(
             "Enabling it adds ONE extra execution on the same agent after each technically-successful " +
             "run; a FAIL or PARTIAL verdict records business_status = failed_validation on the parent " +
             "and raises one operator alert, and does NOT trigger a retry. A run with an empty response " +
-            "records business_status = validation_unavailable instead, with no alert."
+            "records business_status = validation_unavailable instead, with no alert, and a run that had " +
+            "the access of the person who started it (a reviewed Run now) records " +
+            "business_status = not_validated_caller_access."
           ),
         validation_prompt: z
           .string()
@@ -591,7 +599,7 @@ export function createScheduleTools(
     deleteAgentSchedule: {
       name: "delete_agent_schedule",
       description:
-        "Permanently delete a schedule and its execution history. This action cannot be undone. " +
+        "Delete a schedule. It stops running at once. Its run history is kept, and an admin can restore the schedule for a limited time. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can only delete their own schedules.",
       parameters: z.object({
@@ -645,6 +653,7 @@ export function createScheduleTools(
       description:
         FIRE_STATE_DESCRIPTION +
         "Enable or disable a schedule without deleting it. Disabled schedules won't run but preserve their configuration. " +
+        "Disabling a schedule another person created also stops its webhook, even when the schedule is already disabled, and that person is told. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can toggle schedules on self or permitted agents. An agent's own key " +
         "cannot toggle a schedule that delivers to someone other than its owner " +
@@ -755,7 +764,8 @@ export function createScheduleTools(
               // #4892: the backend names the run in flight; hand it back so the
               // caller follows that run instead of polling for it.
               const inflight = error.executionId;
-              return JSON.stringify({
+              // ent#1760: no new run started; the result says `unsure`, never done.
+              return toolUnsure(context, {
                 status: "already_running",
                 schedule_id,
                 agent_name,
@@ -765,21 +775,21 @@ export function createScheduleTools(
                     `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
                   : "This schedule is already executing, so no new run was started. " +
                     "Poll list_recent_executions for the run in flight.",
-              }, null, 2);
+              });
             }
             console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               status: "refused",
               schedule_id,
               agent_name,
               code: conflict.code,
               message: conflict.message,
               retryable: false,
-            }, null, 2);
+            }, `HTTP 409: ${conflict.code ?? "refused"}`);
           }
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, agent_name);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           throw error;
         }
 

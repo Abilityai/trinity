@@ -48,12 +48,12 @@ def test_a_personless_steward_wake_is_rated_the_owners_turn():
     assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.OWNER, None, None)
 
 
-def test_an_unclassified_personless_trigger_would_be_a_visitor():
+def test_an_unclassified_personless_trigger_is_not_the_owners():
     """The control: the rating above comes from the set, not from the row shape."""
     from services import turn_tier_service as t
 
     assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row(triggered_by="not-a-trigger")) == (
-        t.SHARE, t.VISITOR, None)
+        t.SHARE, t.PERSON, None)
 
 
 def test_it_is_autonomous_and_a_pilot_pulls_it(monkeypatch):

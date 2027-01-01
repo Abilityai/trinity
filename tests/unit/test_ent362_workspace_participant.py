@@ -215,7 +215,8 @@ def test_the_wake_cap_is_per_participant_and_per_room(monkeypatch):
 
     def _check(key, limit, window):
         keys.append(key)
-        return len(keys) <= 2          # third wake is over budget
+        # The limiter's real result type (#4980); the third wake is over budget.
+        return rate_limiter.RateLimitResult(len(keys) <= 2, 0, 0, limit)
 
     monkeypatch.setattr(rate_limiter, "check", _check)
     monkeypatch.setattr(service, "_post_system", lambda *a, **k: None)
@@ -246,7 +247,8 @@ def test_a_capped_participant_is_told_why(monkeypatch):
     from shared_sessions import service
     from services import rate_limiter
 
-    monkeypatch.setattr(rate_limiter, "check", lambda *a, **k: False)
+    monkeypatch.setattr(rate_limiter, "check",
+                        lambda *a, **k: rate_limiter.RateLimitResult(False, 0, 60, 30))
     lines = []
     monkeypatch.setattr(service, "_post_system", lambda room_id, text: lines.append(text))
 

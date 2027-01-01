@@ -115,6 +115,19 @@ async def secret_setting_value_error(request: Request, exc) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
+async def model_source_unavailable(request: Request, exc) -> JSONResponse:
+    """The 409 for a container start the agent's model source refused
+    (trinity-enterprise#1597), on every route that builds a container — a
+    start, a recreate after a settings change, a restart. The provider's code
+    and its sentence for a person; the sentence carries no key."""
+    code = getattr(exc, "code", None) or "model_source_unavailable"
+    return JSONResponse(
+        status_code=409,
+        content={"detail": {"code": code, "message": str(exc)}},
+        headers={"X-Trinity-Error-Code": code},
+    )
+
+
 # --- trinity-enterprise#719: a refused human-only attempt is audited ----------
 
 # At most one row per principal, method and route inside this window, in each

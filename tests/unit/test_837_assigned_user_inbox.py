@@ -148,11 +148,11 @@ def _principal(username, monkeypatch):
     return asyncio.run(get_portal_principal(request, Response(), token=token))
 
 
-def _raise_to_primary(agent):
+def _raise_to_primary(agent, kind="approval"):
     from services import ask_service
     rid = f"r-{uuid.uuid4().hex[:10]}"
     return ask_service.raise_ask(agent, {
-        "request_id": rid, "type": "approval", "title": "Send the quarterly brief",
+        "request_id": rid, "type": kind, "title": "Send the quarterly brief",
         "question": "Send it to the board?", "options": ["approve", "reject"],
         "to": "primary", "proposal": {"send": "brief", "id": rid},
     }, raised_by="agent", channel="mcp")
@@ -182,8 +182,13 @@ class TestAnAssignedUserAnswersInTheInbox:
     def test_an_assignment_alone_does_not_reach_the_inbox(self, companion, monkeypatch):
         """Not shared: the agent is not on the person's roster, so its ask is in
         nobody's Inbox — and every per-ask door answers the uniform 404. This is
-        what the Access tab's assign = share closes."""
-        receipt = _raise_to_primary(companion["agent"])
+        what the Access tab's assign = share closes. An approval is not even
+        filed for them (abilityai/trinity-enterprise#1630)."""
+        from services import ask_service
+        with pytest.raises(ask_service.AskRejected) as refused:
+            _raise_to_primary(companion["agent"])
+        assert "role_cannot_open_agent" in str(refused.value.code)
+        receipt = _raise_to_primary(companion["agent"], kind="question")
         principal = _principal(companion["member"]["username"], monkeypatch)
 
         assert _svc().list_asks_page(principal.email, principal.is_platform).items == []

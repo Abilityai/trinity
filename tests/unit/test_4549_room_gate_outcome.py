@@ -663,15 +663,14 @@ def test_a_self_mention_wakes_nothing(env):
 
 
 def test_the_rooms_wake_cap_holds_for_the_reply(env, monkeypatch):
-    """The reply path runs the room's wake cap. The limiter is stubbed to a
-    bool, as in the ask-return test: `_apply_wake_cap` reads the real
-    `RateLimitResult` as truthy, a defect of its own."""
+    """The reply path runs the room's wake cap. The limiter answers with its
+    real result type (#4980): the cap reads `.allowed`."""
     from services import rate_limiter as rl
 
     env.ending = (TaskExecutionStatus.SUCCESS, MENTION, None)
     record = _hold(env)
     _decide(record["request_id"])
-    monkeypatch.setattr(rl, "check", lambda key, *a, **k: not key.startswith("room_wake:"))
+    monkeypatch.setattr(rl, "check", lambda key, *a, **k: rl.RateLimitResult(not key.startswith("room_wake:"), 0, 0, 0))
     env.turns.clear()
     before = _top(env)
     _terminal(_eid(record["request_id"]))
@@ -688,8 +687,12 @@ def test_the_terminal_report_does_not_wait_for_the_mention_chain(env):
     async def _go():
         env.block = asyncio.Event()
         out = await asyncio.wait_for(_GATE.report_completion_on_terminal(eid), timeout=5)
-        for _ in range(50):          # let the post land and the woken turn start
-            await asyncio.sleep(0)
+        # Let the post land and the woken turn start. The wake reads who the turn is
+        # for on a worker thread, so the turn starts after a wall-clock wait, not after
+        # a count of loop turns: wait for it, bounded.
+        deadline = asyncio.get_running_loop().time() + 5
+        while not env.turns and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
         started = [t["agent_name"] for t in env.turns]
         env.block.set()
         return out, started

@@ -345,6 +345,16 @@ def test_a_channel_visitor_runs_while_the_owner_allows_it(monkeypatch):
     # ent#1148: an owner-by-rule turn is read by tier and shell; its kind reads as None.
     ({"tier": "owner", "kind": "member", "shell": True}, ("owner", True, None, None)),
     ({"tier": "owner", "kind": "delegated", "shell": True}, ("owner", True, None, None)),
+    # trinity-enterprise#1318: a seated person's turn runs like the owner's; held
+    # back by the owner's switch, the answer says why.
+    ({"tier": "owner", "kind": "seat", "shell": True}, ("owner", True, None, None)),
+    ({"tier": "share", "kind": "person", "shell": False, "reason": "seat_reach_off"},
+     ("share", False, "seat_reach_off", None)),
+    # The reason never widens: an owner answer carrying it is still the owner's,
+    # and a share answer carrying it still needs the platform's `shell`.
+    ({"tier": "owner", "kind": "seat", "shell": True, "reason": "seat_reach_off"}, ("owner", True, None, None)),
+    ({"tier": "share", "kind": "person", "shell": False, "reason": "something_else"},
+     ("share", False, "person", None)),
 ])
 def test_the_may_run_answer_is_a_strict_true(platform, body, expected):
     platform.reply = (200, body)
@@ -362,9 +372,22 @@ def test_a_visitor_the_owner_limited_is_told_so_not_called_a_shared_person(monke
     assert "shared with" not in exc.value.detail["message"]
 
 
-@pytest.mark.parametrize("kind", ["member", "delegated"])
+def test_a_seated_person_the_owner_held_back_is_told_so(monkeypatch):
+    """trinity-enterprise#1318: the owner turned the switch off; the refusal
+    names that, in words that fit whoever is seated."""
+    with pytest.raises(HTTPException) as exc:
+        _require(monkeypatch, "share", may_run=False, kind="seat_reach_off")
+    assert exc.value.status_code == 403
+    text = exc.value.detail["message"]
+    assert "seated on this agent" in text and "Guardrails" in text
+    assert "shared with" not in text and "primary" not in text
+    assert exc.value.detail["error_code"] == turn_scope.ERROR_CODE
+
+
+@pytest.mark.parametrize("kind", ["member", "delegated", "seat"])
 def test_an_owner_by_rule_turn_runs(monkeypatch, kind):
-    """ent#1148: a member's turn or a delegated turn runs on Gemini/Codex like the owner's."""
+    """ent#1148, trinity-enterprise#1318: a member's turn, a delegated turn or a
+    seated person's runs on Gemini/Codex like the owner's."""
     assert _require(monkeypatch, "owner", may_run=True, kind=kind) == [("agent-a", "exec-1")]
 
 

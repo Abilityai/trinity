@@ -191,7 +191,7 @@ Both server files run the bundled PostgreSQL service. `start.sh --hosted` genera
 |---|---|
 | No `DATABASE_URL` line | The bundled PostgreSQL |
 | `DATABASE_URL=postgresql://…` | That server — bundled or one you operate |
-| `DATABASE_URL=` (present, empty) | SQLite, refused unless `TRINITY_ALLOW_SQLITE=1` is also set (this release only) |
+| `DATABASE_URL=` (present, empty) | SQLite, refused |
 
 An existing install with data in `trinity.db` refuses to boot rather than come up on an empty database. Move it with the copy command in `docs/migrations/SQLITE_TO_POSTGRES.md`. A PostgreSQL container you started by hand must adopt the bundled service: the same guide covers it, and no data is copied.
 
@@ -229,7 +229,7 @@ Open your domain (or `http://your-server-ip`, or `http://your-server-ip:$FRONTEN
 - **Username:** `admin` (or `ADMIN_USERNAME` if you changed it)
 - **Password:** the `ADMIN_PASSWORD` you set in `.env` (change it later under **Settings → General → Password**, then update `.env` to match. The backend re-applies `ADMIN_PASSWORD` only when the value in `.env` changes, so setting a new value there and recreating the backend with `docker compose -f <file> up -d backend` resets it; a plain `restart` does not re-read `.env`)
 
-There is no setup wizard on a server install: setting `ADMIN_PASSWORD` provisions the admin account during startup, and the unauthenticated first-run form refuses to run once a usable admin exists. The exceptions are installs that deliberately boot with no admin: a Marketplace 1-Click Droplet created without a password, claimed in the browser — see [DigitalOcean 1-Click](#digitalocean-marketplace-1-click) — and an AWS install without one, claimed with the EC2 instance ID — see [Deploy on AWS](aws.md). What you see instead is the Dashboard with a fresh install's starter fleet and the first-run setup sequence — a **Sign-in email** step (so you can log in with email + password), the required **Connect Claude** step, and optional keys — see [First-Time Setup](../../getting-started/setup.md).
+There is no setup wizard on a server install: setting `ADMIN_PASSWORD` provisions the admin account during startup, and the unauthenticated first-run form refuses to run once a usable admin exists. The exceptions are installs that deliberately boot with no admin: a Marketplace 1-Click Droplet created without a password, claimed in the browser — see [DigitalOcean 1-Click](#digitalocean-marketplace-1-click) — and an AWS install without one, claimed with the EC2 instance ID — see [Deploy on AWS](aws.md). What you see instead is the Dashboard with a fresh install's starter fleet and the first-run setup sequence — a **Sign-in email** step (so you can log in with email + password), the required **Connect a model** step, and optional keys — see [First-Time Setup](../../getting-started/setup.md).
 
 After login, go to **Settings → Access → Email Whitelist** to allow team members to log in via email verification.
 
@@ -379,7 +379,7 @@ Because the install recorded `do-marketplace` as its provenance, the first-run s
 
 The step describes only what the instance *advertises* (the configured Public URL); nothing inspects a certificate or opens a socket. Skipping it is remembered per browser; re-open the sequence any time from **Settings → General → Re-run setup** or by adding `?onboarding=1` to the Dashboard URL. Provenance itself is recorded once at first boot and cannot be edited afterwards — the marker in `.env` is never re-read, and the API refuses to write or clear it — so the step never appears on an install that was not provisioned this way.
 
-Connect a Claude credential in the **Connect Claude** step (the one required step; it is also under **Settings → Integrations**), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
+Connect a Claude credential, an OpenRouter key or a local model in the **Connect a model** step (the one required step; **Settings → General → Re-run setup** brings it back for any of the three. A Claude credential can also be added under **Settings → Integrations**; for OpenRouter or a local model, a key or address saved there does not finish setup, because the default runtime under **Settings → Agents** must also be OpenCode), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
 
 ### Managing the Droplet
 
@@ -423,7 +423,7 @@ It asks three questions and writes nothing to your computer:
 
 It then creates an Ubuntu 24.04 Droplet (4 vCPU / 8 GB — Trinity's recommended size), attaches every SSH key already on your account, and hands the Droplet a first-boot script that clones the pinned release to `/opt/trinity`, runs `start.sh --provision --cloud digitalocean --hosted --unattended` (Docker, Caddy with the IP certificate, the firewall, then the install itself). The password travels only in the Droplet's own user-data; the firewall blocks containers from reading it back. The script polls `https://<ip>/` with certificate verification for up to fifteen minutes and prints the address when it answers. If it times out, open the Droplet's Console and read `/var/log/trinity-install.log`.
 
-The installer does not ask for a Claude credential. When you first sign in, the setup that opens includes **Connect Claude**, the one required step: paste a subscription token from `claude setup-token` or an Anthropic API key. It is checked with Anthropic before it is saved and handed to the seeded agents.
+The installer does not ask for a Claude credential. When you first sign in, the setup that opens includes **Connect a model**, the one required step: paste a subscription token from `claude setup-token` or an Anthropic API key. It is checked with Anthropic before it is saved and handed to the seeded agents. An OpenRouter key or a local model also finishes the step; see [First-Time Setup](../../getting-started/setup.md#your-first-dashboard).
 
 The install records `do-script` as its provenance, so the first-run **Secure this instance** step appears exactly as on the 1-Click. Day-two operations are identical — see [Managing the Droplet](#managing-the-droplet). The script pins the release it was fetched from; set `TRINITY_IMAGE_TAG` in the environment before running it to pick another.
 
@@ -493,6 +493,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `SENDGRID_API_KEY` | dev · prod · hosted | SendGrid API key. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | dev · prod · hosted | SMTP transport. |
 | `SMTP_FROM` | dev · prod · hosted | From address for verification emails. |
+| `VERIFICATION_EMAIL_MAX_PER_MINUTE` | dev · prod · hosted | Most sign-in code emails the instance sends per minute, across every sign-in path (default 60). Over it, codes are not emailed and a warning is logged. |
 | `EXTRA_CORS_ORIGINS` | dev · prod · hosted | Extra allowed browser origins, comma-separated. |
 
 ### OAuth providers and GitHub
@@ -542,7 +543,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `METRICS_RETENTION_DAYS` / `METRICS_DAILY_POINT_CAP` (commented) | dev · prod · hosted | Metric point retention (default 365 days) and per-agent daily cap (default 100,000). Fallbacks: a value saved in **Settings → Retention** wins. Setting one here pins it and makes that row read-only. |
 | `INTER_AGENT_MAX_CHAIN_DEPTH` (commented) | dev · prod · hosted | Agent-to-agent hops one call chain may take (1–32, default 8). A fallback, like the metric knobs. |
 | `CANVAS_MAX_PER_AGENT` | dev · prod · hosted | Canvases an agent may hold before writes are refused (default 100). |
-| `PORTAL_CHAT_BURST_LIMIT` / `PORTAL_CHAT_HOURLY_LIMIT` | dev · prod · hosted | Workspace chat sends per (email, agent). |
+| `PORTAL_CHAT_BURST_LIMIT` / `PORTAL_CHAT_HOURLY_LIMIT` | dev · prod · hosted | Chat sends per (email, agent), in the Workspace and from an app a person signed in to over MCP: one budget for both. |
 | `PORTAL_UPLOAD_BURST_LIMIT` / `PORTAL_UPLOAD_HOURLY_LIMIT` | dev · prod · hosted | Workspace uploads per email. |
 | `PORTAL_FILE_BURST_LIMIT` / `PORTAL_FILE_HOURLY_LIMIT` / `PORTAL_FILE_DELETE_BURST_LIMIT` | dev · prod · hosted | Workspace file downloads and deletes per email. |
 | `PORTAL_TITLE_MODEL` / `PORTAL_TITLE_TIMEOUT_SECONDS` | dev · prod · hosted | Model and timeout used to name a Workspace thread. |
@@ -586,11 +587,10 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 
 | Key | Forwarded by | What it does |
 |---|---|---|
-| `DATABASE_URL` (commented) | dev · prod · hosted | Unset = the bundled PostgreSQL. `postgresql://…` = that server. Empty = SQLite, refused unless `TRINITY_ALLOW_SQLITE=1` (see [Database backend](#database-backend)). Keep the line commented: `start.sh` reads an uncommented one, even empty, as a choice already made. |
+| `DATABASE_URL` (commented) | dev · prod · hosted | Unset = the bundled PostgreSQL. `postgresql://…` = that server. Empty = SQLite, refused (see [Database backend](#database-backend)). Keep the line commented: `start.sh` reads an uncommented one, even empty, as a choice already made. |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` (commented) | dev · prod · hosted | PostgreSQL connection pool (defaults 10 / 20). |
 | `POSTGRES_PASSWORD` | dev · prod · hosted | Required; the files do not render without it. `start.sh` generates it. `POSTGRES_DB` and `POSTGRES_USER` are dev only; prod and hosted fix both at `trinity`. |
 | `TRINITY_POSTGRES_VOLUME` (commented) | prod · hosted | Reuses an existing data volume with no copy. |
-| `TRINITY_ALLOW_SQLITE` (commented) | dev · prod · hosted | With `DATABASE_URL=` (empty), keeps this release on SQLite. Removed in a later release. |
 
 ### Logs, backups, retention
 

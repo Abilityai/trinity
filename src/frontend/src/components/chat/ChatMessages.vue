@@ -1,5 +1,5 @@
 <template>
-  <div class="flex-1 overflow-y-auto" ref="containerRef">
+  <div data-analytics-block class="flex-1 overflow-y-auto" ref="containerRef">
     <!-- Inner wrapper with min-height to enable bottom alignment -->
     <div class="min-h-full flex flex-col justify-end">
       <!-- Messages content wrapper -->

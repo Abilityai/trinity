@@ -128,6 +128,8 @@ class PersistentTaskPayload:
     schedule_context: Optional[dict] = None
     attempt: Optional[int] = None
     images: Optional[list] = None
+    # #1512: an approved gated run's frozen form, drained back to `execute_task`.
+    expected_form: Optional[str] = None
 
 
 class CapacityFull(Exception):
@@ -450,6 +452,7 @@ class CapacityManager:
                 schedule_context=overflow_payload.schedule_context,
                 attempt=overflow_payload.attempt,
                 images=overflow_payload.images,
+                expected_form=overflow_payload.expected_form,
             )
             if not enqueued:
                 raise CapacityFull(agent_name, max_concurrent, "persistent_full")

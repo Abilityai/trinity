@@ -6,6 +6,7 @@
 
 | Date | Changes |
 |------|---------|
+| 2026-12-16 | Ending a share withdraws the edges from that person's agents to the agent (core-agent.md §9.3 FR-3); see [Agent Lifecycle Integration → Share Removal](#share-removal). |
 | 2026-10-15 | abilityai/trinity-enterprise#662: what an edge EXPOSES — a peer may invoke the callee's declared skills; a library-assigned one (individual or set-propagated) needs a per-skill grant. New section below. |
 | 2026-10-07 | trinity-enterprise#815: `GET /api/agents/{name}/permissions?strict=true` — one tri-state Docker snapshot, 503 when Docker cannot be read (never "200, no peers"); `getPermittedAgents(name, {strict: true})` throws instead of returning `[]`. Caller: the MCP's broad `list_operator_queue`. Without the flag, unchanged. |
 | 2026-02-19 | **BREAKING**: Changed default permissions to restrictive. New agents start with NO permissions (was: bidirectional with same-owner agents). Updated `grant_default_permissions()` to no-op. |
@@ -38,6 +39,7 @@ When an agent is created, it starts with **NO permissions** to communicate with 
 2. **Permitted list**: Agent can only communicate with agents in its permission list
 3. **Explicit grant required**: All permissions must be explicitly granted by owner
 4. **Unidirectional**: Permissions are directional (A->B does not imply B->A)
+5. **An edge granted on a share ends with it**: removing a person's share on agent A removes every edge from that person's agents to A (see Share Removal below)
 
 ## Entry Points
 
@@ -356,8 +358,11 @@ check_invocation(agent, via, invoked, names, resolved, subagent, execution_id)
     row = db.get_execution_requester(run)         (one read for every id)
     caller = peer_skill_policy.run_requester(agent, row)
              row must be this agent's, ANY status; key's agent first, then source_agent_name
-    refused, unsure = peer_skill_policy.check_load(agent, caller, names, invoked, resolved)
+    refused, unsure = peer_skill_policy.check_load(agent, caller, names, invoked, resolved,
+                                                   triggered_by=row.triggered_by)
              library ∩ names (casefold) → spawned? (strict) → minus grants (exact name)
+             grants = granted_skills(caller, agent, triggered_by): a registered run-grant
+                      provider's answer for a run of its trigger, else the peer grants
              resolved=False + some ungranted library skill → "could not tell"
     SQLAlchemyError anywhere above → log, peer rule silent (fail OPEN); other errors propagate
     refusal → audit_in_container_refusal (throttled per run+skills, 20 per callee×caller / 10 min)
@@ -365,11 +370,13 @@ check_invocation(agent, via, invoked, names, resolved, subagent, execution_id)
   gate logic (unchanged, with its own reads — never this fail-open one)
 ```
 
+**Run grants (ent#1891)**: `peer_skill_policy.register_run_grant_provider(trigger, provider)` lets a module answer who may load which skills on a run whose `triggered_by` is `trigger` (one only the platform writes). `granted_skills` asks it for such a run, in place of `db.granted_peer_skills`, at dispatch (`enforce`, which now receives the producer's `triggered_by` from `skill_gate_service.enforce`) and at load (`check_load`, from the row's own label; the script lane's `check_gate` too). A provider answering None has no say about that agent, and the peer grants apply. A raising provider takes each lane's existing rule: load fails open on a database error and propagates anything else; dispatch refuses a known peer 503; the script lane refuses.
+
 The hook relays `message` to the model on exit 2 — no `docker/base-image/` change. Limits that stay the gateway's: a `/name` prompt expansion (no tool call), runtimes without the hook, a nested CLI, work the callee sends itself from a peer turn, room turns.
 
 **Frontend**: `PermissionsPanel.vue` renders `PeerSkillGrants.vue` under the edge list (store `getAgentPeerSkills` / `setAgentPeerSkillGrant`); an admin gets one `BaseToggle` per skill, everyone else a Granted / Not granted badge. It reloads after **Save Permissions**. Under it, `PeerSkillEnforcementLine.vue` (store `getAgentPeerSkillEnforcement`) shows one warning line — the Skills tab's treatment, worded for inbound callers — when `reachable` and the hook state is not `ok`/`unknown`; it reloads on agent change and on start/stop, and a failed read shows nothing.
 
-**Tests**: `tests/unit/test_ent662_peer_skill_surface.py`, `tests/unit/test_ent925_peer_skill_in_container.py`, `tests/unit/test_ent925_peer_skill_enforcement_route.py`, `src/frontend/tests/unit/peerSkillGrants.spec.js`, `src/frontend/tests/unit/peerSkillEnforcementLine.spec.js`, `src/mcp-server/src/tools/skills.test.ts` (`peer_needs_grant`).
+**Tests**: `tests/unit/test_ent662_peer_skill_surface.py`, `tests/unit/test_ent925_peer_skill_in_container.py`, `tests/unit/test_ent1891_run_grant_provider.py`, `tests/unit/test_ent925_peer_skill_enforcement_route.py`, `src/frontend/tests/unit/peerSkillGrants.spec.js`, `src/frontend/tests/unit/peerSkillEnforcementLine.spec.js`, `src/mcp-server/src/tools/skills.test.ts` (`peer_needs_grant`).
 
 ---
 
@@ -573,6 +580,12 @@ except Exception as e:
 ```
 
 > **Note**: As of 2026-02-19, `grant_default_permissions()` returns 0 (restrictive default). The call is kept for API compatibility. Owners must configure permissions via the UI.
+
+### Share Removal
+
+**File**: `src/backend/db/agent_settings/sharing.py` (`unshare_agent_withdrawing_edges`)
+
+A person who holds a share on agent A may grant their own agent B the edge B → A (the edge needs owner on B and access on A). When the share is removed — `DELETE /api/agents/{name}/share/{email}` or `POST /api/agents/{name}/clients/revoke` — the same transaction deletes every edge `X → A` whose source X that account owns (soft-deleted agents included), with the per-skill grants on those edges, unless the account still opens A (its owner, or an admin). The routes' audit rows carry `withdrawn_edges`. Every reader of the edge then answers no (calls, `/reach`, event delivery, metric reads, shared-folder mounts), and a running consumer of A's shared folder is rebuilt without the mount at its first idle moment (`agent-shared-folders.md` → Permission Integration). Sharing A again does not restore the edges. `db.unshare_agent` keeps its boolean answer and withdraws too.
 
 ### Agent Deletion
 

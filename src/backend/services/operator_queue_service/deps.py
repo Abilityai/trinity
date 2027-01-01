@@ -20,6 +20,7 @@ from dependencies import principal_reach
 from redis_breaker_util import get_breaker_redis
 from services import ask_service
 from services.agent_client import AgentClient
+from services.operator_queue_threads import off_loop
 
 logger = logging.getLogger("services.operator_queue_service")
 

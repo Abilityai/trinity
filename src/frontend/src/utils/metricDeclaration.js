@@ -47,6 +47,21 @@ export function typeTitle(type) {
   return TYPE_OPTIONS.find((t) => t.value === type)?.title || type
 }
 
+/**
+ * A refused type change (#4585): the platform keeps a metric's stored type,
+ * and template.yaml declares another. The tile marker's hover text.
+ */
+export function typeConflictTitle(stored, declared) {
+  return `template.yaml declares ${typeTitle(declared)}, but this metric's points are ${typeTitle(stored)}, `
+    + 'so the change was refused. Change the file back, or use a new metric name.'
+}
+
+/** The edit form's note after the kept type, when template.yaml declares another. */
+export function typeRefusalNote(stored, declared) {
+  return `kept for recorded points. template.yaml says ${typeTitle(declared)}; that change was refused. `
+    + `Change the file back to ${typeTitle(stored)}, or retire this metric and declare a new one.`
+}
+
 /** A name suggestion made from the label: `Close rate` → `close_rate`. */
 export function nameFromLabel(label) {
   return String(label || '')

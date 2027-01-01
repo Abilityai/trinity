@@ -246,7 +246,8 @@ def test_turn_config_carries_the_mcp_block_and_is_not_world_readable(tmp_path, m
             "type": "remote",
             "url": "http://mcp-server:8080/mcp",
             "enabled": True,
-            "headers": {"Authorization": "Bearer trinity_mcp_test"},
+            # trinity-enterprise#1859: the turn's denied Trinity tools, empty here.
+            "headers": {"Authorization": "Bearer trinity_mcp_test", "X-Trinity-Denied-Tools": ""},
         }
         assert oct(os.stat(path).st_mode & 0o777) == "0o600"
     finally:

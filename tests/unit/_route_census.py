@@ -1084,6 +1084,10 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/agent_config.py::get_agent_timeout": ("GET /api/agents/{agent_name}/timeout", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
     "routers/agent_config.py::get_public_channel_model": ("GET /api/agents/{agent_name}/public-channel-model", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
     "routers/agent_config.py::get_agent_guardrails": ("GET /api/agents/{agent_name}/guardrails", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
+    "routers/monitoring.py::get_agent_health_buckets": (
+        "GET /api/monitoring/agents/{agent_name}/history/buckets",
+        "a READ of the agent's hourly reachability and latency, the aggregate of the frozen history read beside it (#4686)",
+        _SIB_READ),
     "routers/agent_config.py::get_agent_tool_access": (
         "GET /api/agents/{agent_name}/tool-access",
         "trinity-enterprise#341: the tool-access profile behind the Settings cards; the same facts GET /guardrails "
@@ -1123,6 +1127,12 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/skills.py::list_skill_sets": (
         "GET /api/skills/library/sets", "library set metadata (names, members, schedules), open like the skills listing",
         _SIB_NO_AGENT + " (the library listing)"),
+    "routers/agents.py::list_agent_runtimes": (
+        "GET /api/agents/runtimes",
+        "MCP list_runtimes: which runtimes a create may name, what each needs and whether this "
+        "instance has it, so an agent that creates agents can choose one that will run; a read "
+        "that returns no key and no agent (trinity-enterprise#1383)",
+        _SIB_NO_AGENT + " (the runtime listing)"),
     "routers/skills.py::get_agent_skill_sets": (
         "GET /api/agents/{agent_name}/skill-sets", "a read of this agent's sets; ?probe= honoured only under the ent#596 fence (#3052)",
         _SIB_READ),
@@ -1184,6 +1194,14 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
         "itself either",
         "owner tier (OwnedAgentByName): a sibling reaches it only for an agent it spawned (the ent#629 "
         "manage reach), never through an edge, and only for trigger mode and welcome"),
+    # trinity-enterprise#1412: which run the caller's own chat started. Built for a connector key (its
+    # allowlist in get_current_user admits this path); any other principal reads the same thing.
+    "routers/connector.py::get_connector_receipt": (
+        "GET /api/agents/{agent_name}/connector/receipt",
+        "a read of the caller's OWN idempotency claim: the scope is make_caller_scope, so an agent key "
+        "looks up a key only among the chats it sent itself; it returns a state and a run id, never a "
+        "result, and takes no claim",
+        _SIB_READ),
 }
 
 # Authenticates itself, or unauthenticated by design. key -> ("METHOD /full/path", reason)
@@ -1207,10 +1225,16 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/setup.py::get_setup_status": ("GET /api/setup/status", "unauthenticated by design (first-run status)"),
     "routers/setup.py::set_admin_password": ("POST /api/setup/admin-password", "unauthenticated by design until setup completes, then refused"),
     "routers/setup.py::get_registration_terms": ("GET /api/setup/registration-terms", "unauthenticated by design: open only until setup completes and only with a registration-terms provider registered; reads nothing from the caller (trinity-enterprise#1329)"),
+    # ent#1912: a coding agent trades a one-time connect code for one `user` key. The code is the
+    # credential: issued only to a signed-in session (require_interactive), 100 random bits, hashed,
+    # single use, 10 minutes, re-checked against sign-out, suspension and role; scope fixed server-side.
+    "routers/mcp_connect.py::exchange_connect_code": ("POST /api/mcp/connect", "unauthenticated by design: the one-time connect code in the body is the credential, issued only to a signed-in session (ent#1912)"),
+    "routers/mcp_connect.py::connect_instructions": ("GET /api/mcp/connect/instructions", "unauthenticated by design: static connect procedure for a coding agent, apart from the instance URL; carries no secret (ent#1912)"),
     "routers/webhooks.py::trigger_webhook": ("POST /api/webhooks/{webhook_token}", "the webhook token in the path is the credential"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
     "routers/mcp_auth.py::inline_chat": ("POST /api/internal/mcp-auth/chat", _INLINE),
+    "routers/mcp_auth.py::inline_chat_receipt": ("POST /api/internal/mcp-auth/receipt", _INLINE),
     "routers/mcp_auth.py::inline_playbooks": ("POST /api/internal/mcp-auth/playbooks", _INLINE),
     "routers/mcp_auth.py::request_inline_login": ("POST /api/internal/mcp-auth/request", _INLINE),
     "routers/mcp_auth.py::verify_inline_login": ("POST /api/internal/mcp-auth/verify", _INLINE),

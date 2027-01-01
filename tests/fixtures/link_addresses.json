@@ -1,0 +1,562 @@
+{
+  "_doc": "Addresses for links whose text the platform did not write. `lands` is where an accepted address goes: an origin (web address, src/frontend/src/utils/webLink.js::webLink), \"app\" (a path in the app, linkHref), \"contact\" (mailto: or tel:, linkHref only), or null (refused everywhere). Read by src/frontend/tests/unit/webLink.spec.js and tests/unit/test_dashboard_link_widget_address.py, so the panel and the agent server's dashboard validator accept the same set. `corpus` is a generated set of strings (a prefix, then 1 to max_tokens tokens, picked by a MINSTD generator from the seed): both sides build it the same way and must accept the same members (`accepted_count`, `accepted_sha256`).",
+  "cases": [
+    {
+      "value": "https://example.com/runbook",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "HTTPS://Example.com/A?b=1#c",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com/a/../b",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com/%2e%2e/x",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com/@user",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com/?q=a@b",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com/x?next=//other.example",
+      "lands": "https://example.com"
+    },
+    {
+      "value": "https://example.com:8443/x?y=1#z",
+      "lands": "https://example.com:8443"
+    },
+    {
+      "value": "http://localhost:8090/terms",
+      "lands": "http://localhost:8090"
+    },
+    {
+      "value": "http://localhost:3000/",
+      "lands": "http://localhost:3000"
+    },
+    {
+      "value": "http://gitlab/group/repo.git",
+      "lands": "http://gitlab"
+    },
+    {
+      "value": "https://gitbox/team/repo.git",
+      "lands": "https://gitbox"
+    },
+    {
+      "value": "https://git.example.com/team/repo.git?tenant=engineering",
+      "lands": "https://git.example.com"
+    },
+    {
+      "value": "https://sub_domain.example.com/",
+      "lands": "https://sub_domain.example.com"
+    },
+    {
+      "value": "https://203.0.113.7/x",
+      "lands": "https://203.0.113.7"
+    },
+    {
+      "value": "https://[2001:db8::1]/x",
+      "lands": "https://[2001:db8::1]"
+    },
+    {
+      "value": "http://[::1]:8080/a/b.git",
+      "lands": "http://[::1]:8080"
+    },
+    {
+      "value": "https://[a::b:c:d:e:f:1]/",
+      "lands": "https://[a:0:b:c:d:e:f:1]"
+    },
+    {
+      "value": "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]/",
+      "lands": "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]"
+    },
+    {
+      "value": "https://example.com:0/",
+      "lands": "https://example.com:0"
+    },
+    {
+      "value": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/",
+      "lands": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+    },
+    {
+      "value": "/agents/report-agent",
+      "lands": "app"
+    },
+    {
+      "value": "/agents/report-agent?tab=files#top",
+      "lands": "app"
+    },
+    {
+      "value": "/",
+      "lands": "app"
+    },
+    {
+      "value": "/?x=1",
+      "lands": "app"
+    },
+    {
+      "value": "/#top",
+      "lands": "app"
+    },
+    {
+      "value": "/a/b.c/d",
+      "lands": "app"
+    },
+    {
+      "value": "/files/report.v2.pdf",
+      "lands": "app"
+    },
+    {
+      "value": "/a%20b",
+      "lands": "app"
+    },
+    {
+      "value": "/x?next=//other.example",
+      "lands": "app"
+    },
+    {
+      "value": "/x#//other.example",
+      "lands": "app"
+    },
+    {
+      "value": "/a/.b/c",
+      "lands": "app"
+    },
+    {
+      "value": "/a/b..",
+      "lands": "app"
+    },
+    {
+      "value": "/a%2f..%2fb",
+      "lands": "app"
+    },
+    {
+      "value": "/%2f/x",
+      "lands": "app"
+    },
+    {
+      "value": "/x/%5c/y",
+      "lands": "app"
+    },
+    {
+      "value": "mailto:someone@example.com",
+      "lands": "contact"
+    },
+    {
+      "value": "MAILTO:someone@example.com",
+      "lands": "contact"
+    },
+    {
+      "value": "mailto:someone@example.com?subject=Hi",
+      "lands": "contact"
+    },
+    {
+      "value": "tel:+15550100",
+      "lands": "contact"
+    },
+    {
+      "value": "javascript:void(0)",
+      "lands": null
+    },
+    {
+      "value": "JavaScript:void(0)",
+      "lands": null
+    },
+    {
+      "value": " javascript:void(0)",
+      "lands": null
+    },
+    {
+      "value": "java\tscript:void(0)",
+      "lands": null
+    },
+    {
+      "value": "data:text/plain,hello",
+      "lands": null
+    },
+    {
+      "value": "vbscript:x",
+      "lands": null
+    },
+    {
+      "value": "ftp://example.com/file",
+      "lands": null
+    },
+    {
+      "value": "file:///tmp/report.txt",
+      "lands": null
+    },
+    {
+      "value": "slack://open",
+      "lands": null
+    },
+    {
+      "value": "blob:https://example.com/x",
+      "lands": null
+    },
+    {
+      "value": "mailto:",
+      "lands": null
+    },
+    {
+      "value": "tel:",
+      "lands": null
+    },
+    {
+      "value": "mailto: someone@example.com",
+      "lands": null
+    },
+    {
+      "value": "mailto://example.com/someone",
+      "lands": null
+    },
+    {
+      "value": "tel:/+15550100",
+      "lands": null
+    },
+    {
+      "value": " https://example.com/runbook",
+      "lands": null
+    },
+    {
+      "value": "\thttps://example.com/",
+      "lands": null
+    },
+    {
+      "value": "\u0000https://example.com/",
+      "lands": null
+    },
+    {
+      "value": "ht\ttps://example.com/",
+      "lands": null
+    },
+    {
+      "value": "https://\texample.com/",
+      "lands": null
+    },
+    {
+      "value": "https:example.com",
+      "lands": null
+    },
+    {
+      "value": "https:/example.com",
+      "lands": null
+    },
+    {
+      "value": "https:\\\\example.com",
+      "lands": null
+    },
+    {
+      "value": "https://example.com/a b",
+      "lands": null
+    },
+    {
+      "value": "https://example.com\\@other.example/",
+      "lands": null
+    },
+    {
+      "value": "https://exa mple.com",
+      "lands": null
+    },
+    {
+      "value": "https://[",
+      "lands": null
+    },
+    {
+      "value": "http://exa\u0000mple.com",
+      "lands": null
+    },
+    {
+      "value": "https://example.com:99999",
+      "lands": null
+    },
+    {
+      "value": "https://example.com:bad/runbook",
+      "lands": null
+    },
+    {
+      "value": "https://example.com:/x",
+      "lands": null
+    },
+    {
+      "value": "https://",
+      "lands": null
+    },
+    {
+      "value": "https://a..b/",
+      "lands": null
+    },
+    {
+      "value": "https://example.com./",
+      "lands": null
+    },
+    {
+      "value": "https://bücher.example/",
+      "lands": null
+    },
+    {
+      "value": "https://xn--bcher-kva.example/",
+      "lands": null
+    },
+    {
+      "value": "https://1.2.3.999/",
+      "lands": null
+    },
+    {
+      "value": "https://example.123/",
+      "lands": null
+    },
+    {
+      "value": "https://0x7f.1/",
+      "lands": null
+    },
+    {
+      "value": "https://010.0.0.1/",
+      "lands": null
+    },
+    {
+      "value": "https://0/",
+      "lands": null
+    },
+    {
+      "value": "https://[::::]/",
+      "lands": null
+    },
+    {
+      "value": "https://[2001:db8::1%25eth0]/",
+      "lands": null
+    },
+    {
+      "value": "https://[::ffff:203.0.113.7]/",
+      "lands": null
+    },
+    {
+      "value": "https://[1::2:3:4:5:6:7:8]/",
+      "lands": null
+    },
+    {
+      "value": "https://user:pass@example.com/",
+      "lands": null
+    },
+    {
+      "value": "https://example.com@other.example/",
+      "lands": null
+    },
+    {
+      "value": "//example.com/elsewhere",
+      "lands": null
+    },
+    {
+      "value": "/\\example.com/elsewhere",
+      "lands": null
+    },
+    {
+      "value": "/\t/example.com/elsewhere",
+      "lands": null
+    },
+    {
+      "value": "agents/report-agent",
+      "lands": null
+    },
+    {
+      "value": "./report",
+      "lands": null
+    },
+    {
+      "value": "../report",
+      "lands": null
+    },
+    {
+      "value": "?x=1",
+      "lands": null
+    },
+    {
+      "value": "#top",
+      "lands": null
+    },
+    {
+      "value": "",
+      "lands": null
+    },
+    {
+      "value": "   ",
+      "lands": null
+    },
+    {
+      "value": "/.//example.com",
+      "lands": null
+    },
+    {
+      "value": "/..//example.com",
+      "lands": null
+    },
+    {
+      "value": "/./\\example.com",
+      "lands": null
+    },
+    {
+      "value": "/%2e//example.com",
+      "lands": null
+    },
+    {
+      "value": "/%2e%2e//example.com",
+      "lands": null
+    },
+    {
+      "value": "/..\\\\example.com",
+      "lands": null
+    },
+    {
+      "value": "/a/..//example.com",
+      "lands": null
+    },
+    {
+      "value": "/.\t//example.com",
+      "lands": null
+    },
+    {
+      "value": "/./../..//example.com:8080/x?y#z",
+      "lands": null
+    },
+    {
+      "value": "/a/../b",
+      "lands": null
+    },
+    {
+      "value": "/.",
+      "lands": null
+    },
+    {
+      "value": "/..",
+      "lands": null
+    },
+    {
+      "value": "/%2E/x",
+      "lands": null
+    },
+    {
+      "value": "/a/.%2e/b",
+      "lands": null
+    },
+    {
+      "value": "/a/.../b",
+      "lands": null
+    },
+    {
+      "value": "/ foo",
+      "lands": null
+    },
+    {
+      "value": "/\tfoo",
+      "lands": null
+    },
+    {
+      "value": "https://example.com/\u007f",
+      "lands": null
+    },
+    {
+      "value": "/report-😀",
+      "lands": null
+    },
+    {
+      "value": "/a b",
+      "lands": null
+    }
+  ],
+  "corpus": {
+    "seed": 20261216,
+    "count": 40000,
+    "max_tokens": 8,
+    "prefixes": [
+      "https://",
+      "http://",
+      "HTTPS://",
+      "https://[",
+      "http://[",
+      "https://[2001:db8:",
+      "http://[::",
+      "/",
+      "mailto:",
+      "tel:",
+      ""
+    ],
+    "tokens": [
+      "https://",
+      "http://",
+      "HTTP://",
+      "mailto:",
+      "tel:",
+      "javascript:",
+      "data:",
+      "/",
+      "//",
+      "\\",
+      ".",
+      "..",
+      "%2e",
+      "%2E",
+      ":",
+      "@",
+      "[",
+      "]",
+      "::1",
+      "2001:db8::1",
+      "example",
+      ".com",
+      "com",
+      "localhost",
+      "1",
+      "255",
+      "256",
+      "999",
+      "0x7f",
+      "010",
+      "8080",
+      "99999",
+      "?",
+      "#",
+      " ",
+      "\t",
+      "a",
+      "-",
+      "_",
+      "x",
+      "é",
+      "xn--",
+      "%20",
+      "+1",
+      "::",
+      "2001",
+      "db8",
+      "ffff",
+      "0",
+      "00",
+      "127.0.0.1",
+      "203.0.113.7",
+      "65535",
+      "65536",
+      "]/",
+      "]:",
+      "%2e%2e",
+      "xn--a",
+      "-a",
+      "a_b",
+      "?q=1",
+      "#x",
+      "/a"
+    ],
+    "accepted_count": 9227,
+    "accepted_sha256": "f6dc8940739844b2a94849244145bc2e07c669ad9bed3a8f97d27f2fce11cf38"
+  }
+}

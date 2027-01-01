@@ -1064,7 +1064,9 @@ class TestRound2AcknowledgementReachesTheRow:
                       json={"response": "approve", "acknowledge_divergence": True})
         assert resp.status_code == 200, resp.text
         # #2372: an agent's own ask is not terminal on answer.
-        assert recorded == {"divergence_acknowledged": True, "terminal": False}
+        # abilityai/trinity-enterprise#1631: the row records the door too.
+        assert recorded == {"divergence_acknowledged": True, "terminal": False,
+                            "answered_via": "platform_session"}
 
     def test_the_portal_answer_records_the_acknowledgement_on_the_row(self, real_db, monkeypatch):
         import client_portal.service as portal_service

@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from db_models import NeverminedConfig, NeverminedPaymentResult
 from services import idempotency_service
+from services import settle_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 #: whole fleet — and a priced agent's public URL needs no credential to make us
 #: dial out. Per-IP rate limiting alone does not bound that, because the bound
 #: has to hold across IPs.
+#: Per-attempt settle timeout. A timeout ends the settle as `unknown` (#1408):
+#: `wait_for` around `to_thread` does not stop the HTTP request.
+SETTLE_TIMEOUT_SECONDS = 30.0
+
 NEVERMINED_MAX_INFLIGHT = int(os.getenv("NEVERMINED_MAX_INFLIGHT", "8"))
 
 #: How long a call waits for a slot before giving up. Bounded rather than
@@ -372,6 +377,7 @@ def _settle_snapshot(result: NeverminedPaymentResult) -> dict:
         "remaining_balance": result.remaining_balance,
         "tx_hash": result.tx_hash,
         "error": result.error,
+        "outcome": result.outcome,
     }
 
 # Lazy SDK availability check
@@ -671,13 +677,17 @@ class NeverminedPaymentService:
         agent_request_id: Optional[str] = None,
         base_url: str = "",
         endpoint: Optional[str] = None,
+        redrive: bool = False,
     ) -> NeverminedPaymentResult:
         """Settle a payment after successful task execution.
 
-        Burns credits on-chain. Retries up to 3 times with exponential backoff.
-        Timeout per attempt: 30 seconds, under the facilitator concurrency bound
-        (a saturated gate is one more retryable attempt failure, not a lost
-        settle — the caller's unsettled-success path re-drives it).
+        Burns credits on-chain. The result carries an `outcome`
+        (`services/settle_outcome.py`, #1408). Only a saturated facilitator
+        gate is retried (up to 3 attempts, 1s/2s backoff): the request was never
+        sent. A timeout, a network error, an HTTP 5xx or `BCK.X402.0059` may
+        have landed, so it ends the settle as `unknown` and is never retried.
+        `redrive` marks a settle re-driven for a turn delivered earlier, where
+        `0059` means the earlier attempt consumed the token.
         """
         if not NEVERMINED_AVAILABLE:
             raise RuntimeError("payments-py SDK is not installed")
@@ -708,8 +718,12 @@ class NeverminedPaymentService:
                             None,  # max_amount
                             agent_request_id,
                         ),
-                        timeout=30.0,
+                        timeout=SETTLE_TIMEOUT_SECONDS,
                     )
+                # ponytail: a timeout frees the slot while the thread's HTTP call
+                # still runs, so NEVERMINED_MAX_INFLIGHT bounds waiting callers
+                # only; hold the slot until the future ends if the facilitator
+                # needs a hard in-flight cap.
 
                 if result.success:
                     return NeverminedPaymentResult(
@@ -718,13 +732,14 @@ class NeverminedPaymentService:
                         credits_redeemed=result.credits_redeemed,
                         remaining_balance=result.remaining_balance,
                         tx_hash=result.transaction,
+                        outcome=settle_outcome.SETTLED,
                     )
-                else:
-                    return NeverminedPaymentResult(
-                        success=False,
-                        payer=result.payer,
-                        error=result.error_reason,
-                    )
+                return NeverminedPaymentResult(
+                    success=False,
+                    payer=result.payer,
+                    error=result.error_reason,
+                    outcome=settle_outcome.FAILED,
+                )
 
             except FacilitatorBusy:
                 last_error = "facilitator concurrency limit reached"
@@ -734,29 +749,37 @@ class NeverminedPaymentService:
                     "calls already in flight"
                 )
             except asyncio.TimeoutError:
-                last_error = "Settlement timed out"
-                logger.warning(
-                    f"Nevermined settle timeout for agent {config.agent_name} "
-                    f"(attempt {attempt + 1}/3)"
+                logger.error(
+                    f"Nevermined settle timed out for agent {config.agent_name}; "
+                    "the request may have landed, so it is not retried (#1408)"
+                )
+                return NeverminedPaymentResult(
+                    success=False,
+                    error="Settlement timed out; the outcome is unknown",
+                    outcome=settle_outcome.UNKNOWN,
                 )
             except Exception as e:
-                last_error = str(e)
-                logger.warning(
+                outcome = settle_outcome.classify_exception(e, redrive=redrive)
+                logger.error(
                     f"Nevermined settle error for agent {config.agent_name} "
-                    f"(attempt {attempt + 1}/3): {e}"
+                    f"(outcome {outcome}, not retried): {e}"
+                )
+                return NeverminedPaymentResult(
+                    success=False, error=str(e), outcome=outcome,
                 )
 
-            # Exponential backoff: 1s, 2s, 4s
+            # Backoff before the next gate attempt: 1s, 2s
             if attempt < 2:
                 await asyncio.sleep(2 ** attempt)
 
-        # All retries exhausted
+        # The gate stayed busy: the request was never sent.
         logger.error(
-            f"Nevermined settle failed after 3 attempts for agent {config.agent_name}: {last_error}"
+            f"Nevermined settle not sent after 3 attempts for agent {config.agent_name}: {last_error}"
         )
         return NeverminedPaymentResult(
             success=False,
-            error=f"Settlement failed after 3 attempts: {last_error}",
+            error=f"Settlement not sent after 3 attempts: {last_error}",
+            outcome=settle_outcome.NOT_CHARGED,
         )
 
     async def settle_payment_once(
@@ -770,25 +793,73 @@ class NeverminedPaymentService:
         execution_id: Optional[str],
         base_url: str = "",
         endpoint: Optional[str] = None,
+        redrive_key: Optional[str] = None,
     ) -> NeverminedPaymentResult:
-        """Settle at-most-once per local ``agent_request_id`` guard claim (#1084).
+        """Settle at most once per claim, and keep the claim when a retry is unsafe.
 
         Wraps :meth:`settle_payment` in the effect guard keyed on
-        ``payment:{agent_request_id}``. Nevermined's agent_request_id is an
-        observability id (NOT a provider exactly-once token — the facilitator burns
-        on every successful settle_permissions call), so THIS local guard is the
-        dedup: a retry reusing the SAME id replays the stored receipt instead of
-        burning twice. A retry that re-verifies gets a fresh id and is not deduped
-        here (at-least-once residual, tracked by #1408).
+        ``payment:{agent_request_id}`` (#1084). Nevermined's agent_request_id is
+        an observability id, fresh per verify, so this guard dedups a concurrent
+        settle that reuses the SAME id.
 
-        - completed replay → returns the stored receipt, no re-settle.
-        - a FAILED settle → releases the claim so a later retry can re-attempt
-          (only a successful settle persists as completed/replayable).
-        - a concurrent in-flight settle → returns a retryable "already in
-          progress" result rather than a silent skip (codex #6).
-        - no ``agent_request_id`` (no native token) → fail-open, settle proceeds
-          without dedup.
+        ``redrive_key`` (the paid turn's trigger key) marks a settle re-driven
+        for a turn delivered earlier. Each replay re-verifies and gets a fresh
+        agent_request_id, so an outer guard on the trigger key is what stops two
+        concurrent replays of one turn from both settling a v2 token (#1408).
+
+        What the claim keeps (`services/settle_outcome.py`):
+
+        - ``settled`` → completed; a retry replays the stored receipt.
+        - ``unknown`` / ``token_spent`` / ``failed`` with a v3 token → completed
+          with the non-success snapshot; a retry replays it and never settles
+          again. ``unknown`` also files the operator alert.
+        - ``not_charged`` / ``failed`` with a v2 token → released, so a later
+          retry can re-attempt.
+        - a concurrent settle holding the claim → ``"settlement already in
+          progress"``, outcome ``not_charged`` (this attempt sent nothing).
         """
+        if redrive_key:
+            try:
+                async with idempotency_service.effect_guard(
+                    "nevermined_redrive",
+                    {"phase": "redrive", "plan_id": getattr(config, "nvm_plan_id", None)},
+                    payment_request_id=redrive_key,
+                    execution_id=execution_id,
+                ) as outer:
+                    if outer.replay:
+                        if outer.snapshot is None:
+                            return NeverminedPaymentResult(
+                                success=True, agent_request_id=agent_request_id,
+                                outcome=settle_outcome.SETTLED,
+                            )
+                        return NeverminedPaymentResult(**outer.snapshot)
+                    result = await self._settle_guarded(
+                        config=config, nvm_api_key=nvm_api_key,
+                        nvm_environment=nvm_environment, access_token=access_token,
+                        agent_request_id=agent_request_id, execution_id=execution_id,
+                        base_url=base_url, endpoint=endpoint, redrive=True,
+                    )
+                    if not _keeps_claim(result, access_token):
+                        raise _SettleNotCompleted(result)
+                    outer.snapshot = _settle_snapshot(result)
+                    return result
+            except idempotency_service.EffectInProgressError:
+                return _in_progress(agent_request_id)
+            except _SettleNotCompleted as not_done:
+                return not_done.result
+
+        return await self._settle_guarded(
+            config=config, nvm_api_key=nvm_api_key,
+            nvm_environment=nvm_environment, access_token=access_token,
+            agent_request_id=agent_request_id, execution_id=execution_id,
+            base_url=base_url, endpoint=endpoint, redrive=False,
+        )
+
+    async def _settle_guarded(
+        self, *, config, nvm_api_key, nvm_environment, access_token,
+        agent_request_id, execution_id, base_url, endpoint, redrive,
+    ) -> NeverminedPaymentResult:
+        """One settle under the ``payment:{agent_request_id}`` guard (#1084)."""
         try:
             async with idempotency_service.effect_guard(
                 "nevermined_settle",
@@ -797,11 +868,10 @@ class NeverminedPaymentService:
                 execution_id=execution_id,
             ) as guard:
                 if guard.replay:
-                    # A completed replay is terminal — NEVER re-enter the external
-                    # settle path (that would double-charge). A missing snapshot
-                    # (NULL/unparseable — unreachable in normal flow, but the DB
-                    # contract permits it) still proves the prior settle COMPLETED,
-                    # so report success without a receipt rather than re-settling (#1084 I2).
+                    # A completed replay is terminal: NEVER re-enter the external
+                    # settle path. A missing snapshot (NULL/unparseable, which the
+                    # DB contract permits) still proves the prior settle COMPLETED
+                    # successfully, the only shape stored before #1408 (#1084 I2).
                     if guard.snapshot is None:
                         logger.warning(
                             "Nevermined settle replay for agent_request_id=%s has no stored "
@@ -809,7 +879,8 @@ class NeverminedPaymentService:
                             agent_request_id,
                         )
                         return NeverminedPaymentResult(
-                            success=True, agent_request_id=agent_request_id
+                            success=True, agent_request_id=agent_request_id,
+                            outcome=settle_outcome.SETTLED,
                         )
                     return NeverminedPaymentResult(**guard.snapshot)
 
@@ -821,25 +892,73 @@ class NeverminedPaymentService:
                     agent_request_id=agent_request_id,
                     base_url=base_url,
                     endpoint=endpoint,
+                    redrive=redrive,
                 )
-                if not settle_result.success:
-                    # Release the claim — only a SUCCESSFUL settle is replayable.
+                if not _keeps_claim(settle_result, access_token):
+                    # Release the claim: nothing was charged, a retry may settle.
                     raise _SettleNotCompleted(settle_result)
                 guard.snapshot = _settle_snapshot(settle_result)
-                return settle_result
         except idempotency_service.EffectInProgressError:
             logger.warning(
                 "Nevermined settle already in progress for agent_request_id=%s — "
                 "returning retryable in-progress result",
                 agent_request_id,
             )
-            return NeverminedPaymentResult(
-                success=False,
-                agent_request_id=agent_request_id,
-                error="settlement already in progress",
-            )
+            return _in_progress(agent_request_id)
         except _SettleNotCompleted as not_done:
             return not_done.result
+
+        if settle_outcome.outcome_of(settle_result) == settle_outcome.UNKNOWN:
+            _report_settle_unknown(config, execution_id)
+        return settle_result
+
+
+def _keeps_claim(result: NeverminedPaymentResult, access_token: str) -> bool:
+    """Whether a settle result must keep its claim (no retry may settle again)."""
+    return not settle_outcome.redrive_allowed(settle_outcome.outcome_of(result), access_token)
+
+
+def _in_progress(agent_request_id: Optional[str]) -> NeverminedPaymentResult:
+    return NeverminedPaymentResult(
+        success=False,
+        agent_request_id=agent_request_id,
+        error=settle_outcome.IN_PROGRESS_ERROR,
+        outcome=settle_outcome.NOT_CHARGED,
+    )
+
+
+def _report_settle_unknown(config: NeverminedConfig, execution_id: Optional[str]) -> None:
+    """File (or refresh) the agent's one pending "settle outcome unknown" alert.
+
+    One row per agent, updated in place by each further unknown settle, so a
+    facilitator outage files one row per agent. A person reconciles it against
+    the Nevermined dashboard (runbook: `docs/memory/requirements/security.md`
+    → Confined irreversible rails). Never raises.
+    """
+    agent_name = getattr(config, "agent_name", None)
+    if not agent_name:
+        return
+    try:
+        from services import platform_alerts
+        platform_alerts.observe(
+            agent_name, "settle_unknown", agent_name,
+            title="Payment settlement outcome unknown",
+            question=(
+                f"A paid turn on {agent_name} was delivered, but Trinity could not "
+                "confirm whether the payer was charged (a timeout, a network error, "
+                "a facilitator 5xx, or a single-use token already consumed). The "
+                "settle is not retried, so the payer cannot be charged twice. Check "
+                "the plan's redemptions in the Nevermined dashboard against the "
+                "'settle_unknown' rows in this agent's payment log, then end this item."
+            ),
+            priority="high",
+            context={
+                "execution_id": execution_id,
+                "plan_id": getattr(config, "nvm_plan_id", None),
+            },
+        )
+    except Exception:  # noqa: BLE001 — an alert must never break the money path
+        logger.error("settle_unknown alert failed for %s", agent_name, exc_info=True)
 
 
 # ---------------------------------------------------------------------------

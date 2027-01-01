@@ -30,15 +30,28 @@ MCP server's memory and dies with the connection.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from fastapi import BackgroundTasks, HTTPException
 
+import config
 from database import db
-from models import McpInlineAgent, McpInlineVerifyResponse
+from db.write_params import TaskExecutionFields
+from models import (
+    ConnectorRunReceipt, McpInlineAgent, McpInlineChatResponse, McpInlineVerifyResponse,
+    TaskExecutionStatus,
+)
 from services import channel_login_limit, login_policy_gate, rate_limiter
-from services.connector_service import fetch_live_playbooks, resolve_exposed_playbooks
+from services import execution_attribution, idempotency_service
+from services import turn_tier_service
+from services.agent_model_service import resolve_default_model
+from services.connector_service import (
+    claim_receipt, fetch_live_playbooks, resolve_exposed_playbooks,
+)
+from services.execution_envelope import failure_words
+from services.settings_service import settings_service
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +78,19 @@ CHAT_TRIGGERED_BY = "mcp"
 
 def normalize_email(email: str) -> str:
     return (email or "").strip().lower()
+
+
+def _email_login_on() -> bool:
+    """The administrator's email-login switch, read as the web login reads it
+    (`routers/auth.py::_require_email_login_open`): the `email_auth_enabled`
+    setting, else `EMAIL_AUTH_ENABLED`. A setting that cannot be read counts
+    as off: no code is sent and none is accepted."""
+    try:
+        setting = db.get_setting_value("email_auth_enabled", str(config.EMAIL_AUTH_ENABLED).lower())
+        return str(setting).lower() == "true"
+    except Exception:
+        logger.exception("[#848] email-login switch unreadable; email login counts as off")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +143,12 @@ def _resolve_and_create_code(email: str, session_id: Optional[str]) -> Optional[
     # ent#849: SSO-only policy. Silent like every other suppression here.
     if not login_policy_gate.email_code_allowed():
         logger.info("[ent#849] inline login code suppressed: email-code sign-in disabled")
+        return None
+
+    # The administrator's email-login switch closes this door as it closes the
+    # web login. Silent too: the caller already has its 202.
+    if not _email_login_on():
+        logger.info("[#848] inline login code suppressed: email login is switched off")
         return None
 
     # ent#1253: the per-address budget shared with the web login and the
@@ -233,6 +265,11 @@ def verify_login_code(email: str, code: str) -> Optional[dict]:
     if not login_policy_gate.email_code_allowed():
         return None
 
+    # Email login switched off: refused before redeeming, so the code is not
+    # spent, no account is made, and the refusal is the router's uniform 401.
+    if not _email_login_on():
+        return None
+
     if not db.verify_login_code(email, code):
         return None
 
@@ -297,6 +334,16 @@ def resolve_accessible_agents(email: str) -> List[McpInlineAgent]:
             McpInlineAgent(name=agent_name, description=build_tool_description(agent_name))
         )
     return out
+
+
+def accessible_agent_names(email: str) -> List[str]:
+    """The names ``resolve_accessible_agents`` would list, or an exception. That one
+    leaves out what it cannot read, which is right for a listing and wrong for a
+    choice: a person's only listed agent is used without asking."""
+    email = normalize_email(email)
+    if not email:
+        return []
+    return [agent for agent in db.list_connector_enabled_agents() if db.email_has_agent_access(agent, email)]
 
 
 def build_verify_response(user: dict, email: str) -> McpInlineVerifyResponse:
@@ -369,7 +416,135 @@ async def list_exposed_playbooks(email: str, agent: str) -> List:
     return resolve_exposed_playbooks(live, allow)
 
 
-async def dispatch_chat(email: str, agent: str, message: str) -> "object":
+# Liveness verdicts after which a retry may start the run again.
+_RUN_IS_OVER = frozenset({idempotency_service.LIVENESS_ENDED, idempotency_service.LIVENESS_GONE})
+
+
+class ChatStillRunning(Exception):
+    """The wait for an inline chat ended while its run is still alive
+    (trinity-enterprise#1412). Not a failure of the run: the router keeps the
+    idempotency claim, as a receipt that names ``execution_id``."""
+
+    def __init__(self, agent: str, execution_id: str) -> None:
+        super().__init__(f"chat on {agent} still running as {execution_id}")
+        self.agent = agent
+        self.execution_id = execution_id
+
+
+def chat_receipt(agent: str, execution_id: str) -> dict:
+    """What the claim stores when the wait ends on a run that may still answer,
+    and what a repeat of the call is answered with. ``async_mode`` and the
+    status make it a dispatch receipt (#3245): it is replayed only while its
+    run can still succeed. Once the run has ended without an answer the door
+    takes the receipt back (``dispatch_admission_service.reclaim_dead_claim``)
+    and the repeat runs; once it has finished with success the repeat is
+    answered with the run's reply (``replay_answer``)."""
+    return {
+        "status": "queued_timeout",
+        "agent": agent,
+        "execution_id": execution_id,
+        "async_mode": True,
+        "message": "The run did not finish within the wait and is still going.",
+    }
+
+
+def replay_answer(agent: str, execution_id: Optional[str], snapshot: dict) -> dict:
+    """What a repeat of a chat is answered with, given what its claim stored.
+
+    A stored reply is replayed as it was stored. A stored RECEIPT is read
+    again: this door's wait ends long before a long run does and the run never
+    writes to the claim, so the receipt would otherwise come back for the whole
+    life of the claim, and where no result read is served the reply could not
+    be read at all. Once the run the receipt names has finished with success,
+    the repeat is answered with that run's reply, the body a call that waited
+    to the end would have got.
+
+    The run is the one the claim names: the claim is scoped to (agent, verified
+    email) and this door recorded the id on it, so nothing here is a value the
+    caller typed, and the router has run the access gate. The claim is left as
+    it is (a read). Any doubt answers the receipt: a run still going, one whose
+    row and liveness disagree, a row that cannot be read.
+    """
+    if not execution_id or snapshot != chat_receipt(agent, execution_id):
+        return snapshot
+    verdict = idempotency_service.execution_liveness(execution_id, agent).verdict
+    if verdict != idempotency_service.LIVENESS_SUCCEEDED:
+        return snapshot
+    from services import task_execution_service
+
+    try:
+        done = task_execution_service.result_from_execution_row(execution_id)
+    except Exception:  # noqa: BLE001 — a replay never becomes a 500
+        logger.warning("[#848] reply read failed for %s on %s", execution_id, agent, exc_info=True)
+        return snapshot
+    status = getattr(done, "status", None)
+    if getattr(status, "value", status) != TaskExecutionStatus.SUCCESS.value:
+        return snapshot
+    return McpInlineChatResponse(
+        agent=agent, response=done.response or "", execution_id=execution_id,
+    ).model_dump()
+
+
+def read_chat_receipt(email: str, agent: str, key: str) -> ConnectorRunReceipt:
+    """The receipt read for a verified email. The caller has run the gate."""
+    return claim_receipt(idempotency_service.make_inline_auth_scope(agent, email), key)
+
+
+def create_chat_execution(agent: str, message: str, *, model: str, **attribution) -> str:
+    """Create the execution row BEFORE dispatch and return its id
+    (trinity-enterprise#1412).
+
+    The caller holds the id while the turn runs, which is what lets the
+    idempotency claim name its run at once: a duplicate of a call in flight is
+    answered with that run (#3749 did the same for A2A). ``execute_task`` then
+    skips its own row creation — the pre-created-row contract ``/chat`` has used
+    since #96.
+
+    ``attribution`` is every ``TaskExecutionFields`` column that says whose turn
+    this is (today ``source_user_email`` and ``source_matched_user_id``). It is
+    stamped HERE or nowhere: ``execute_task`` stamps none of those columns on a
+    row it was handed, so a new attribution column for this door is one more
+    keyword at the call site.
+    ``model`` is required for the same reason (``execute_task`` records the
+    model only on rows it creates, or when it had to resolve one itself).
+
+    Not shared with ``routers/a2a.py::_mint_a2a_execution``: that site is
+    untagged by design in the execution-attribution census (an external peer is
+    never attributed to a project) and stamps A2A-only columns, while this
+    door's turn was always offered to ``record_row``.
+
+    Raises when the row was not created — the caller releases its claim and
+    answers an error, never dispatching a turn nobody can name.
+    """
+    try:
+        subscription_id = db.get_agent_subscription_id(agent)
+    except Exception:  # noqa: BLE001 — best effort, as in execute_task
+        subscription_id = None
+    execution = db.create_task_execution(
+        agent_name=agent,
+        message=message,
+        triggered_by=CHAT_TRIGGERED_BY,
+        fields=TaskExecutionFields(
+            model_used=model,
+            subscription_id=subscription_id,
+            **attribution,
+        ),
+    )
+    if execution is None or not getattr(execution, "id", None):
+        raise RuntimeError("execution row was not created")
+    # The attribution seam `execute_task` offers its own rows to: an edition may
+    # attribute this execution from the row alone. Inert in OSS; never raises.
+    execution_attribution.record_row(execution)
+    return execution.id
+
+
+async def dispatch_chat(
+    email: str,
+    agent: str,
+    message: str,
+    *,
+    on_started: Optional[Callable[[str], None]] = None,
+) -> "object":
     """Run one turn against the agent, attributed to the verified email.
 
     Goes through ``TaskExecutionService`` like every other trigger, so the turn
@@ -377,9 +552,50 @@ async def dispatch_chat(email: str, agent: str, message: str) -> "object":
     sanitization — an inline-auth chat is not a side door around the execution
     path. The user account is resolved (and created on first sign-in) so the
     turn is attributed to a real identity rather than the MCP server.
+
+    The row is created here, before dispatch, and ``on_started`` is told its id
+    (trinity-enterprise#1412): the router records it on the idempotency claim.
+    Raises ``ChatStillRunning`` when the wait ends on a run that is still alive.
     """
     assert_email_may_reach_agent(email, agent)
     email = normalize_email(email)
+
+    # #894: the inline-auth caller is an external user reaching the agent over
+    # a public-facing surface, so it takes the public-channel model override,
+    # not the owner's default. Resolved before the row exists, strictly: a
+    # settings read that fails must refuse the turn here, not a moment later
+    # inside execute_task with a RUNNING row and no terminal writer (#3749).
+    def _open_turn() -> Tuple[Optional[str], str, Optional[int]]:
+        # abilityai/trinity-enterprise#1625: the address was proven by the
+        # sign-in code, so the turn is rated as its account (the gate above
+        # guarantees access). A lookup that fails refuses the turn rather than
+        # guessing either way, and it does so before the row exists.
+        try:
+            matched_user_id = turn_tier_service.door_match(db, agent, email)
+        except Exception:
+            logger.exception("[abilityai/trinity-enterprise#1625] account match failed for agent=%s", agent)
+            raise HTTPException(status_code=502, detail="Failed to process your request.")
+        model = db.get_public_channel_model(agent)
+        if model is None:
+            model = resolve_default_model(
+                agent, strict=True, db_ops=db, settings=settings_service,
+            ).model
+        # The match is stamped on the row here: `execute_task` stamps no
+        # attribution on a row it was handed, and the turn is rated from the row.
+        execution_id = create_chat_execution(
+            agent, message, model=model, source_user_email=email,
+            source_matched_user_id=matched_user_id,
+        )
+        if on_started is not None:
+            on_started(execution_id)
+        return model, execution_id, matched_user_id
+
+    # One hop for the whole synchronous prelude (#4674): the account match, the
+    # model read, the insert and the claim update would otherwise hold the
+    # loop. If this request is cancelled while the thread runs, the row can
+    # exist with no dispatcher; that is the state a crash at this point leaves,
+    # and the stale-row sweep closes it.
+    model, execution_id, matched_user_id = await asyncio.to_thread(_open_turn)
 
     from services.task_execution_service import dispatch_and_await_terminal
 
@@ -390,17 +606,26 @@ async def dispatch_chat(email: str, agent: str, message: str) -> "object":
         triggered_by=CHAT_TRIGGERED_BY,
         source_user_email=email,
         timeout_seconds=CHAT_TIMEOUT_SECONDS,
-        # #894: the inline-auth caller is an external user reaching the agent
-        # over a public-facing surface, so it takes the public-channel model
-        # override, not the owner's default.
-        model=db.get_public_channel_model(agent),
+        model=model,
+        execution_id=execution_id,
+        source_matched_user_id=matched_user_id,
     )
 
     if result.status in ("failed", "cancelled"):
         error = result.error or ""
-        if "at capacity" in error:
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words:
             raise HTTPException(status_code=429, detail="Agent is busy. Please try again later.")
-        if "timed out" in error:
+        if "timed out" in words:
+            # A queued turn can outlast this wait (#3114): "timed out" says the
+            # WAIT ended, not the run. "Please try again" is said only for a
+            # run known to be over without an answer. Every other verdict
+            # (still live, may still report back, could not be read, succeeded
+            # in the meantime) keeps the claim on that run, so a retry reads it
+            # and never starts a second one.
+            verdict = idempotency_service.execution_liveness(execution_id, agent).verdict
+            if verdict not in _RUN_IS_OVER:
+                raise ChatStillRunning(agent, execution_id)
             raise HTTPException(status_code=504, detail="Request timed out. Please try again.")
         logger.error("[#848] inline chat failed for %s: %s", agent, error)
         raise HTTPException(status_code=502, detail="Failed to process your request.")

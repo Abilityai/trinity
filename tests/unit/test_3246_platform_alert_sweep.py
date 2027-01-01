@@ -295,6 +295,6 @@ class TestRaisedByIsTheDiscriminator:
         assert rows == [("pending", None, None, None)] * 2
 
     def test_the_select_and_every_write_carry_the_platform_predicate(self):
-        from db import migrations as m
+        from db import migration_helpers as m
         assert "raised_by IS NULL" in m._PLATFORM_ALERT_SWEEP_SELECT
         assert "raised_by IS NULL" in m._PLATFORM_ALERT_SWEEP_END

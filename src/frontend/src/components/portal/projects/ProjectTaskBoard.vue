@@ -137,7 +137,7 @@
                   <span class="max-w-[9rem] truncate">{{ c.owner }}</span>
                 </span>
                 <span v-if="c.agent" class="inline-flex min-w-0 items-center gap-1" :title="`Assigned to the agent ${c.agent}`">
-                  <span class="flex h-4 w-4 flex-none items-center justify-center rounded border border-gray-300 bg-gray-100 text-[10px] font-semibold text-gray-600 dark:border-gray-600 dark:bg-gray-750 dark:text-gray-300" aria-hidden="true">{{ initial(c.agent) }}</span>
+                  <span class="flex h-4 w-4 flex-none items-center justify-center rounded border border-gray-300 bg-gray-100 text-[10px] font-semibold text-gray-600 dark:border-gray-600 dark:bg-gray-750 dark:text-gray-300" aria-hidden="true">{{ initial(agentLabelOf(labels, c.agent)) }}</span>
                   <span class="max-w-[9rem] truncate">{{ c.agent }}</span>
                 </span>
                 <span v-if="!c.owner && !c.agent" class="text-gray-500 dark:text-gray-400">Unassigned</span>
@@ -173,6 +173,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, useId, watch } from 'vue'
+import { agentLabelOf } from '../portalInbox'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BoundedRegion from '@/components/BoundedRegion.vue'
@@ -189,6 +190,9 @@ const props = defineProps({
   // A column's notice, by column key (the verification rule) — drawn once
   // above the board as "<label>: <text>", never inside the column (#4729).
   hints: { type: Object, default: () => ({}) },
+  // #5069: agent slug → display label, so the agent tile's initial matches the
+  // agent's tile elsewhere in the Workspace.
+  labels: { type: Object, default: () => ({}) },
   // How many cards a column shows before "Show all" (Done grows without limit).
   limit: { type: Number, default: 20 },
 })

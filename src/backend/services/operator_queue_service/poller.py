@@ -182,6 +182,7 @@ class PollerCoreMixin:
             return
 
         from services.docker_service import agent_container_states
+        from services.docker_utils import run_blocking
 
         # Reset BEFORE expiry (trinity-enterprise#611): an expiry is a change, and
         # the reset used to sit below it, so an expired ask reached the UI only on
@@ -218,7 +219,7 @@ class PollerCoreMixin:
         # `unconfirmed:agent_not_running` and back. `None` here means "could
         # not look" — nothing is swept and nothing is synced this cycle.
         try:
-            states = agent_container_states()
+            states = await run_blocking(agent_container_states)
         except Exception as e:
             logger.debug(f"Could not read agent container states: {e}")
             states = None
@@ -246,10 +247,10 @@ class PollerCoreMixin:
         # WHERE matches nothing. An empty running list sweeps every open row
         # (an explicit branch in the accessor; never `notin_([])`).
         try:
-            swept = deps.db.mark_operator_queue_unconfirmed(
+            swept = await deps.off_loop(lambda: deps.db.mark_operator_queue_unconfirmed(
                 "agent_not_running", now, exclude_agents=running_agents,
                 exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-            )
+            ))
             if swept:
                 self._changed_this_cycle = True
         except Exception as e:
@@ -261,10 +262,10 @@ class PollerCoreMixin:
         # and audited once per transition; the write-back flips it to `delivered`
         # when the agent is back. Platform alarms (`not_applicable`) are skipped.
         try:
-            stalled = deps.db.mark_operator_queue_undelivered_for_stopped_agents(
+            stalled = await deps.off_loop(lambda: deps.db.mark_operator_queue_undelivered_for_stopped_agents(
                 now, running_agents=running_agents,
                 exclude_request_id_prefixes=reserved.reserved_id_prefixes(),
-            )
+            ))
         except Exception as e:
             logger.error(f"Operator queue not-running delivery sweep failed: {e}")
             stalled = []

@@ -168,7 +168,7 @@ PostgreSQL. SQLite reached end-of-support on September 1, 2026. Every compose fi
 
 ## I upgraded and Trinity refuses to start. Why?
 
-Your install has data in `trinity.db`, and Trinity will not come up on an empty PostgreSQL beside it. Run the copy command in `docs/migrations/SQLITE_TO_POSTGRES.md`, then start the stack. To stay on SQLite for this release only, set both `DATABASE_URL=` (empty) and `TRINITY_ALLOW_SQLITE=1` in `.env`. See [Upgrading](../guides/deploying/upgrading.md).
+Your install has data in `trinity.db`, and Trinity will not come up on an empty PostgreSQL beside it. Run the copy command in `docs/migrations/SQLITE_TO_POSTGRES.md`, then start the stack. See [Upgrading](../guides/deploying/upgrading.md).
 
 ## Can I roll a hosted install on the bundled PostgreSQL back to an older release?
 

@@ -36,7 +36,8 @@
         </template>
       </SettingRow>
       <ChannelConfigDialog v-if="connectorOpen" title="MCP connector" @close="connectorOpen = false">
-        <ConnectorChannelPanel :agent-name="agentName" />
+        <!-- keyed: a key shown once, a notice and a switch belong to one agent -->
+        <ConnectorChannelPanel :key="agentName" :agent-name="agentName" />
       </ChannelConfigDialog>
     </SettingsSection>
 

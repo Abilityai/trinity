@@ -141,17 +141,19 @@ files: Optional[List[WebFileUpload]] = None  # (#364)
 - Falls back to raw base64 if no prefix present
 - Returns `None` on decode failure
 
-**`sanitize_filename(name, file_id, used_names) -> str`** (line 62):
+**`sanitize_filename(name, file_id, used_names, dest_dir=UPLOAD_BASE) -> Optional[str]`**:
 - NFKC normalize → `os.path.basename` → strip unsafe chars via `[^\w.\-()]` regex
 - Rejects hidden filenames starting with `.` (e.g., `.env`, `.gitignore`)
+- Hidden names fall back to `file_{file_id}`, with the id reduced to the same safe characters
 - Truncates to 200 chars (preserves extension up to 16 chars)
 - Collision dedup: appends `-1`, `-2`, … suffix
+- Path policy last: `upload_name(dest_dir, name, used_names)` asks `file_path_policy.decide(SHARE, WRITE, …)` for the session folder about the final name; some names are saved as `<stem>-upload.<ext>`; `None` when no name is allowed, and `process_file_uploads` then saves nothing for that file and tells the agent
 
 **`process_file_uploads(raw_files, agent_name, container, session_id, uploader, source, ...) -> (descriptions, upload_dir, all_writes_failed, image_data)`** (line 119):
 
 ```
 for each file (up to max_files):
-  1. sanitize_filename() — NFKC, path traversal, dedup
+  1. sanitize_filename() — NFKC, path traversal, dedup, path policy (some names → `<stem>-upload.<ext>`; none allowed → not saved)
   2. Reject declared/header-identified PDFs unless ALLOW_PDF_UPLOADS=true; reject unsupported MIME categories (tar/gzip/rar, video/, audio/) — ZIP is accepted (#2152)
   3. Actual size check against declared limit (TOCTOU defense)
   4. Magic-byte MIME validation via python-magic (graceful fallback):
@@ -247,7 +249,7 @@ routers/chat.py:execute_parallel_task           routers/public.py:public_chat
     ↓
 upload_service.process_file_uploads():
   for each file (max 3):
-    sanitize_filename() — unicode NFKC, path traversal, dedup
+    sanitize_filename() — unicode NFKC, path traversal, dedup, path policy
     reject PDFs unless ALLOW_PDF_UPLOADS=true, including generic MIME/header detection
     reject unsupported MIME (tar/gzip/rar, video, audio)
     size check vs WEB_MAX_FILE_SIZE / WEB_MAX_IMAGE_SIZE
@@ -281,6 +283,8 @@ execute_task → claude code --input-format stream-json
 - `sanitize_filename`: path traversal, unicode normalization, hidden-file rejection, truncation, collision dedup
 - `decode_web_file`: data: URI prefix stripping, raw base64, empty input
 - `process_file_uploads`: size limits, unsupported MIME gating, image dispatch, non-image container write, `all_writes_failed` detection
+
+`tests/unit/test_upload_names_follow_path_policy.py` — every upload writer (this one and the Workspace document upload) writes exactly a path the path policy allowed a share holder; adjusted names keep their content, ordinary names are unchanged
 
 ### Integration Test Steps
 

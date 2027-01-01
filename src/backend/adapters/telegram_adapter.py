@@ -18,7 +18,7 @@ import html
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional, Tuple, Union
 
 import httpx
 
@@ -403,14 +403,28 @@ class TelegramAdapter(ChannelAdapter):
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:
-        """Look up the verified email bound to this Telegram user, if any."""
+        """Look up the verified email bound to this Telegram user, if any.
+
+        abilityai/trinity-enterprise#1625: the link's `verified_at`, read in the
+        same row, goes on the message for `door_match`'s age rule."""
+        message.metadata.pop(self.CHAT_LINK_VERIFIED_AT_KEY, None)
         agent_name = message.metadata.get("agent_name")
         if not agent_name:
             return None
         binding = db.get_telegram_binding(agent_name)
         if not binding:
             return None
-        return db.get_telegram_verified_email(binding["id"], message.sender_id)
+        link = db.get_telegram_chat_link(binding["id"], message.sender_id)
+        if not link or not link.get("verified_email"):
+            return None
+        message.metadata[self.CHAT_LINK_VERIFIED_AT_KEY] = link.get("verified_at")
+        return link["verified_email"]
+
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1625: the chat link's address is written only by
+        `/login <code>`, the platform's own sign-in code to that mailbox. Only
+        in a private chat with the bot."""
+        return bool(email) and message.metadata.get("chat_type") == "private"
 
     def requester_identity(self, message: NormalizedMessage) -> dict:
         """trinity-enterprise#737: the Telegram user id, @username and the
@@ -927,13 +941,21 @@ class TelegramAdapter(ChannelAdapter):
         """Check if message is a bot command."""
         return message.text.startswith("/")
 
-    async def handle_command(self, message: NormalizedMessage) -> Optional[str]:
+    async def handle_command(self, message: NormalizedMessage) -> Union[str, List[str], None]:
         """
         Handle /start, /help, /reset commands.
-        Returns response text, or None if not a command.
+        Returns the reply (a list when it is several messages), or None if not
+        a command.
         """
         text = message.text.strip()
         agent_name = message.metadata.get("agent_name", "Agent")
+
+        # abilityai/trinity-enterprise#1631: deciding an approval is the platform's
+        # and never reaches the agent.
+        approval = self._approval_command(message, text)
+        if approval:
+            from services import channel_approval_service
+            return await channel_approval_service.handle(self, message, *approval)
 
         # In groups, commands may have @botname suffix (e.g., /help@mybot)
         bot_username = message.metadata.get("bot_username", "")
@@ -959,7 +981,12 @@ class TelegramAdapter(ChannelAdapter):
                 "Commands:\n"
                 "/start — Welcome message\n"
                 "/help — This help text\n"
-                "/reset — Clear our conversation history"
+                "/reset — Clear our conversation history\n"
+                "/login — Verify your email\n"
+                "/logout — Remove your verified email\n"
+                "/whoami — Show your verified email\n"
+                "/approvals — Show the approvals waiting for you\n"
+                "/answer — Answer one with its code"
             )
 
         if text == "/reset":
@@ -980,6 +1007,22 @@ class TelegramAdapter(ChannelAdapter):
             return "You are not verified. Send <code>/login your@email.com</code> to verify."
 
         return None
+
+    @staticmethod
+    def _approval_command(message: NormalizedMessage, text: str) -> Optional[Tuple[str, str]]:
+        """`(word, the rest)` for /approvals and /answer in any case, with a
+        @bot suffix or punctuation after the word, else None. In a group a suffix naming another bot is not
+        ours."""
+        from services.channel_approval_service import ANSWER_WORDS, LIST_WORDS
+
+        match = re.match(r"/([A-Za-z]+)(?:@(\w+))?(?![\w-])", text)
+        word = match.group(1).lower() if match else None
+        if word not in ANSWER_WORDS | LIST_WORDS:
+            return None
+        bot = (message.metadata.get("bot_username") or "").lower()
+        if message.metadata.get("is_group") and match.group(2) and match.group(2).lower() != bot:
+            return None
+        return word, text[match.end():].lstrip(" \t\r\n:,.;")
 
     async def _handle_login_command(
         self, message: NormalizedMessage, text: str
@@ -1012,12 +1055,27 @@ class TelegramAdapter(ChannelAdapter):
                     "I don't have a pending login for you. Send "
                     "<code>/login your@email.com</code> first."
                 )
+            # abilityai/trinity-enterprise#1625: a redeemed code can match the
+            # owner's or an admin's account, so every attempt is charged to the
+            # address's sign-in budget, the one the web sign-in and keyless MCP
+            # charge. Per address only: a sender id is not a network address.
+            from fastapi import HTTPException
+            from routers.auth import (
+                check_login_rate_limit_account_only, record_login_attempt_account_only,
+            )
+            try:
+                check_login_rate_limit_account_only(pending_email)
+            except HTTPException:
+                return "Too many attempts. Try again in a few minutes."
             # ent#849: refused before redeeming, worded like a wrong code.
             if not login_policy_gate.email_code_allowed_for(pending_email):
+                record_login_attempt_account_only(pending_email, success=False)
                 return "❌ Invalid or expired code. Try again or request a new one."
             result = db.verify_login_code(pending_email, arg)
             if not result:
+                record_login_attempt_account_only(pending_email, success=False)
                 return "❌ Invalid or expired code. Try again or request a new one."
+            record_login_attempt_account_only(pending_email, success=True)
             # ent#720: a suspended account is refused here as on the web — the
             # verified email is NOT recorded, so the open-access shortcut below
             # and the per-message gate never see it.

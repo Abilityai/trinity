@@ -59,6 +59,14 @@ def mod():
         sys.path.remove(str(_AGENT_SERVER))
 
 
+@pytest.fixture(autouse=True)
+def _agent_home_off_the_real_one(mod, monkeypatch, tmp_path):
+    """`reinstall` removes the OpenCode plugin-skill copies under `AGENT_HOME`
+    on every other runtime (abilityai/trinity-enterprise#1389); point it at a
+    temp folder so a run inside an agent never touches that agent's home."""
+    monkeypatch.setattr(mod, "AGENT_HOME", tmp_path / "agent-home")
+
+
 class _FakeClaude:
     """Dispatch `claude plugin ...` invocations. Records every arg list."""
 

@@ -30,7 +30,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import HELD_PORTAL_ROWS_BACKFILL
+    from db.migration_helpers import HELD_PORTAL_ROWS_BACKFILL
 
     # `IF NOT EXISTS` throughout: a fresh PostgreSQL database is built from
     # `db/schema.py`'s DDL, which already declares the columns and the table,

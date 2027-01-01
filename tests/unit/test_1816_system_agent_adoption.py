@@ -565,6 +565,8 @@ def lifecycle(monkeypatch):
         "check_full_capabilities_match",
         "check_guardrails_env_matches",
         "check_agent_auth_token_env_matches",
+        # #4239: no longer a system-agent exemption; a good key here.
+        "check_agent_mcp_key_matches",
     ):
         monkeypatch.setattr(mod, name, MagicMock(return_value=True))
     monkeypatch.setattr(mod, "check_base_image_matches", AsyncMock(return_value=True))

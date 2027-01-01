@@ -61,6 +61,11 @@
         scoped API key already embedded — no separate key steps. The key reaches
         only this agent and is revocable below.
       </p>
+      <p :class="[HELP_CLASS, 'mb-3']" data-testid="connector-key-visitor-note">
+        Whoever uses this key is a visitor: answers, and commands only while
+        <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
+        It never acts as you. To use your own access, connect as yourself.
+      </p>
 
       <!-- Loading connector state -->
       <div
@@ -214,6 +219,7 @@ import { useAgentsStore } from '../stores/agents'
 import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
+import { HELP_CLASS } from './base/fieldClasses'
 
 const props = defineProps({
   agentName: { type: String, required: true },

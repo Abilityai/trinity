@@ -62,6 +62,26 @@ export function hasRuns(stats) {
   return (stats?.total_executions || 0) > 0
 }
 
+/**
+ * Has this agent ever run? `true`, `false`, or `null` while nothing can say.
+ *
+ * `lifetime` is the all-time execution count (`/api/executions/stats` with
+ * `hours: 0`), which counts every run for anyone who can open the agent. The
+ * recent list cannot answer this: on an agent the viewer does not own it holds
+ * the viewer's own runs, so it is empty on a busy agent they never ran (#5125).
+ *
+ * Yes as soon as ANY source shows a run. No only when the count ANSWERED zero:
+ * a body with no numeric `total`, or one counted over another window (the route
+ * falls back to 24 hours on a window it does not know and echoes the one it
+ * used), is not a zero. Unknown otherwise, and an unknown claims nothing.
+ */
+export function everRan({ lifetime = null, recent = [], stats = null } = {}) {
+  const total = Number.isFinite(lifetime?.total) ? lifetime.total : null
+  const live = (lifetime?.running_count || 0) + (lifetime?.queued_count || 0)
+  if ((recent || []).length > 0 || hasRuns(stats) || total > 0 || live > 0) return true
+  return total === 0 && lifetime.hours === 0 ? false : null
+}
+
 const f1 = (v) => Number(v.toFixed(1))
 
 /**
@@ -355,13 +375,16 @@ const ms = (iso) => {
  *   working  — an execution is in flight (title from the recent list when the
  *              running row is on it; "Working" alone when it is not)
  *   queued   — nothing running, work waiting
- *   first    — running, idle, and nothing has ever run in the window
+ *   first    — running, idle, and the agent has never run (`never`, from
+ *              `everRan`: an empty list or an empty window does not say so)
  *   idle     — running, idle
  *
  * `live` and `recent` may each be missing (their read failed or has not
  * landed); the state then rests on what is known and claims nothing more.
+ * `ownRunsOnly`: the list is the viewer's own runs (the agent is shared with
+ * them), so its newest row does not say when the AGENT last ran.
  */
-export function nowState({ agentStatus, recent = [], live = null, stats = null, schedules = [], now = Date.now() } = {}) {
+export function nowState({ agentStatus, recent = [], live = null, never = false, ownRunsOnly = false, schedules = [], now = Date.now() } = {}) {
   if (agentStatus !== 'running') {
     return { kind: 'stopped', title: 'Stopped', detail: 'Start it from the header to give it work.' }
   }
@@ -383,10 +406,10 @@ export function nowState({ agentStatus, recent = [], live = null, stats = null, 
   if ((live?.queued_count || 0) > 0) {
     return { kind: 'queued', title: `${plural(live.queued_count, 'task')} queued`, detail: 'Waiting for a free slot.' }
   }
-  if (stats && !hasRuns(stats) && recent.length === 0) {
+  if (never) {
     return { kind: 'first', title: 'Idle, waiting for its first run', detail: '' }
   }
-  const lastDone = recent.find((r) => r?.completed_at || r?.started_at)
+  const lastDone = ownRunsOnly ? null : recent.find((r) => r?.completed_at || r?.started_at)
   const at = ms(lastDone?.completed_at || lastDone?.started_at)
   return { kind: 'idle', title: 'Idle', detail: at != null ? `last ran ${agoLabel(now - at)}` : '' }
 }
@@ -455,48 +478,77 @@ export function scheduleRows(summary, schedules = [], { now = Date.now(), window
   })
 }
 
+const DAY_TIME = { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+const TIME_ZONE = { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }
+
+/** `Tue, Nov 17, 06:00 – 12:00 GMT+1`, in the viewer's own zone. */
+function blockSpan(from, to) {
+  const a = new Date(from)
+  const b = new Date(to)
+  const end = a.toDateString() === b.toDateString()
+    ? b.toLocaleTimeString(undefined, TIME_ZONE)
+    : b.toLocaleString(undefined, { ...DAY_TIME, timeZoneName: 'short' })
+  return `${a.toLocaleString(undefined, DAY_TIME)} – ${end}`
+}
+
 /**
- * Reachability blocks over the span the checks actually cover.
+ * Reachability blocks over the whole window, from the hourly aggregate (#4686).
  *
- * The history read returns the newest N checks, which at the default cadence
- * is hours, not a week — so the strip is as long as the data and says how long
- * that is, instead of stretching a few hours across a "7 days" axis.
+ * `payload` is `GET /api/monitoring/agents/{name}/history/buckets`: dense
+ * hourly buckets over [window_start, window_end], the first and last partial.
+ * They are rolled into `blocks` display blocks (6 hours each over a week; when
+ * `blocks` does not divide the hours, the oldest blocks are one hour longer),
+ * the oldest block also taking the extra partial hour, so the strip spans
+ * exactly the window. A block with no checks is `none`
+ * ("no checks recorded"), never down: monitoring may have been off, or the
+ * install no longer keeps checks that old. Block latency is weighted by
+ * latency samples (a failed check carries none), never a mean of hours.
  */
-export function healthBlocks(checks = [], { blocks = 24, now = Date.now() } = {}) {
-  const points = (checks || [])
-    .map((c) => ({ at: ms(c.checked_at), ok: !!c.reachable }))
-    .filter((p) => p.at != null)
-    .sort((a, b) => a.at - b.at)
-  if (!points.length) return null
-  const from = points[0].at
-  const describe = (ok, n, at) => {
-    const share = n ? `${Math.round((ok / n) * 100)}% reachable (${plural(n, 'check')})` : 'no checks'
-    return `${new Date(at).toLocaleString()} · ${share}`
+export function healthBlocks(payload, { blocks = 28 } = {}) {
+  const hourly = Array.isArray(payload?.buckets) ? payload.buckets : []
+  if (!hourly.some((b) => (b.checks || 0) > 0)) return null
+  const hours = payload.hours || hourly.length - 1
+  const n = hourly.length
+  // Whole hours spread over the blocks, oldest first; the oldest block also
+  // takes the bucket(s) beyond `hours` (the partial first hour).
+  const count = Math.max(1, Math.min(blocks, n - 1))
+  const base = Math.floor((n - 1) / count)
+  const longer = (n - 1) % count
+  const groups = []
+  for (let g = 0, at = 0; g < count; g += 1) {
+    const size = base + (g < longer ? 1 : 0) + (g === 0 ? 1 : 0)
+    groups.push(hourly.slice(at, at + size))
+    at += size
   }
-  // Monitoring has only just started: one block per check, packed against
-  // "now", with the rest of the strip left as placeholders. Spreading three
-  // checks across the whole strip would draw history that does not exist.
-  if (points.length <= blocks) {
-    const pad = Array.from({ length: blocks - points.length }, () => ({ state: 'none', title: 'no checks yet' }))
-    return {
-      spanLabel: agoLabel(now - from),
-      blocks: [...pad, ...points.map((p) => ({ state: p.ok ? 'ok' : 'down', title: describe(p.ok ? 1 : 0, 1, p.at) }))],
-    }
-  }
-  const to = points[points.length - 1].at
-  const span = Math.max(1, to - from)
-  const bins = Array.from({ length: blocks }, () => ({ n: 0, ok: 0 }))
-  for (const p of points) {
-    const i = Math.min(blocks - 1, Math.floor(((p.at - from) / span) * blocks))
-    bins[i].n += 1
-    if (p.ok) bins[i].ok += 1
-  }
-  const step = span / blocks
+  const winStart = ms(payload.window_start)
+  const winEnd = ms(payload.window_end)
   return {
-    spanLabel: agoLabel(now - from),
-    blocks: bins.map((b, i) => {
-      const state = b.n === 0 ? 'none' : b.ok === b.n ? 'ok' : b.ok === 0 ? 'down' : 'degraded'
-      return { state, title: describe(b.ok, b.n, from + i * step) }
+    spanLabel: hours % 24 === 0 ? `${hours / 24}d ago` : `${hours}h ago`,
+    spanText: hours % 24 === 0 ? `the last ${plural(hours / 24, 'day')}` : `the last ${plural(hours, 'hour')}`,
+    blocks: groups.map((group) => {
+      let checks = 0
+      let ok = 0
+      let samples = 0
+      let latencySum = 0
+      for (const b of group) {
+        checks += b.checks || 0
+        ok += b.reachable || 0
+        if (b.latency_samples && b.avg_latency_ms != null) {
+          samples += b.latency_samples
+          latencySum += b.avg_latency_ms * b.latency_samples
+        }
+      }
+      const first = ms(group[0].bucket_start)
+      const last = ms(group[group.length - 1].bucket_start)
+      const from = winStart != null && first != null ? Math.max(first, winStart) : first
+      const to = winEnd != null && last != null ? Math.min(last + 3600000, winEnd) : last
+      const when = from != null && to != null ? blockSpan(from, to) : ''
+      const state = checks === 0 ? 'none' : ok === checks ? 'ok' : ok === 0 ? 'down' : 'degraded'
+      if (checks === 0) return { state, title: `${when} · no checks recorded` }
+      // Never round a partly-down block up to 100%, or a reachable one down to 0%.
+      const pct = ok === checks ? 100 : ok === 0 ? 0 : Math.min(99, Math.max(1, Math.round((ok / checks) * 100)))
+      const latency = samples ? ` · avg ${Math.round(latencySum / samples)} ms` : ''
+      return { state, title: `${when} · ${pct}% reachable (${plural(checks, 'check')})${latency}` }
     }),
   }
 }

@@ -420,6 +420,13 @@ async def start_agent_internal(agent_name: str) -> dict:
     if not needs_recreation and not was_already_running:
         needs_recreation = not check_agent_name_env_matches(container, agent_name)
 
+    # trinity-enterprise#1388: an OpenCode container whose OPENROUTER_API_KEY or
+    # OPENCODE_DEFAULT_PROVIDER_BASE_URL differs from the platform settings is
+    # recreated on COLD start only; other runtimes and ephemeral agents never.
+    if not needs_recreation and not was_already_running:
+        if not check_opencode_provider_env_matches(container):
+            needs_recreation = not is_ephemeral
+
     # #1809: image predicate — a rebuilt trinity-agent-base is adopted on the
     # next COLD start. Lazy (the Docker round-trip runs only when no other
     # predicate already fired), gated on `not was_already_running` (a start of
@@ -681,7 +688,7 @@ async def get_agent_logs_endpoint(agent_name: AuthorizedAgentByName, request: Re
 | Endpoint | Line | Description |
 |----------|------|-------------|
 | `GET /api/agents/context-stats` | :157-160 | Context window stats and activity state for all accessible agents |
-| `GET /api/agents/execution-stats` | :163-229 | Task counts, success rates, costs, schedule counts. Params: `hours` (default 24), `include_7d` (boolean for 7-day dual stats) |
+| `GET /api/agents/execution-stats` | :163-229 | Task counts, success rates, costs, schedule counts. Params: `hours` (default 24), `include_7d` (boolean for 7-day dual stats). `success_rate` / `success_rate_7d` are percentages over FINISHED runs, `success / (success + failed)`, and `null` when no run in the window has finished: running, queued, skipped and cancelled runs are in neither part (#5127, one rule in `db/schedules/_common.finished_success_rate`) |
 | `GET /api/agents/autonomy-status` | :232-237 | Autonomy status for all accessible agents |
 | `GET /api/agents/{name}/token-stats` | — | Per-agent cost/token stats from `schedule_executions`: lifetime, 24h, 7d, daily breakdown (7 items), trend % vs avg (#250) |
 | `GET /api/agents/slots` | :240-265 | Slot state (`max`/`active`) for all agents. Returns `BulkSlotState` model with timestamp |

@@ -46,6 +46,18 @@ async function mountAs(role, view = VIEW) {
 describe('PeerSkillGrants (mounted)', () => {
   beforeEach(() => { vi.restoreAllMocks() })
 
+  it('says the person the turn is for keeps their own reach on the called agent (ent#1318)', async () => {
+    for (const role of ['admin', 'user']) {
+      const { wrapper } = await mountAs(role)
+      const text = wrapper.get('[data-testid="peer-skill-grants-reach"]').text()
+      expect(text).toContain('within the reach of the person the turn is for')
+      // trinity-enterprise#1622: every seat the instance counts, not the primary alone.
+      expect(text).toContain('the people seated on it (viewers excepted)')
+      expect(text).not.toContain('primary person')
+      expect(text).toContain('not for someone it is only shared with')
+    }
+  })
+
   it('reads the edges of the agent it is mounted for', async () => {
     const { get } = await mountAs('admin')
     expect(get).toHaveBeenCalledWith('sales')

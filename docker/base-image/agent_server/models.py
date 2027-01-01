@@ -61,10 +61,16 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None  # Model to use: sonnet, opus, haiku, or full model name
     system_prompt: Optional[str] = None  # Platform instructions (--append-system-prompt)
     execution_id: Optional[str] = None  # Database execution ID (enables termination tracking)
-    # trinity-enterprise#752: a self-approved turn of a gated skill. Run it in a
-    # fresh session that is NOT kept as the agent's chat session, so the next
-    # caller never resumes a context with the skill loaded. Claude Code only.
+    # trinity-enterprise#752, #1837: the turn runs outside the agent's own
+    # conversation and is NOT kept as it, so it never reads what the agent's
+    # own conversation holds and the next own turn never resumes this one.
+    # The platform sets it for every turn that does not serve the owner.
     isolated_session: bool = False
+    # trinity-enterprise#1837: the conversation an isolated turn continues (a
+    # person's own, kept by the platform). Read ONLY together with
+    # `isolated_session`: an id on its own can never replace the agent's own
+    # conversation. Claude Code and Gemini CLI; the others run the turn fresh.
+    resume_session_id: Optional[str] = None
     # #3470: per-spawn credential for a SUB-003 re-issue. Ignored by old images.
     auth_override: Optional[AuthOverride] = None
     # #4156: the turn serves someone other than the owner — spawn with Claude

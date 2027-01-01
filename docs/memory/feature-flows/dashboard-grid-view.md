@@ -103,7 +103,8 @@ names a paused brief only when the row's `brief_held` is true.
 
 The backend's #1107 buckets collapse to three groups: **Scheduled** ←
 Scheduled · **Manual·MCP** ← Chat/Tasks, MCP, Loops, Agent-to-agent, Other ·
-**External** ← Channels, Public, Voice. A board-level legend (bottom-right)
+**External** ← Channels, Public, Voice. A board-level legend (bottom-right;
+on a phone a row of its own, see [The corner at phone width](#the-corner-at-phone-width))
 explains the colors once — never repeated per tile.
 
 ## Layout model
@@ -124,7 +125,8 @@ explains the colors once — never repeated per tile.
   `firstLoadFit`: the WHOLE board (every tile, the core group, other agents, the
   system agent) framed inside the canvas at the largest zoom at which no card
   sits under a canvas overlay — corners, not bands: org toolbar + Tiles button
-  top-right, zoom controls + readout bottom-left, legend bottom-right; FleetGrid
+  top-right, zoom controls + readout bottom-left, legend bottom-right (below
+  768 px: zoom controls top-left, legend on its own row, `{ phone: true }`); FleetGrid
   measures them, `firstViewObstacles` gives their CSS positions where nothing can
   be measured — placed as near the top-left as that allows. `firstLoadBoard`
   picks the tile shape per canvas: one row while it frames at
@@ -272,6 +274,52 @@ explains the colors once — never repeated per tile.
   anchored at the layout's own top-left, clamped to the coordinate bound.
   **Reset** restores the deterministic default (system agent first,
   reading-order grid) and drops stale saved entries.
+
+## The corner at phone width
+
+Below 768 px the bottom-left of the screen belongs to the app's own corner
+element: the assistant's button (56 px, fixed) where the assistant is offered,
+the getting-started card (`Dashboard.vue`, floating over all three views)
+where it is not. The Grid's controls leave it (#5126):
+
+| Element | From 768 px | Below 768 px |
+|---|---|---|
+| Zoom buttons, readout | bottom-left, readout beside | top-left, readout under |
+| Legend | bottom-right, clear of the help button | its own row, 88 px up, wraps |
+| Top banners (no departments, assign mode, pair arriving) | top-centre, one line | under the zoom column and readout, wrap |
+| Getting-started card | Grid: 112 px up, above the zoom buttons; List and Timeline: 12 px | 12 px, drawn above the Grid's controls |
+| "Show the example agents" | Grid: 88 px up, above the legend; List and Timeline: 12 px | 12 px, bounded short of the assistant's button |
+| Assistant's first-visit greeting | by the top bar | on the Grid above the legend's row, elsewhere above its button |
+
+- **One answer, two consumers.** `FleetGrid` asks `matchMedia(GRID_PHONE_QUERY)`
+  (`not all and (min-width: 768px)`, Tailwind's `max-md:`; the window, never the
+  canvas, which is also narrow beside an open assistant panel) and that one
+  `phone` ref puts `gv-phone` plus the positions (`--phone-*`, from
+  `PHONE_CORNER` in `utils/gridOrg.js`) on the canvas root and picks
+  `firstViewObstacles(vw, vh, { phone })`. The scoped CSS draws from the
+  variables, so the drawn positions and the first-view fit cannot disagree.
+  `--phone-*` are places, not theme tokens: `--gv-*` stays the theme cascade.
+- **The greeting.** The Dashboard sets `assistantStore.peekLift`
+  (`PHONE_GREETING_BOTTOM`: the legend's row with the legend wrapped to two
+  rows, plus a gap) while the view is Grid and clears it on leaving; keyed on
+  the view, not on the Grid having drawn. `AssistantWidget` reads it through
+  one `bottom` utility, so `md:bottom-auto` still wins from 768 px.
+- **List and Timeline.** The card floats over their bottom-left too. The
+  Dashboard measures it (`ResizeObserver`) and sets `--pane-end-room` on its
+  column; each pane ends its scroll content with a spacer of that height
+  (`md:hidden`), so the last rows scroll out from under the card, collapsed or
+  expanded.
+- **Not arranged:** screens shorter than 560 px at 390 px wide (the greeting
+  covers "Zoom out" and "Fit view" until dismissed; the zoom percentage is
+  clear of it from 590 px), the expanded getting-started card (it covers most
+  of the legend), phones narrower than 355 px (the org toolbar reaches the
+  zoom column), landscape phones. "Fit view", Tidy up and Reset centre the
+  board without regard to the controls, as before.
+
+Specs: `gridPhoneCorner5126.spec.js` (the boxes at both widths),
+`fleetGridPhoneCorner5126.mount.spec.js`, `dashboardCorner5126.mount.spec.js`,
+`paneEndRoom5126.mount.spec.js`, `assistantWidget.mount.spec.js` (the
+greeting), and the phone cases in `e2e/dashboard-grid-view.spec.js`.
 
 ## Interaction constants (design of record)
 
@@ -776,11 +824,40 @@ arrowheads, `arrangeByDept`, `tidyByDept`, `newcomerOrigin`, `deptSlot` hash
 palette, `isOrgTag`) → `composables/useOrgOverlay.js` (all org state +
 gestures: connect-port drag with live pill, drop-to-assign re-validated at
 drop, zone-header block move with rAF throttling + drop-time re-validation,
-canvas toast with Undo, New-department assign mode) → `FleetGrid.vue`
+canvas toast with Undo, New-department assign mode, zone-header remove mode)
+→ `FleetGrid.vue`
 (template layers: zones under wires under tiles; canvas-space panels) +
 `AgentTile.vue` (dept ribbon via `--gv-dept-N` slot vars, light 600 / dark
 400). Tag writes go through the **network store** (atomic `PUT /tags`
 set-list; refetch-on-failure; `{previous, next}` returned for Undo).
+
+**Assign and remove modes (#5325).** *New dept* arms `assignMode =
+{dept, added}`: a plain click (no movement) or Enter on a focused tile calls
+`assignModeClick`, which skips an agent already carrying `dept-<name>`, an
+info tile, and an agent whose write is still in flight, so `added` — the
+banner's "N so far" and the closing toast — counts different agents, not
+clicks. A department zone's header carries **Remove agents**
+(`data-testid="zone-remove"`, not on read-only bootstrap zones), which arms
+`removeMode = {dept}` (the two modes and the New-dept popover exclude each
+other; Done, Esc or the same button again ends it — it is a toggle with
+`aria-pressed`, its hit area 24px tall at 100% zoom). A click or Enter on a
+member calls `removeModeClick` → `networkStore.removeDept` (drops that one
+`dept-*` tag, keeps the rest; same owner-gated `PUT /tags`). If the tile still
+sits inside the zone's box (a member from the middle of the hull),
+`gridOrg.cellOutOfZone` names the nearest free cell outside every zone box,
+searched from just below the box in the tile's own column, and
+`fleetGrid.moveTile` puts it there — only that tile moves; an edge member the
+shrunk box no longer covers stays put, and an automatic (unsaved) board is
+left to re-arrange itself. Toast with Undo restores the tags
+(`setAgentTags(name, previous)`) and the old cell when it is still free; when
+no member is left on the board the toast says its zone is gone and the mode
+ends. While it is armed `removeMembers` marks members `.removable` (dashed
+`--gv-red` outline on hover/focus, also its focus ring, 3:1 on the canvas) and
+every other tile `.outside` (opacity .45) — the styling changes no geometry. A drag stays only a
+move: the zone is a hull that follows its members, so a tile has no
+"outside" to be dragged to. **Group by dept** calls
+`arrangeByDept(agents, meta, layout)`, so the info tiles keep their cells and
+the department blocks flow around them.
 
 **Backend flow.** `routers/tags.py`: org namespaces are human-only
 (`_guard_org_namespace` rejects agent principals — #1578 pattern; the
@@ -801,6 +878,9 @@ hull; roster changes cancel all in-flight org gestures; spacing contract
 
 **Testing.** `src/frontend/tests/unit/gridOrg.spec.js` +
 `gridLayout.spec.js` (vitest, `npm run test:unit`, wired into
-frontend-build.yml); `tests/unit/test_305_org_tag_integrity.py` (rename
+frontend-build.yml); `fleetGridDepartments5325.mount.spec.js` (the real
+FleetGrid: assign count, remove mode with Undo, a removed tile leaving the
+zone box and Undo putting it back, the button as a toggle, drag never removes,
+Group by dept around info tiles); `tests/unit/test_305_org_tag_integrity.py` (rename
 collision, purge sweep, namespace guard); e2e smoke in
 `src/frontend/e2e/grid-org-overlay.spec.js`.

@@ -9,6 +9,7 @@ import { ApiError, TrinityClient } from "../client.js";
 import type { McpAuthContext, StartAgentResult } from "../types.js";
 import { accessDenied, HUMAN_ONLY_WHO_MAY_CALL, humanOnlyToolAccess } from "../access.js";
 import { deriveMcpIdempotencyKey } from "./chat.js";
+import { toolFailed } from "../audit.js";
 
 /** Statuses of a start's skill delivery that need no follow-up line. */
 const QUIET_SKILL_STATUSES = new Set(["success", "skipped"]);
@@ -342,6 +343,23 @@ export function createAgentTools(
             "which cuts the agent off from the repository for good. An agent key needs the " +
             "instructions.manage permission to set them on a durable agent."
           ),
+        runtime: z
+          .enum(["claude-code", "opencode", "codex", "gemini-cli"])
+          .optional()
+          .describe(
+            "The runtime the agent runs on. Omit it to get the instance default (Claude Code unless an admin " +
+            "changed it). A template that declares its own runtime wins over this. Call list_runtimes first: " +
+            "it says what each runtime needs and whether this instance has it. OpenCode with no provider " +
+            "configured is refused (400 runtime_not_configured) with the place to fix it; nothing is created " +
+            "and no other runtime is used in its place."
+          ),
+        runtime_model: z
+          .string()
+          .optional()
+          .describe(
+            "The model the agent's container is created with. For OpenCode a 'provider/model' id " +
+            "(e.g. 'openrouter/anthropic/claude-sonnet-5', 'ollama/qwen3.6:27b'). Omit it for the runtime's default."
+          ),
         source_branch: z
           .string()
           .optional()
@@ -426,6 +444,8 @@ export function createAgentTools(
           tools?: string[];
           mcp_servers?: string[];
           custom_instructions?: string;
+          runtime?: "claude-code" | "opencode" | "codex" | "gemini-cli";
+          runtime_model?: string;
           source_branch?: string;
           kind?: "agent" | "deployment";
           import_intent?: "copy" | "clone" | "fork";
@@ -446,6 +466,8 @@ export function createAgentTools(
           tools: args.tools,
           mcp_servers: args.mcp_servers,
           custom_instructions: args.custom_instructions,
+          runtime: args.runtime,
+          runtime_model: args.runtime_model,
           source_branch: args.source_branch,
           kind: args.kind,
           import_intent: args.import_intent,
@@ -523,11 +545,11 @@ export function createAgentTools(
         // Prevent system agent from renaming itself
         if (authContext?.scope === "system" && authContext?.agentName === name) {
           console.log(`[rename_agent] System agent cannot rename itself`);
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "Cannot rename system agent",
             reason: "System agents cannot be renamed.",
             agent: name
-          }, null, 2);
+          });
         }
 
         console.log(`[rename_agent] Renaming agent '${name}' to '${new_name}'`);
@@ -562,11 +584,11 @@ export function createAgentTools(
         // This is an extra safety check - backend also blocks this
         if (authContext?.scope === "system" && authContext?.agentName === name) {
           console.log(`[delete_agent] System agent cannot delete itself`);
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "Cannot delete system agent",
             reason: "System agents cannot be deleted. Use re-initialization instead.",
             agent: name
-          }, null, 2);
+          });
         }
 
         const apiClient = getClient(authContext);
@@ -686,6 +708,23 @@ export function createAgentTools(
         const apiClient = getClient(authContext);
         const result = await apiClient.stopAgent(name);
         return result.message;
+      },
+    },
+
+    // ========================================================================
+    // list_runtimes - What each runtime needs, before an agent is created
+    // ========================================================================
+    listRuntimes: {
+      name: "list_runtimes",
+      description:
+        "List the runtimes a new agent can be created on (Claude Code, OpenCode, Codex, Gemini CLI). " +
+        "Each entry says what the runtime needs, whether this instance has it (`available`, with `reason` and " +
+        "`fix` when it does not), and which one is the instance default. Call it before create_agent with a " +
+        "`runtime`. No key is returned.",
+      parameters: z.object({}),
+      execute: async (_params: unknown, context?: { session?: McpAuthContext }) => {
+        const apiClient = getClient(context?.session);
+        return JSON.stringify(await apiClient.listRuntimes(), null, 2);
       },
     },
 

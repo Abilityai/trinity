@@ -101,6 +101,8 @@ def build_seat_caller_prompt(agent_name: str, email: str, *, retrieved=()) -> Op
     except Exception as e:  # noqa: BLE001 — never block a scheduled run on memory
         logger.warning("[ent#637] seat memory read failed for %s/%s: %s", agent_name, email, e)
         return None
-    block = format_user_memory_block(record, retrieved=retrieved)
+    # In a run addressed to the seat, its decisions ride as remembered
+    # material inside the memory envelope (`decisions_as_reference`).
+    block = format_user_memory_block(record, retrieved=retrieved, decisions_as_reference=True)
     parts = [p for p in (block, SEAT_MEMORY_INSTRUCTION) if p and p.strip()]
     return "\n\n".join(parts)

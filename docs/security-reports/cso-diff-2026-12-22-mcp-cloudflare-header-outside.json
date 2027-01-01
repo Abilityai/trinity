@@ -1,0 +1,114 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-22",
+  "mode": "diff",
+  "scope": "diff",
+  "counts_as_full_run": false,
+  "issue": "the External MCP access gate (trinity-enterprise#1101): a tunnel route that reaches the MCP server over the agent network",
+  "phases_run": [
+    0,
+    1,
+    2,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "stack_cve_quicklist": "no row overlaps the diff (two MCP server source files, tests, docs); rows not re-checked in diff mode",
+  "attack_surface": {
+    "new_routes": 0,
+    "new_ingress_into_agent_context": 0,
+    "changed_guard": "session-front.ts::front(), the listener wrapper in front of every path, method and transport of the MCP port",
+    "direction": "narrowing only: an inside address whose request carries a Cloudflare request header becomes an outside caller; no header makes an outside caller an inside one"
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "medium",
+      "confidence": 8,
+      "status": "FIXED",
+      "fixed_in": "e9b6f7bf5",
+      "evidence": "SUPPORTED",
+      "evidence_note": "shown on the real front() with the real peer rule; the path through Cloudflare's edge was not sent and is a hypothesis",
+      "category": "access-control-perimeter-bypass",
+      "owasp_2025": "A01",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/mcp-server/src/session-front.ts",
+      "title": "A request with more than 1,000 header lines loses its Cloudflare headers before the rule reads them",
+      "description": "Past the default count of 1,000 header lines, Node 22.23.0 (the image on this date) and 24.16.0 drop the extra lines and serve the request; Node 22.24 and 24.19 answer 431 (a reviewer's run), so there the finding does not apply. The rule read req.headers, so a Cloudflare header past line 1,000 was not seen and the request was classed as an inside caller.",
+      "exploit_scenario": "A tunnel route reaches the MCP server over the agent network and External MCP access is off. An outside caller adds about 1,000 header lines that sort ahead of Cdn-Loop. The forwarder writes headers sorted by name, the three Cloudflare headers fall past the limit, and the request reaches the key check as an inside caller.",
+      "impact": "The switch is skipped for that request shape: a caller with a valid key is served although outside callers are meant to be refused.",
+      "recommendation": "No header-count limit on the server behind the gate (done: maxHeadersCount = 0; the 16 KiB header size limit stays), with a test that sends the header as the last of 1,100 lines.",
+      "verifier": "independent agent (fresh context), then reproduced in this run"
+    }
+  ],
+  "hypotheses": [
+    "whether Cloudflare's edge forwards a request with 1,000 or more header lines to the origin was not tested; finding 1 is fixed either way"
+  ],
+  "coverage_gaps": [
+    "no docker pass (rule 8) and no request through a live tunnel: which of the three headers a tunnel request carries comes from Cloudflare's documentation",
+    "this run used node 24.16.0; on the image's node 22.23.0 only the header-count behaviour was probed, on a plain server; CI runs the MCP server tests on node 22",
+    "phase 3 scanners not run: the diff adds no dependency",
+    "phases 4, 5, 6 and 11 not run: no workflow, infrastructure, integration or data-store change in the diff"
+  ],
+  "challenged_controls": [
+    "restrict only: an outside peer stays outside with and without the headers; mutation (the header looked for on every peer) red",
+    "one answer for every reader: the refusal, the stamped x-trinity-peer-class and the sign-in pointer read the class after the rule; mutations (rule line removed, stamp before the rule) red",
+    "presence only: each name alone, any case, empty value, sent twice on the wire, a near name; mutations (each name dropped, the value read) red",
+    "a long request: the header as the last of 1,100 lines is refused; mutation (node's default count limit) red with 200",
+    "the open paths stay open: GET/HEAD /health and DELETE /mcp with a header and the switch off",
+    "session revival: its requests return before the rule, carry a per-process random marker compared in constant time, and build their headers from scratch",
+    "request forms: HTTP/1.0, upgrade, Expect: 100-continue, absolute-form target, forged x-trinity-peer-class: all 403 with the switch off",
+    "failure direction: held until the verdict arrives, 503 on a failed read",
+    "the log line: a name from a fixed list and the socket address, no header value; mutation (value in the line) red",
+    "no inside caller in the repository sends any of the three headers (agents, the backend's one caller, scheduler, helper MCP, health checks)",
+    "hygiene: no secret pattern, no invisible or bidi unicode, no enterprise-docs guard hit in the diff"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency change)",
+    "new_dependencies": []
+  },
+  "filter_stats": {
+    "candidates": 5,
+    "reported": 1,
+    "dropped": [
+      "the warning can be used up: one line per distinct inside address, for the first 8 after a start (one line per start as first built); log-hiding class, excluded; the refusal does not depend on the line",
+      "a forwarder on the agent network that adds none of the headers (a proxy not behind Cloudflare, another tunnel product, a raw TCP tunnel route) still counts as inside: not introduced by the diff, documented as a limit",
+      "no header-count limit as a resource risk: the 16 KiB header size limit bounds the header block",
+      "an agent that sends one of the headers only puts itself under the switch"
+    ]
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "fixed_in_branch": {
+      "medium": 1
+    }
+  },
+  "delta": [
+    {
+      "commit": "d4486da76",
+      "surface": "the External MCP access gate: an inside address with a Cloudflare request header is an outside caller",
+      "findings": [
+        1
+      ]
+    },
+    {
+      "commit": "e9b6f7bf5",
+      "surface": "the server behind the gate takes no header-count limit",
+      "findings": []
+    },
+    {
+      "commit": "5ff7e0df9",
+      "surface": "the header warning: one line per distinct inside address, first 8 after a start",
+      "findings": []
+    }
+  ]
+}

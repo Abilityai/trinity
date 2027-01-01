@@ -387,13 +387,20 @@ def task_from_paid_payload(
         ]
     else:
         # Verified but not settled, or verified and nothing owed. Name WHY in a
-        # code the caller can branch on, and say plainly that nothing was
-        # charged — a payer holding an artifact with no receipt otherwise has
-        # to guess whether it was billed.
-        code = error_code or (
-            "settle_in_progress" if payment.get("settle_in_progress")
-            else "settle_retry_needed"
-        )
+        # code the caller can branch on — a payer holding an artifact with no
+        # receipt otherwise has to guess whether it was billed. #1408: an
+        # `unknown` settle may have charged, and neither it nor a final refusal
+        # is settled again by a retry, so neither is `settle_retry_needed`.
+        if error_code:
+            code = error_code
+        elif payment.get("settle_in_progress"):
+            code = "settle_in_progress"
+        elif payment.get("settle_outcome") == "unknown":
+            code = "settle_unknown"
+        elif payment.get("settle_retry_needed") is False:
+            code = "settle_refused"
+        else:
+            code = "settle_retry_needed"
         reason = payment.get("reason") or payment.get("error")
         if error_code in ("execution_failed", "execution_cancelled") and not reason:
             reason = "no charge"

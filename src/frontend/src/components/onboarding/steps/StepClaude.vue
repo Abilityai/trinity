@@ -9,12 +9,15 @@
   validated save. Server-side, the install's first credential is also handed
   to the agents that were created without one (the starter fleet), so the
   operator can run something straight away. Copy + rules: credentialSteps.js.
+
+  trinity-enterprise#1388: Claude is the first source, not the only one. The
+  OpenRouter and Local model tabs (OtherModelSource.vue) finish the same step.
 -->
 <template>
   <div data-testid="first-run-step-claude">
     <FirstRunStepHeader
       kicker="Model access"
-      :title="connected ? 'Claude is connected' : 'Connect Claude'"
+      :title="title"
       :lead="lead"
       :badge="connected ? 'Done' : 'Required'"
       schematic="claude"
@@ -30,9 +33,17 @@
         {{ connectedText }}
       </p>
 
-      <OverflowTabs v-model="tab" :tabs="CLAUDE_TABS" dense />
+      <OverflowTabs v-model="tab" :tabs="MODEL_SOURCE_TABS" dense />
 
-      <form class="space-y-2" @submit.prevent="connect">
+      <OtherModelSource
+        v-if="!isClaudeTab"
+        :key="tab"
+        :source="tab"
+        :connected="connected"
+        @saved="onSourceSaved"
+      />
+
+      <form v-else class="space-y-2" @submit.prevent="connect">
         <BaseInput
           v-model="value"
           type="password"
@@ -93,16 +104,21 @@ import BaseInput from '../../base/BaseInput.vue'
 import InlineError from '../../InlineError.vue'
 import OverflowTabs from '../../OverflowTabs.vue'
 import FirstRunStepHeader from '../FirstRunStepHeader.vue'
+import OtherModelSource from './OtherModelSource.vue'
+import { hasModelSource } from '../firstRunSteps'
 import {
   CLAUDE_DOCS_URL,
   CLAUDE_TABS,
   CLAUDE_TAB_COPY,
   CLAUDE_ALREADY_CONNECTED,
   FIRST_RUN_SUBSCRIPTION_NAME,
+  MODEL_SOURCE_TABS,
   claudeCredentialError,
   claudeSavedText,
   claudeTabFor,
   describeKeyTest,
+  modelSourceConnected,
+  modelSourceSavedText,
 } from './credentialSteps'
 
 const props = defineProps({ ctx: { type: Object, default: () => ({}) } })
@@ -125,18 +141,34 @@ const busyLabel = ref('')
 const savedHere = ref(false)
 const connectedAgents = ref(null) // the save response's `connected_agents`
 
-const copy = computed(() => CLAUDE_TAB_COPY[tab.value])
-const connected = computed(() => savedHere.value || !!props.ctx.claudeAuthConfigured)
+const savedSource = ref(null) // the answer to a save on one of the other tabs
+
+const isClaudeTab = computed(() => CLAUDE_TABS.some((t) => t.id === tab.value))
+const copy = computed(() => CLAUDE_TAB_COPY[tab.value] || {})
+const connected = computed(() => savedHere.value || !!savedSource.value || hasModelSource(props.ctx))
+const title = computed(() => {
+  if (!connected.value) return 'Connect a model'
+  return savedHere.value || props.ctx.claudeAuthConfigured ? 'Claude is connected' : 'A model is connected'
+})
 const otherTab = computed(() => claudeTabFor(tab.value, value.value))
 const otherTabLabel = computed(() => CLAUDE_TABS.find((t) => t.id === otherTab.value)?.label || '')
 
 const lead =
-  'Every agent thinks with Claude. Until this instance has a Claude credential no agent can run — ' +
-  "this is the one step you can't skip. It is checked with Anthropic before it is saved, and stored encrypted."
+  'Every agent needs a model to think with: Claude, a model on OpenRouter, or one you run yourself. ' +
+  "Until one is connected no agent can run, so this is the one step you can't skip. " +
+  'It is checked before it is saved, and keys are stored encrypted.'
 
-const connectedText = computed(() =>
-  savedHere.value ? claudeSavedText(connectedAgents.value) : CLAUDE_ALREADY_CONNECTED
-)
+const connectedText = computed(() => {
+  if (savedSource.value) return modelSourceSavedText(savedSource.value)
+  if (savedHere.value) return claudeSavedText(connectedAgents.value)
+  return props.ctx.claudeAuthConfigured ? CLAUDE_ALREADY_CONNECTED : modelSourceConnected(props.ctx.modelSource)
+})
+
+// The line above is about the last save, whichever tab it came from.
+function onSourceSaved(saved) {
+  savedSource.value = saved
+  emit('complete')
+}
 
 // A new paste, or a tab change, clears the verdict about the previous one.
 watch([tab, value], () => {
@@ -172,6 +204,7 @@ async function connect() {
     value.value = ''
     warning.value = result.warning
     savedHere.value = true
+    savedSource.value = null
     emit('complete')
   } catch (e) {
     verbError.value = apiErrorMessage(e, "Couldn't save the credential — try again.")

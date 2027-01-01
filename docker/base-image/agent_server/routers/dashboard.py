@@ -6,6 +6,7 @@ Reads and serves dashboard configuration from dashboard.yaml file.
 import errno
 import logging
 import os
+import re
 import traceback
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -61,6 +62,80 @@ def _read_dashboard(path: Path) -> Optional[tuple]:
             raise _DashboardIsALink()
         data = f.read()
     return data.decode("utf-8"), st
+
+
+# A `link` widget's address: an http(s) address, a path in the Trinity app, or a
+# `mailto:`/`tel:` address. This is a line-for-line mirror of the rule the
+# Dashboard tab applies when it renders (`src/frontend/src/utils/webLink.js`,
+# the specification), so a widget the panel would show as text is stripped and
+# named here; both are tested against `tests/fixtures/link_addresses.json`.
+# Explicit ASCII classes and `fullmatch` only, so both engines read each
+# pattern the same way.
+_PLAIN = re.compile(r"[\x21-\x5b\x5d-\x7e]{1,2048}")
+_WEB = re.compile(r"https?://([^/?#]*)(?:[/?#].*)?", re.IGNORECASE | re.ASCII)
+_AUTHORITY = re.compile(r"(\[[0-9a-f:]+\]|[^:\[\]]+)(?::([0-9]{1,5}))?", re.IGNORECASE | re.ASCII)
+_LABEL = re.compile(r"[a-z0-9_-]+", re.IGNORECASE | re.ASCII)
+_ACE_LABEL = re.compile(r"xn--.*", re.IGNORECASE | re.ASCII)
+_NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*", re.IGNORECASE | re.ASCII)
+_QUAD_PART = re.compile(r"0|[1-9][0-9]{0,2}")
+_HEX_GROUP = re.compile(r"[0-9a-f]{1,4}", re.IGNORECASE | re.ASCII)
+_DOT_SEGMENT = re.compile(r"(?:\.|%2e)+", re.IGNORECASE | re.ASCII)
+_CONTACT = re.compile(r"(?:mailto|tel):[^/].*", re.IGNORECASE | re.ASCII)
+
+
+def _is_ipv6(inner: str) -> bool:
+    halves = inner.split("::")
+    if len(halves) > 2:
+        return False
+    groups: list[str] = []
+    for half in halves:
+        if half != "":
+            groups.extend(half.split(":"))
+    if not all(_HEX_GROUP.fullmatch(g) for g in groups):
+        return False
+    return len(groups) <= 7 if len(halves) == 2 else len(groups) == 8
+
+
+def _is_host(host: str) -> bool:
+    if host.startswith("["):
+        return _is_ipv6(host[1:-1])
+    labels = host.split(".")
+    if not all(_LABEL.fullmatch(lb) and not _ACE_LABEL.fullmatch(lb) for lb in labels):
+        return False
+    if not _NUMERIC_LABEL.fullmatch(labels[-1]):
+        return True
+    return len(labels) == 4 and all(_QUAD_PART.fullmatch(lb) and int(lb) <= 255 for lb in labels)
+
+
+def _is_web_address(raw: Any) -> bool:
+    if not isinstance(raw, str) or not _PLAIN.fullmatch(raw):
+        return False
+    web = _WEB.fullmatch(raw)
+    if not web:
+        return False
+    authority = _AUTHORITY.fullmatch(web.group(1))
+    if not authority:
+        return False
+    if authority.group(2) is not None and int(authority.group(2)) > 65535:
+        return False
+    return _is_host(authority.group(1))
+
+
+def _is_app_path(raw: Any) -> bool:
+    if not isinstance(raw, str) or not _PLAIN.fullmatch(raw):
+        return False
+    if raw[0] != "/" or raw[1:2] == "/":
+        return False
+    path = re.split(r"[?#]", raw, maxsplit=1)[0]
+    return not any(_DOT_SEGMENT.fullmatch(segment) for segment in path.split("/"))
+
+
+def _is_contact(raw: Any) -> bool:
+    return isinstance(raw, str) and bool(_PLAIN.fullmatch(raw)) and bool(_CONTACT.fullmatch(raw))
+
+
+def _is_link_address(url: Any) -> bool:
+    return _is_web_address(url) or _is_app_path(url) or _is_contact(url)
 
 
 def validate_widget(widget: Dict[str, Any], index: int) -> Optional[str]:
@@ -135,6 +210,12 @@ def validate_widget(widget: Dict[str, Any], index: int) -> Optional[str]:
             return f"Widget {index} (link): missing required 'label' field"
         if 'url' not in widget:
             return f"Widget {index} (link): missing required 'url' field"
+        if not _is_link_address(widget['url']):
+            return (
+                f"Widget {index} (link): 'url' must be a web address "
+                "(http:// or https://), a path in Trinity starting with a single /, "
+                "or a mailto: or tel: address"
+            )
 
     elif widget_type == 'image':
         if 'src' not in widget:

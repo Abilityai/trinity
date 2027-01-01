@@ -13,7 +13,8 @@
 4. ``visitor_shell`` fails closed when the setting cannot be read (ruling
    2026-11-25, ent#978): an error, broken JSON, a non-object or a non-boolean
    value turns the shell off for that turn and is logged. A missing setting
-   keeps the default (on).
+   reads off too, unlogged (abilityai/trinity-enterprise#1624: the default
+   changed from on to off).
 5. An instruction file name at any depth is owner-tier (same ruling): a nested
    ``CLAUDE.md`` / ``CLAUDE.local.md`` / ``AGENTS.md`` / ``GEMINI.md`` is in the
    instructions class, so the share tier may not write or delete it.
@@ -440,9 +441,9 @@ def test_an_unreadable_setting_turns_the_shell_off_and_is_logged(caplog, db_kwar
 
 
 @pytest.mark.parametrize("value,expected", [
-    (None, True),                      # no row
-    ({}, True),                        # nothing set: the default (on)
-    ({"tool_access": {}}, True),       # other settings, not this one
+    (None, False),                     # no row
+    ({}, False),                       # nothing set: the default (off since abilityai/trinity-enterprise#1624)
+    ({"tool_access": {}}, False),      # other settings, not this one
     ({"visitor_shell": True}, True),
     ({"visitor_shell": False}, False),
 ])
@@ -495,8 +496,10 @@ def test_broken_json_in_the_row_turns_the_shell_off(ownership_db):
     ops, put = ownership_db
     put("{not json")
     assert t.visitor_shell_allowed(ops, AGENT) is False
-    put(json.dumps({}))
+    put(json.dumps({"visitor_shell": True}))
     assert t.visitor_shell_allowed(ops, AGENT) is True
+    put(json.dumps({}))                       # not set: off (abilityai/trinity-enterprise#1624), and not logged as broken
+    assert t.visitor_shell_allowed(ops, AGENT) is False
 
 
 def test_the_db_facade_the_callers_pass_carries_strict_through(ownership_db):
@@ -509,8 +512,10 @@ def test_the_db_facade_the_callers_pass_carries_strict_through(ownership_db):
     ops, put = ownership_db
     facade = DatabaseManager.__new__(DatabaseManager)  # no engine, no init: only the delegation
     facade._agent_ops = ops
-    put(json.dumps({}))
+    put(json.dumps({"visitor_shell": True}))
     assert t.visitor_shell_allowed(facade, AGENT) is True
+    put(json.dumps({}))
+    assert t.visitor_shell_allowed(facade, AGENT) is False
     put(json.dumps({"visitor_shell": False}))
     assert t.visitor_shell_allowed(facade, AGENT) is False
     put("{not json")

@@ -143,7 +143,7 @@ import DashboardPanel from '../components/DashboardPanel.vue'
 | markdown | 302-308 | Rendered markdown content (uses marked.js) |
 | table | 311-345 | Tabular data with columns and rows |
 | list | 348-365 | Bullet or numbered list |
-| link | 368-383 | Clickable link or button style |
+| link | 385-408 | Clickable link or button style. The `url` becomes an `href` only when `utils/webLink.js::linkHref` accepts it: an http(s) address (bound in the form the browser parses it), a path in this app, or a `mailto:`/`tel:` address (bound as written); otherwise the label is shown as plain text |
 | divider | 386-391 | Horizontal separator (spans full width) |
 | spacer | 394-400 | Vertical space (sm/md/lg sizes) |
 | image | 403-416 | Image display with optional caption |
@@ -302,7 +302,7 @@ def get_dashboard_path() -> Path:
   - `markdown`: content
   - `table`: columns, rows
   - `list`: items
-  - `link`: label, url
+  - `link`: label, url — and `url` must be an `http://`/`https://` address with a plain host, a path in the Trinity app starting with a single `/` that stays in the app, or a `mailto:`/`tel:` address (`_is_link_address`, a line-for-line mirror of `utils/webLink.js::linkHref`); any other address makes the widget invalid, so it is stripped and named in the warning banner. The panel applies the same rule at render, which covers cached dashboards, snapshots and agents on older base images; both sides run `tests/fixtures/link_addresses.json` (a case table and a generated corpus with a shared accepted-set hash), so they accept the same addresses
   - `image`: src, alt
 
 ## Binding a widget to a declared metric (ent#479)
@@ -588,6 +588,7 @@ sections:
 - **Image URLs**: `/files/` paths converted to authenticated API paths
 - **YAML Parsing**: Uses `yaml.safe_load()` to prevent code execution
 - **Markdown Rendering**: Uses `marked` library (client-side)
+- **Link widget addresses**: only an http(s) address, a path that stays in the app, or a `mailto:`/`tel:` address becomes a link — checked by the agent-server validator on the way in and by `utils/webLink.js::linkHref` at render, so a file written before the check, or served from the cache, cannot put any other kind of address in an `href`
 
 ## Auto-Refresh
 
@@ -663,6 +664,7 @@ const startRefresh = () => {
 - YAML syntax error (e.g., bad indentation) with no prior valid cache → error state
 - YAML syntax error with prior valid cache → stale dashboard shown
 - Widget with missing required fields
+- Link widget whose `url` is not an http(s) address, an app path or a `mailto:`/`tel:` address → stripped with a warning (current base image), shown as plain text (cache or older image). Refused on purpose although a browser could open them: a host with a non-ASCII or `xn--` label, a user name in the address, an empty port, a space, a path with a `.`-only segment such as `/a/../b`
 - Empty dashboard.yaml file
 - Image widget with invalid path
 - Backend restart clears stale cache → error state until YAML fixed
@@ -680,6 +682,7 @@ const startRefresh = () => {
 
 | Date | Change |
 |------|--------|
+| 2026-12-16 | **Link widget addresses**: `validate_widget` accepts a `link` `url` only when it is an http(s) address, a path that stays in the app, or a `mailto:`/`tel:` address; the panel renders the link through `utils/webLink.js::linkHref` and shows any other address as text. The two sides share one grammar and one fixture. |
 | 2026-09-22 | **ent#479**: widgets may bind a declared metric (`metric: <name>`), filled from the registry and skipped by the snapshot writer; the agent-server validator no longer demands a `value`/`color` for a bound widget; declared metrics render as tiles with no `dashboard.yaml`; `/exists` answers two flags and is gated with the uniform-404 dependency (it had been an ungated existence oracle, and its path parameter was mis-named so it 422'd everyone). Author-written `value:` snapshotting marked deprecated for business numbers. |
 | 2026-09-06 | **Widget-type closed set** pinned by a parity test (backend ≡ agent server ≡ renderer ≡ docs); D-002 now names the offending type (#2110). Refreshed stale Widget Renderers line numbers. |
 | 2026-03-15 | **Dashboard Resilience**: Added stale cache fallback - when YAML breaks, last valid dashboard shown with warning banner. Added "Update Dashboard" button that triggers `/update-dashboard` playbook if available. Tab visibility now considers stale responses. |

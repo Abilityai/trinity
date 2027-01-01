@@ -190,29 +190,37 @@
     <div v-else-if="gitStatus?.remote_url && gitStatus?.branch">
       <!-- Repository Info Header -->
       <div class="bg-gray-50 dark:bg-gray-800 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center space-x-3">
-            <svg class="h-6 w-6 text-gray-600 dark:text-gray-400" fill="currentColor" viewBox="0 0 24 24">
+        <!-- #5238: the buttons keep their own width and the text beside them
+             gives way, so nothing the status says can push them. Narrow, they
+             stand under the text. -->
+        <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div class="flex min-w-0 items-center space-x-3">
+            <svg class="h-6 w-6 flex-none text-gray-600 dark:text-gray-400" fill="currentColor" viewBox="0 0 24 24">
               <path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/>
             </svg>
-            <div>
-              <a :href="gitStatus.remote_url" target="_blank" class="text-sm font-medium text-action-primary-600 hover:text-action-primary-800">
+            <div class="min-w-0">
+              <a v-if="remoteHref" :href="remoteHref" target="_blank" rel="noopener noreferrer" :title="gitStatus.remote_url" data-testid="git-remote" class="block truncate text-sm font-medium text-action-primary-600 hover:text-action-primary-800">
                 {{ gitStatus.remote_url }}
               </a>
-              <div class="flex items-center space-x-2 mt-1">
-                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-action-primary-100 dark:bg-action-primary-900/30 text-action-primary-800 dark:text-action-primary-300">
-                  <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <span v-else :title="gitStatus.remote_url" data-testid="git-remote" class="block truncate text-sm font-medium">{{ gitStatus.remote_url }}</span>
+              <div class="mt-1 flex flex-col items-start gap-1 md:flex-row md:items-center md:gap-2">
+                <span class="inline-flex min-w-0 max-w-full items-center px-2 py-0.5 rounded text-xs font-medium bg-action-primary-100 dark:bg-action-primary-900/30 text-action-primary-800 dark:text-action-primary-300" :title="gitStatus.branch">
+                  <svg class="w-3 h-3 mr-1 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
                   </svg>
-                  {{ gitStatus.branch }}
+                  <span class="truncate">{{ gitStatus.branch }}</span>
                 </span>
-                <!-- trinity-enterprise#704: own branch vs pull-only -->
-                <GitBindingBadge :pushes="gitStatus.db_config?.pushes ?? null" :source-mode="gitStatus.db_config?.source_mode ?? null" />
-                <span v-if="gitStatus.ahead > 0" class="text-xs text-status-success-600">
-                  {{ gitStatus.ahead }} ahead
-                </span>
-                <span v-if="gitStatus.behind > 0" class="text-xs text-status-urgent-600">
-                  {{ gitStatus.behind }} behind
+                <!-- Its own line when narrow, there with or without counts, so the
+                     counts cannot push the buttons down (#5238). -->
+                <span class="flex min-h-5 flex-none items-center gap-2">
+                  <!-- trinity-enterprise#704: own branch vs pull-only -->
+                  <GitBindingBadge class="flex-none whitespace-nowrap" :pushes="gitStatus.db_config?.pushes ?? null" :source-mode="gitStatus.db_config?.source_mode ?? null" />
+                  <span v-if="gitStatus.ahead > 0" class="flex-none whitespace-nowrap text-xs text-status-success-600">
+                    {{ gitStatus.ahead }} ahead
+                  </span>
+                  <span v-if="gitStatus.behind > 0" class="flex-none whitespace-nowrap text-xs text-status-urgent-600">
+                    {{ gitStatus.behind }} behind
+                  </span>
                 </span>
               </div>
             </div>
@@ -221,46 +229,51 @@
                the header's git row; the decision on trinity#966 keeps the
                operational half of git on this tab and nowhere else. The verbs
                run through AgentDetail's useGitSync (conflict modal included). -->
-          <div class="flex flex-wrap items-center justify-end gap-2">
+          <div class="flex flex-none flex-wrap items-center gap-2" data-testid="git-actions">
             <BaseButton
               :variant="gitBehind > 0 ? 'primary' : 'secondary'"
               size="sm"
               :disabled="gitPushing"
               :loading="gitPulling"
               loading-label="Pulling…"
+              :reserve="['Pull', 'Pull (99+)']"
               :title="gitBehind > 0 ? `Pull ${gitBehind} commit(s) from GitHub` : 'Already up to date'"
               data-testid="git-pull"
               @click="$emit('git-pull')"
-            >{{ gitBehind > 0 ? `Pull (${gitBehind})` : 'Pull' }}</BaseButton>
+            >{{ gitBehind > 0 ? `Pull (${capped(gitBehind)})` : 'Pull' }}</BaseButton>
             <BaseButton
               :variant="gitHasChanges ? 'primary' : 'secondary'"
               size="sm"
               :disabled="gitPulling"
               :loading="gitPushing"
               loading-label="Pushing…"
-              :title="gitHasChanges ? 'Push changes to GitHub' : 'No changes to push'"
+              :reserve="['Push', 'Push (99+)']"
+              :title="gitChangesCount > 0 ? `Push ${gitChangesCount} change(s) to GitHub` : gitHasChanges ? 'Push changes to GitHub' : 'No changes to push'"
               data-testid="git-push"
               @click="$emit('git-push')"
-            >{{ gitHasChanges ? `Push (${gitChangesCount})` : 'Push' }}</BaseButton>
+            >{{ gitHasChanges ? `Push (${capped(gitChangesCount)})` : 'Push' }}</BaseButton>
             <BaseButton
               variant="ghost"
               size="sm"
               :disabled="gitPulling || gitPushing"
               :loading="gitLoading"
               loading-label="Refreshing…"
+              :reserve="['Refresh']"
               title="Refresh git status"
               data-testid="git-refresh"
               @click="$emit('git-refresh')"
             >Refresh</BaseButton>
             <span
               :class="[
-                'px-2 py-1 text-xs font-medium rounded-full',
+                'inline-grid place-items-center whitespace-nowrap px-2 py-1 text-xs font-medium rounded-full',
                 gitStatus.sync_status === 'up_to_date'
                   ? 'bg-status-success-100 dark:bg-status-success-900/30 text-status-success-800 dark:text-status-success-300'
                   : 'bg-status-warning-100 dark:bg-status-warning-900/30 text-status-warning-800 dark:text-status-warning-300'
               ]"
             >
-              {{ gitStatus.sync_status === 'up_to_date' ? 'Synced' : 'Changes pending' }}
+              <span class="[grid-area:1/1]" data-testid="git-sync-pill">{{ gitStatus.sync_status === 'up_to_date' ? 'Synced' : 'Changes pending' }}</span>
+              <!-- The longer word holds the width for both (#5238). -->
+              <span class="invisible [grid-area:1/1] before:content-['Changes_pending']" aria-hidden="true"></span>
             </span>
           </div>
         </div>
@@ -360,6 +373,8 @@ import GitBindingBadge from './GitBindingBadge.vue'
 import BaseButton from './base/BaseButton.vue'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useAgentsStore } from '../stores/agents'
+import { repoFromRemote } from '../utils/gitRemote'
+import { webLink } from '../utils/webLink'
 
 const props = defineProps({
   agentName: {
@@ -386,8 +401,17 @@ defineEmits(['git-pull', 'git-push', 'git-refresh'])
 
 const agentsStore = useAgentsStore()
 
+// The width reserved on the buttons is for two digits; the title has the number.
+const capped = (n) => (n > 99 ? '99+' : n)
+
 const loading = ref(false)
 const gitStatus = ref(null)
+// A web-address remote is linked as written; an ssh remote links to its repository page,
+// the same link the agent header makes; anything else has no link (utils/webLink.js).
+const remoteHref = computed(() => {
+  const remote = gitStatus.value?.remote_url
+  return webLink(remote) || repoFromRemote(remote)?.href || null
+})
 
 // #1921 / #1927: "no data yet", not "fetch in flight" — a poll with git status
 // already on screen must not blank the tab back to a placeholder.

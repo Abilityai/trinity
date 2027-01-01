@@ -21,7 +21,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import (
+    from db.migration_helpers import (
         PLATFORM_ALERT_HEAL_SELECT_SQL,
         PLATFORM_ALERT_HEAL_UPDATE_SQL,
         platform_alert_heal_ids,

@@ -16,6 +16,8 @@ import { flushPromises, mount, DOMWrapper } from '@vue/test-utils'
 const createAgent = vi.fn()
 const bindAgentToOwnRepo = vi.fn()
 const saved = { value: true }
+// trinity-enterprise#1383: the runtime picker reads its own store.
+vi.mock('../../src/stores/runtimes', () => ({ useRuntimesStore: () => ({ runtimes: [], defaultRuntime: '', loadError: null, byId: () => null, fetchRuntimes: async () => {} }) }))
 vi.mock('../../src/stores/agents', () => ({
   useAgentsStore: () => ({ createAgent, bindAgentToOwnRepo, getBindToOwnRepoStatus: vi.fn() }),
 }))

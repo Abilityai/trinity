@@ -167,7 +167,7 @@ Start one with **Start a Direct call**, the button beside **Start a voice call**
 | `/api/agents/{name}/voice/stop` | POST | End session; returns transcript and cost. Retained; the Workspace call closes on the socket instead |
 | `/api/agents/{name}/voice/status` | GET | Get current session state. Retained |
 | `/api/agents/{name}/voice/{session_id}/panel` | GET | The agent's `main` canvas, as the call draws on it; read by the Workspace call's canvas column |
-| `/api/agents/{name}/voice/prompt` | GET / PUT | Read or set the per-agent voice system prompt |
+| `/api/agents/{name}/voice/prompt` | GET / PUT | Read or set the per-agent voice system prompt (setting it takes the agent's owner or an admin) |
 | `/api/agents/{name}/voice/name` | GET / PUT | Read (with `available_voices`) or set the persisted per-agent Gemini voice |
 | `/ws/voice/{session_id}` | WebSocket | Bidirectional audio bridge. Authenticated by the first frame, never by the URL |
 

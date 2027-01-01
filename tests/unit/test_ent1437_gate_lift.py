@@ -308,6 +308,65 @@ def test_the_lift_reads_the_answer_itself_not_only_who_gave_it(world):
     record = db.get_gate_request(rid)
     row = dict(db.get_operator_queue_item_for_agent_by_request_id(world.agent, rid))
     row["responded_by_id"] = str(world.ids[OWNER])
-    assert _GATE.approver_lift(record, {**row, "response": _GATE.APPROVE}) == world.ids[OWNER]
+    assert _GATE.approver_lift(record, {**row, "response": _GATE.APPROVE}).person == world.ids[OWNER]
     assert _GATE.approver_lift(record, {**row, "response": "Reject"}) is None
     assert _GATE.approver_lift(record, {**row, "response": None}) is None
+
+
+VISITOR = "zq1437g-visitor@example.com"
+
+
+def _visitor_request(world) -> str:
+    """A public-link visitor's gated request (an address with no account), held."""
+    requester = _GATE.Requester(kind=_GATE.KIND_PUBLIC, key=f"public:{VISITOR}", email=VISITOR)
+    dispatch = _GATE.frozen_dispatch(triggered_by="public", source_user_email=VISITOR)
+
+    async def _go():
+        try:
+            await _GATE.enforce(world.agent, request_text=TEXT, requester=requester,
+                                triggered_by="public", dispatch=dispatch)
+        except _GATE.SkillApprovalRequired as e:
+            return e.request_id
+        raise AssertionError("expected an approval")
+    return asyncio.run(_go())
+
+
+@pytest.mark.parametrize("shell", [None, False, True], ids=["switch_absent", "switch_off", "switch_on"])
+def test_a_visitors_request_is_lifted_only_while_visitors_have_no_shell(world, shell):
+    """abilityai/trinity-enterprise#1624: the lift is for a request that would
+    run without the shell. A visitor has the shell while the owner keeps
+    `visitor_shell` on, so the owner's yes replays the request as the visitor;
+    with the switch off, or never set (the default), it runs as the owner."""
+    if shell is not None:
+        db.set_guardrails_config(world.agent, {T.VISITOR_SHELL_KEY: shell})
+    rid = _visitor_request(world)
+    item = db.get_operator_queue_item_for_agent_by_request_id(world.agent, rid)
+    card = _GATE.card_view(item, viewer_email=EMAIL[OWNER], run_viewer=OWNER)
+    record = _approve(world, rid)
+    row = db.get_execution(record["dispatched_execution_id"])
+    seen = (card["runs_as_approver"], row.triggered_by, row.source_user_email,
+            T.turn_actor(db, world.agent, row.id))
+    if shell:
+        assert seen == (False, "public", VISITOR, (T.SHARE, T.VISITOR, None))
+    else:
+        assert seen == (True, "approved_action", None, (T.OWNER, None, None))
+        assert int(row.source_user_id) == world.ids[OWNER]
+
+
+def test_a_seated_persons_request_keeps_the_lift(world, monkeypatch):
+    """A seated person's turn has the shell, yet its key reaches no owner-tier
+    route (trinity-enterprise#1318), so the owner's yes still runs it as the
+    owner, whatever `visitor_shell` says."""
+    # Whatever provider was registered comes back at teardown.
+    monkeypatch.setattr(T, "_seat_reach_provider", T._seat_reach_provider)
+    T.register_seat_reach_provider(lambda _db, user_id, agent_name, *_: (
+        int(user_id), agent_name) == (world.ids[MATE], world.agent))
+    db.set_guardrails_config(world.agent, {T.VISITOR_SHELL_KEY: True})
+    rid = _workspace_request(world)
+    record = db.get_gate_request(rid)
+    frozen = record.get("dispatch") or {}
+    assert T.turn_actor(db, world.agent, execution=_GATE._replay_actor(record, frozen))[1] == T.SEAT
+    record = _approve(world, rid)
+    row = db.get_execution(record["dispatched_execution_id"])
+    assert row.triggered_by == "approved_action"
+    assert int(row.source_user_id) == world.ids[OWNER]

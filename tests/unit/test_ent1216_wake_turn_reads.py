@@ -10,7 +10,8 @@ itself, which was woken to read the result.
 The wake now carries the delegation's person when that person is owner tier on
 the delegator, and nobody otherwise. So a wake for the owner's own work reads
 at the full view, and every other wake (a shared person's, a visitor's, one for
-a person who cannot open the delegator) is rated exactly as before.
+a person who cannot open the delegator) carries nobody, as before, and is rated
+a shared person with nobody behind it.
 
 Everything here runs the real chain on a real database: the `/task` admission
 writes the callee row, the real `maybe_wake_caller` decides what the wake
@@ -240,7 +241,7 @@ def test_a_wake_with_nobody_on_it_still_hides_every_row(world):
     child = _delegated_for(None)
     _end(child)
     wake_id = _wake(child)
-    assert _rating(wake_id) == (turn_tier_service.SHARE, turn_tier_service.VISITOR, None)
+    assert _rating(wake_id) == (turn_tier_service.SHARE, turn_tier_service.PERSON, None)
     assert _DEP.acting_turn_user_id(_key(world)) == _DEP.NO_ROWS_USER_ID
 
 
@@ -272,9 +273,10 @@ def test_an_admins_delegation_wakes_at_owner_standing(world):
 @pytest.mark.parametrize("who", ["shared", "cannot_open", "deleted", "nobody"])
 def test_every_other_wake_carries_nobody_as_before(world, who):
     """A person the delegator is only shared with, a person who cannot open it
-    at all (a hub's member), a user id with no row, and a visitor: the wake is
-    the no-person turn it has always been: this fix changes the owner's
-    wakes and no others."""
+    at all (a hub's member), a user id with no row, and a visitor: the wake
+    carries nobody, as it always has: this fix changes the owner's wakes and
+    no others. A wake with nobody on it is a shared person with nobody behind
+    it, never a visitor."""
     person = {
         "shared": world.ids[MATE],
         "cannot_open": world.ids[STRANGER],
@@ -286,7 +288,7 @@ def test_every_other_wake_carries_nobody_as_before(world, who):
     wake_id = _wake(child)
     (sent,) = world.sent
     assert "source_user_id" not in sent
-    assert _rating(wake_id) == (turn_tier_service.SHARE, turn_tier_service.VISITOR, None)
+    assert _rating(wake_id) == (turn_tier_service.SHARE, turn_tier_service.PERSON, None)
 
 
 def test_a_rating_that_cannot_be_read_carries_nobody(world, monkeypatch):

@@ -108,8 +108,9 @@ def agent():
 
 
 def execution(agent_name, *, triggered_by, message="hello", response="done", status="success",
-              source_user_email=None, source_channel_client=None, error=None):
-    fields = TaskExecutionFields(source_user_email=source_user_email, source_channel_client=source_channel_client)
+              source_user_email=None, source_channel_client=None, error=None, source_channel=None):
+    fields = TaskExecutionFields(source_user_email=source_user_email, source_channel_client=source_channel_client,
+                                 source_channel=source_channel)
     ex = db.create_task_execution(agent_name, message, triggered_by, fields=fields)
     db.update_execution_status(ex.id, status, ExecutionResult(response=response, error=error))
     return ex.id
@@ -318,7 +319,10 @@ class TestCapture:
 
     def test_owner_turn_is_captured_into_the_shared_scope(self, agent, memory_on, haiku):
         haiku.extract = ["The owner wants the Q4 budget summary by Thursday"]
+        # The owner's Workspace turn: the platform stamps who is chatting
+        # (`source_channel="portal"`), which is what rates it as the owner.
         ex = execution(agent.name, triggered_by="public", source_user_email=agent.owner_email,
+                       source_channel="portal",
                        message="I need the Q4 budget summary by Thursday", response="Noted.")
         run(ms.retain_execution(ex))
         assert facts(agent.name, ms.AGENT_SCOPE) == ["The owner wants the Q4 budget summary by Thursday"]

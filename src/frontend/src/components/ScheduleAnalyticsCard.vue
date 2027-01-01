@@ -236,14 +236,16 @@ function setWindow(hours) {
 watch(windowHours, fetchAnalytics)
 onMounted(fetchAnalytics)
 
+// #5127: the rate is over finished runs, and null while none has finished.
 const successRatePercent = computed(() => {
-  if (!data.value) return '—'
-  return `${(data.value.success_rate * 100).toFixed(1)}%`
+  const rate = data.value?.success_rate
+  if (rate === null || rate === undefined) return '—'
+  return `${(rate * 100).toFixed(1)}%`
 })
 
 const successRateColor = computed(() => {
-  if (!data.value) return 'text-gray-900 dark:text-white'
-  const rate = data.value.success_rate
+  const rate = data.value?.success_rate
+  if (rate === null || rate === undefined) return 'text-gray-900 dark:text-white'
   if (rate >= 0.95) return 'text-status-success-700 dark:text-status-success-400'
   if (rate >= 0.80) return 'text-status-warning-700 dark:text-status-warning-400'
   return 'text-status-danger-600 dark:text-status-danger-400'

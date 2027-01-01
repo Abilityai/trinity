@@ -1,3 +1,4 @@
+# mcp: none — browser voice sessions and the voice settings of the UI; an agent speaks through send_voice_reply / call_user
 """
 Voice chat routes for Trinity backend (VOICE-001).
 
@@ -54,6 +55,7 @@ from services.voice_auth_service import (
     issue_voice_ticket,
     refuse_voice_socket,
 )
+from utils.person_label import recorded_email
 from db.write_params import ChatMessageFields
 
 logger = logging.getLogger(__name__)
@@ -87,7 +89,14 @@ async def voice_start(
     # Get or create the chat session
     if request.session_id:
         chat_session = db.get_chat_session(request.session_id)
-        if not chat_session:
+        # The call continues the caller's own chat with this agent (an admin's,
+        # any on it): the rule `/stop` holds the voice session to (#600), with
+        # one answer for a session that is missing or not theirs.
+        if not chat_session or chat_session.agent_name != name:
+            raise HTTPException(status_code=404, detail="Chat session not found")
+        try:
+            assert_owns_or_admin(current_user, chat_session.user_id)
+        except HTTPException:
             raise HTTPException(status_code=404, detail="Chat session not found")
         chat_session_id = chat_session.id
     else:
@@ -115,7 +124,7 @@ async def voice_start(
             agent_name=name,
             chat_session_id=chat_session_id,
             user_id=current_user.id,
-            user_email=current_user.email or current_user.username,
+            user_email=recorded_email(current_user),
             system_prompt=combined_prompt,
             voice_name=voice_name,
             workspace_mode=request.workspace_mode,
@@ -251,11 +260,11 @@ async def get_voice_prompt(
 
 @router.put("/api/agents/{name}/voice/prompt")
 async def set_voice_prompt(
-    name: str = Depends(get_authorized_agent),
+    name: str = Depends(get_owned_agent),
     current_user: User = Depends(get_current_user),
     body: dict = None,
 ):
-    """Set the agent's voice system prompt."""
+    """Set the agent's voice system prompt (owner-only, like `voice/name`)."""
     prompt = (body or {}).get("voice_system_prompt", "")
     db.set_voice_system_prompt(name, prompt)
     return {"ok": True, "voice_system_prompt": prompt}

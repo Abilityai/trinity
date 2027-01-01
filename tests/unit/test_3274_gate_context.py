@@ -142,6 +142,7 @@ def test_every_free_text_field_the_prompt_renders_is_scanned_or_named_platform_c
         "mode": "derived from triggered_by",
         "triggered_by": "a platform trigger label",
         "source_agent_name": "an agent slug",
+        "source_mcp_key_id": "never rendered: it only tells a sign-in from an MCP key (ent#1752)",
         "model": "a model id the platform resolved",
         "schedule_cron": "validated cron",
         "schedule_next_run": "a timestamp the scheduler computed",

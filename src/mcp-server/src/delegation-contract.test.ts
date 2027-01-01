@@ -190,6 +190,17 @@ describe("ent#568 what tools/list publishes (real server, real transport)", () =
     assert.ok(published("send_message").includes("dedup_label"));
   });
 
+  it("the default mode says whose conversation a call continues (trinity-enterprise#1837)", () => {
+    // The calling agent reads this text: a call it makes for someone other
+    // than the agent's owner starts fresh each time, so it must not count on
+    // an earlier call's context.
+    const parallel = tools.get("chat_with_agent")!.inputSchema.properties.parallel.description as string;
+    assert.match(parallel, /a call made for someone other than the agent's owner starts a fresh conversation each time/);
+    assert.match(parallel, /the caller's own conversation/);
+    assert.doesNotMatch(parallel, /shared by every/);
+    assert.doesNotMatch(published("chat_with_agent"), /the agent's own chat session/);
+  });
+
   it("the mode details moved into parameter descriptions, which are not cut, and the REST poll line is gone", () => {
     const props = tools.get("chat_with_agent")!.inputSchema.properties;
     assert.match(props.parallel.description, /compact_metadata/);

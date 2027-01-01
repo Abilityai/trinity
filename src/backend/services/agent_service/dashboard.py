@@ -49,9 +49,10 @@ def _build_platform_metrics_section(agent_name: str, hours: int = 24) -> dict:
         "platform_source": "executions.count"
     })
 
-    # Success rate metric
-    if exec_stats["task_count"] > 0:
-        success_rate = exec_stats["success_rate"]
+    # Success rate metric: over finished runs (#5127). No tile while none has
+    # finished: a running or skipped run is not a failure, and 0% would say so.
+    success_rate = exec_stats["success_rate"]
+    if success_rate is not None:
         widgets.append({
             "type": "metric",
             "id": "__platform_success_rate",

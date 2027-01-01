@@ -309,7 +309,8 @@ describe('a tab that read the status before the switch was set', () => {
 
   it('a build set to "create when ready" is not sent once the assistant is off', async () => {
     await endsDuringARefusedTurn({ auto: true })
-    expect(calls.filter((c) => c.url.includes('/designs/'))).toEqual([])
+    // ent#1616: the panel's own read of open designs (GET) is not a build
+    expect(calls.filter((c) => c.method === 'post' && c.url.includes('/designs/'))).toEqual([])
     expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(2)
   })
 
