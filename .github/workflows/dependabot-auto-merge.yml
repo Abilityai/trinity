@@ -28,6 +28,9 @@ jobs:
   auto-merge:
     if: ${{ github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    # The wait step below stops itself at 30 minutes (hard_deadline); this is
+    # the backstop if a step hangs outside that loop (#5467).
+    timeout-minutes: 45
     steps:
       - name: Fetch Dependabot metadata
         id: meta
