@@ -93,6 +93,7 @@ CREATE TABLE agent_ownership (
     spawned_by_key_id TEXT,                        -- trinity-enterprise#69 Part 2: parent MCP key id (stable identity)
     runtime TEXT,                                  -- #5118: runtime its container was created with (NULL = not on record)
     runtime_model TEXT,                            -- #5118: that container's AGENT_RUNTIME_MODEL
+    opencode_provider TEXT,                        -- trinity-enterprise#1385: owner's own OpenCode provider, JSON {id, base_url}, no key (NULL = none); Alembic 0136
     volume_base_name TEXT,                         -- #1664: base name of the agent's data volumes (NULL = agent_name);
                                                    -- pinned at rename (volumes keep the old name), frozen across re-renames
     FOREIGN KEY (owner_id) REFERENCES users(id),
@@ -788,6 +789,8 @@ CREATE TABLE slack_link_connections (
     enabled INTEGER DEFAULT 1
 );
 ```
+
+**slack_sign_ins** (abilityai/trinity-enterprise#1688 — who redeemed an emailed code in a Slack direct message): `team_id`, `slack_user_id`, `verified_email`, `verified_at`, all TEXT NOT NULL, `PRIMARY KEY (team_id, slack_user_id)`. Only a redeemed code writes it, because its address names an account; a Slack profile address goes nowhere near it. No agent column: agent rename and delete need nothing. Rows go on `logout` and with the workspace row (`delete_slack_workspace`, which no route calls today: disconnecting a public link leaves them, and the 30 days still end them). The awaited address (10 minutes) is in Redis, the code in `email_login_codes` under its own `purpose`. Dual-track: SQLite `slack_sign_ins` + Alembic `0135_slack_sign_ins`; no backfill.
 
 **slack_channel_agents / slack_active_threads** (SLACK-002):
 ```sql

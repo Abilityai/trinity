@@ -56,6 +56,21 @@ def is_usable_password_hash(value) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
+def admin_counts_as_set_up(password_hash, email, email_allow_listed) -> bool:
+    """True when the admin account is one somebody can sign in to (#1930).
+
+    A usable password is one way; an email on the sign-in allow-list is the
+    other, because setup without a password (allowed only when the setup claim
+    is bound to an email) leaves an unusable hash and an allow-listed email.
+    The three "already set up" checks — the setup route and both boot-time
+    reconciliations in ``database.py`` — ask this one question, so a
+    password-less admin never reopens the first-run endpoint (#2381).
+    """
+    if is_usable_password_hash(password_hash):
+        return True
+    return isinstance(email, str) and email.strip() != "" and bool(email_allow_listed)
+
+
 #: `system_settings` key holding a bcrypt of the `ADMIN_PASSWORD` value the boot
 #: step last applied (or found already in force), as JSON
 #: ``{"username": ..., "hash": ...}`` (#3825). It is what lets boot tell "the

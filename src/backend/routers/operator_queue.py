@@ -28,6 +28,8 @@ from models import (
 
 from database import db
 from dependencies import (
+    VIEWER_SHARE,
+    agent_viewer_tier,
     get_current_user,
     get_self_acting_agent,
     is_person_principal,
@@ -182,6 +184,35 @@ _MACHINE_ROW_FIELDS = (
 )
 
 
+# The two keys of an ask's `context` that `_without_run_ids` leaves out: the turn
+# that raised it, and the turn that one continues.
+_CONTEXT_RUN_IDS = ("execution_id", "continues_execution_id")
+
+
+def _without_run_ids(rows: List[Dict[str, Any]], current_user: User) -> List[Dict[str, Any]]:
+    """`rows` with their `execution_id`, and the `_CONTEXT_RUN_IDS` keys of their
+    `context`, only where the caller reads the agent above the share tier
+    (trinity-enterprise#1863), by the rule the execution routes use
+    (`agent_viewer_tier`). The column stays in the row and reads None. The tier
+    is looked up once per agent (#4672), and not at all for a row with none of
+    the three. Runs last: the notices built from a row read the stored values."""
+    tiers: Dict[str, str] = {}
+    shown = []
+    for row in rows:
+        context = row.get("context")
+        in_context = isinstance(context, dict) and any(key in context for key in _CONTEXT_RUN_IDS)
+        if row.get("execution_id") is not None or in_context:
+            agent = row["agent_name"]
+            if agent not in tiers:
+                tiers[agent] = agent_viewer_tier(current_user, agent)
+            if tiers[agent] == VIEWER_SHARE:
+                row = {**row, "execution_id": None}
+                if in_context:
+                    row["context"] = {k: v for k, v in context.items() if k not in _CONTEXT_RUN_IDS}
+        shown.append(row)
+    return shown
+
+
 def _for_principal(items: List[Dict[str, Any]], current_user: User) -> List[Dict[str, Any]]:
     if is_person_principal(current_user):
         # #4672: this list is polled every 15 s and a gate approval used to cost
@@ -190,14 +221,14 @@ def _for_principal(items: List[Dict[str, Any]], current_user: User) -> List[Dict
         with request_memo.scope():
             skill_gate_service.prefetch_cards(
                 items, run_viewer=current_user.username, name_approvers=True)
-            return _person_rows(items, current_user)
+            return _without_run_ids(_person_rows(items, current_user), current_user)
     # #715: the platform's heads-ups ABOUT a person (a client's complaint, the
     # client addresses behind a shared inbox) are the operator's, not a machine's.
-    return [
+    return _without_run_ids([
         {key: item[key] for key in _MACHINE_ROW_FIELDS if key in item}
         for item in items
         if not operator_queue_service.is_about_a_person(item)
-    ]
+    ], current_user)
 
 
 @request_memo.memoized
@@ -604,7 +635,7 @@ async def respond_to_queue_item(
             status_code=409,
             detail=f"Item is no longer pending (now '{conflict.item['status']}') — response was not recorded"
         )
-    return ending.rows[0]
+    return _without_run_ids([ending.rows[0]], current_user)[0]
 
 
 @router.post("/{item_id}/cancel")
@@ -663,7 +694,7 @@ async def cancel_queue_item(
             status_code=409,
             detail=f"Item is no longer pending (now '{conflict.item['status']}') — it was not cancelled"
         )
-    return ending.rows[0]
+    return _without_run_ids([ending.rows[0]], current_user)[0]
 
 
 @router.post("/{item_id}/readdress")

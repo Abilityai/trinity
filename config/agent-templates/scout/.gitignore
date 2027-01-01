@@ -33,11 +33,6 @@ __pycache__/
 .claude/debug/
 .claude/sessions/
 .claude/shell-snapshots/
-.gemini/tmp/
-.gemini/history/
-.claude/history.jsonl
-.codex/sessions/
-.codex/history.jsonl
 .claude/plugins/
 .claude/remote-settings.json
 .claude/policy-limits.json
@@ -82,6 +77,8 @@ __pycache__/
 .gemini/gemini-credentials.json
 .gemini/mcp-oauth-tokens.json
 .gemini/a2a-oauth-tokens.json
+.codex/auth.json
+.codex/.credentials.json
 credentials.json
 *.pem
 *.key
@@ -95,6 +92,12 @@ credentials.json
 !.trinity/brain-orb/
 !.trinity/pipelines/
 !.trinity/plugins.yaml
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
+.claude/projects/**/*.jsonl
 !.env.example
 !.mcp.json.template
 # <<< Trinity protected rules <<<

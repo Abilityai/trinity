@@ -37,13 +37,15 @@ A [voice call](../advanced/voice-chat.md) in a Workspace chat runs on the voice 
 
 ### Auto-compact
 
-When Claude Code's internal history approaches roughly 85% of the model's context window, it:
+When Claude Code's internal history grows close to its compaction point, it:
 
 1. Summarizes the history into a compact summary.
 2. Replaces its in-memory history with that summary.
 3. Continues the current turn.
 
-The window is **model-specific**, not a flat 200K — a 1M-token model compacts at ~85% of 1M, a 200K model at ~85% of 200K.
+The point is **model-specific**: a model with a 1M-token window compacts at roughly 375K tokens, a 200K model at ~85% of 200K. Before Claude Code 2.1.334 a 1M model compacted near the end of its window, so an agent that has not been stopped and started since the update still does.
+
+To let one agent's conversations grow longer first, put `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` in its `.env`. Each turn then re-reads a longer history, so long chats cost more.
 
 What you'll notice: the turn takes a couple of minutes longer than expected, the visible message log is untouched, and working memory survives in compressed form. After several compacts in one conversation the summary loses fidelity and answers get vaguer — that's the point to start a fresh chat.
 
@@ -106,6 +108,8 @@ The session API is unchanged and remains available; it simply has no dedicated U
 | `/api/agents/{name}/guardrails` | GET / PUT | Read or change `max_turns_task`, `max_turns_chat`, `execution_timeout_sec` |
 
 On an agent in the experimental pull-mode pilot, a session turn waits on the durable queue for a worker to claim it; a turn no worker claims in time fails as a capacity error and the message route answers `429` (see [Chat API → Pull-mode pilot agents](../api-reference/chat-api.md#pull-mode-pilot-agents)).
+
+With an agent's own key these routes open the owner's conversations only while no turn but the owner's own is running on the agent. While another turn runs, the list is empty, a conversation answers `404`, and creating one is refused with `403` (`no_conversation_in_this_turn`).
 
 All session endpoints return 404 when the `session_tab_enabled` feature flag is off. The Workspace does **not** consult that flag — it has its own chat surface and its own routes (see [Workspace → For Agents](../sharing-and-access/workspace.md#for-agents)); its **Reset** is `POST /api/enterprise/client-portal/agents/{name}/sessions/main/reset`.
 

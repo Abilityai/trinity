@@ -121,6 +121,7 @@ TABLES = {
             spawned_by_key_id TEXT,
             volume_base_name TEXT,
             display_label TEXT,
+            opencode_provider TEXT,
             FOREIGN KEY (owner_id) REFERENCES users(id),
             FOREIGN KEY (subscription_id) REFERENCES subscription_credentials(id)
         )
@@ -1658,6 +1659,19 @@ TABLES = {
             expires_at TEXT NOT NULL,
             state TEXT DEFAULT 'awaiting_email',
             FOREIGN KEY (link_id) REFERENCES agent_public_links(id) ON DELETE CASCADE
+        )
+    """,
+
+    # A Slack user who confirmed an emailed code in a direct message
+    # (abilityai/trinity-enterprise#1688). Only these identify an account; an
+    # address from the Slack profile is never written here.
+    "slack_sign_ins": """
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
         )
     """,
 

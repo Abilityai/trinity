@@ -1,0 +1,114 @@
+{
+ "version": "1.2.3",
+ "date": "2026-12-25",
+ "mode": "daily",
+ "scope": "diff",
+ "branch": "fix/1857-agent-handoff-admin-tier",
+ "merge_base": "b9977ae94",
+ "issue": "abilityai/trinity-enterprise#1857",
+ "counts_as_full_run": false,
+ "docker_available": null,
+ "docker_note": "not checked: this run did not touch the Docker stack",
+ "phases_run": [
+  0,
+  1,
+  2,
+  6,
+  7,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14
+ ],
+ "phases_skipped_no_overlap": [
+  3,
+  4,
+  5,
+  8
+ ],
+ "stack_cve_quicklist": [
+  {
+   "component": "Starlette",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "Vite",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "Vitest",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "axios",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "Redis image",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "Claude Code in the base image",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "runc / Docker host",
+   "verdict": "no overlap with the diff"
+  },
+  {
+   "component": "Node CLIs in the base image",
+   "verdict": "no overlap with the diff"
+  }
+ ],
+ "attack_surface": {
+  "endpoints_added": 0,
+  "mcp_tools_added": 0,
+  "websocket_channels_added": 0,
+  "agent_context_ingress_added": 0,
+  "outbound_added": 0,
+  "behaviour_change": "an admin's role no longer counts on a run an agent's key sent"
+ },
+ "findings": [
+  {
+   "id": 1,
+   "severity": "MEDIUM",
+   "confidence": 9,
+   "status": "VERIFIED",
+   "evidence": "SUPPORTED",
+   "category": "admin-role-through-agent",
+   "owasp_2025": [
+    "A01"
+   ],
+   "asi": [
+    "ASI03"
+   ],
+   "llm": [],
+   "phase": 7,
+   "file": "src/backend/services/brain_orb_postprocess.py",
+   "symbol": "dispatch_postprocess",
+   "title": "A run started from a saved voice transcript was rated by the admin's role",
+   "resolution": "fixed on the branch",
+   "fix": "the row carries the caller's key",
+   "tests": [
+    "test_a_transcript_run_from_a_delegated_turn_is_the_persons"
+   ]
+  }
+ ],
+ "hypotheses": [],
+ "coverage_gaps": [
+  "no live check with real agents yet"
+ ],
+ "supply_chain_summary": {
+  "scanner": "none: no dependency changed"
+ },
+ "totals": {
+  "critical": 0,
+  "high": 0,
+  "medium": 1,
+  "low": 0,
+  "open": 0
+ },
+ "trend": "first run on this branch"
+}

@@ -16,7 +16,7 @@
 
 ### Heartbeat Liveness (RELIABILITY-004, #307)
 
-Additive push-heartbeat layer; the 30s `monitoring_service` loop (lifespan-resumed, default-off, #1121) stays authoritative for aggregate status when enabled.
+Additive push-heartbeat layer; the 30s `monitoring_service` loop (always-supervised, default-off, #1121, #4893) stays authoritative for aggregate status when enabled.
 
 **Agent side** (`agent_server/heartbeat.py`): 5s loop, gated on `TRINITY_BACKEND_URL` + `TRINITY_MCP_API_KEY`. POSTs `{memory_mb, active_executions, uptime_s, executions}` — `executions` (trinity-enterprise#620) is one bounded `{execution_id, tool, summary, since}` per RUNNING execution, from the agent's per-execution activity slot (`session_activity.by_execution`), intersected with the process registry so a finished run drops out; it feeds the Workspace Work card's activity line via `heartbeat_service.read_execution_activity` and the roster-scoped Work read, never the unfiltered `/ws` to `POST /api/agents/{name}/heartbeat`, authenticated with the agent's own agent-scoped MCP key (least privilege, no master secret). `memory_mb` from `/proc/self/status` VmRSS (no psutil). Sleeps-first and swallows **all** exceptions — a failed beat is silent by design; the backend watch loop acts on absence.
 

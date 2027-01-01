@@ -19,7 +19,7 @@ Multi-layer health monitoring for the agent fleet with real-time alerts, automat
 
 1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection. CPU is recorded as a percent of the agent's own CPU limit, so 100 means the agent is at its cap however many cores the host has, and the CPU warning and critical thresholds compare against that number.
 2. **Network layer** -- Agent HTTP reachability with latency tracking.
-3. **Business layer** -- Runtime availability, context usage, error rates.
+3. **Business layer** -- Runtime availability, context usage, error rates, and on an OpenCode agent the test turn it runs when its container starts: a test turn that did not complete makes the agent unhealthy, with the reason (see [Agent Runtimes](../agents/agent-runtimes.md#how-failures-are-reported)).
 
 **Heartbeat Liveness:** In addition to the periodic health-check loop, each running agent pushes a lightweight heartbeat to the backend every 5 seconds. See [Agent Heartbeats](#agent-heartbeats) below.
 
@@ -31,7 +31,7 @@ Multi-layer health monitoring for the agent fleet with real-time alerts, automat
 
 Fleet health lives on the **Health** tab of the [Operations page](operating-room.md) (`/operations?tab=health`). The tab is admin-only — non-admin users do not see it, and deep links to `?tab=health` fall back to the default tab. The legacy `/monitoring` route redirects there.
 
-The tab shows summary cards (Total Agents, Healthy, Degraded, Unhealthy, Critical), active alerts, and a per-agent health list with a status filter. The cards always add up to the total: an agent with no health reading counts as `unknown`. A reading older than three check intervals (90 seconds by default, `stale_after_seconds` on the API) also reads `unknown`, and its issues lead with its age and last status, plus *monitoring is off* when the loop is stopped, so old readings are never shown as `healthy`. Admins can trigger a fleet-wide check with **Check All** or a single-agent check from each row.
+The tab shows summary cards (Total Agents, Healthy, Degraded, Unhealthy, Critical), active alerts, and a per-agent health list with a status filter. The cards always add up to the total: an agent with no health reading counts as `unknown`. While monitoring is on, a reading older than three check intervals (90 seconds by default, `stale_after_seconds` on the API) also reads `unknown`, and its issues lead with its age and last status, so old readings are never shown as `healthy`. While monitoring is off nothing refreshes a reading, so a reading keeps the status it was taken with, and a note gives its age ("Last checked 3d ago (reported healthy). Monitoring is off, so this reading is not refreshed.", `reading_note` on the API). The note is not counted as an issue; the API answers say monitoring is off and where it is turned on (`monitoring_notice`), and an agent's Overview shows the reading's age next to its status. Admins can trigger a fleet-wide check with **Check All** or a single-agent check from each row.
 
 - **Active Alerts** lists every alert its header counts. A long list scrolls inside the panel (about five rows tall, reachable from the keyboard) instead of growing the page.
 - An agent whose transport circuit breaker is not closed carries a **Breaker open** or **Breaker dormant** badge on its row, with the number of failed connection attempts. Open means the agent is not answering and requests fail fast until a probe succeeds; dormant means the platform has stopped probing it after too many failed probes — run a health check on the agent to reset it. A closed breaker shows nothing.
@@ -49,13 +49,13 @@ The card never treats silence as good news. It says "No guardrail events in the 
 | This agent isn't reporting guardrail events (older image) | No report has ever arrived. The agent runs an image older than the event forwarder. |
 | The system agent doesn't report guardrail events | The built-in system agent runs without a connection back to the platform's event store by design. Nothing to fix. |
 | Not reporting since *time* | The agent reported before and has been silent since (more than 15 minutes). |
-| Guardrail hooks run on the Claude Code runtime only | A Codex or Gemini agent. It has no guardrail hooks, so it can never have an event. |
+| Guardrail hooks run on the Claude Code and OpenCode runtimes only | A Codex or Gemini agent. It has no guardrail hooks, so it can never have an event. |
 
 The card also lists agents that had events, loudest first. Click a name to open that agent's **Settings › Guardrails**, where **Recent events** lists them.
 
 ### Enabling Monitoring
 
-The periodic health-check loop is **disabled by default**. A status badge at the top of the Health tab shows the current state: "Monitoring Active" or "Monitoring Disabled", with an **Enable monitoring** / **Disable monitoring** button next to it (admin only) — no API call needed.
+The periodic health-check loop is **disabled by default**, on new installs and after an update alike; an update keeps whatever an instance had saved. A status badge at the top of the Health tab shows the current state: "Monitoring Active" or "Monitoring Disabled", with an **Enable monitoring** / **Disable monitoring** button next to it (admin only) — no API call needed. The choice applies to every backend worker within one check interval, or within a minute when the interval is longer.
 
 The same control is available via the API (admin only):
 

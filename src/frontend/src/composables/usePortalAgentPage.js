@@ -215,8 +215,11 @@ export function usePortalAgentPage(agentName, timeWindow) {
     capabilitiesState: computed(() => page.value?.capabilities_state || 'ready'),
     // trinity-enterprise#1621: true | false | null — null (or absent) shows nothing.
     worksInFull: computed(() => page.value?.works_in_full ?? null),
-    // Beside false only: does the agent take their messages? null = not known.
+    // Beside false, or while the owner keeps something from them: does the agent
+    // take their messages? null = not known.
     turnRuns: computed(() => page.value?.turn_runs ?? null),
+    // trinity-enterprise#1636: the owner keeps some files or tools from this person.
+    ownerKeeps: computed(() => page.value?.owner_keeps ?? null),
     recentWork: computed(() => page.value?.recent_work || []),
   }
 }

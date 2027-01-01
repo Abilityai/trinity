@@ -548,8 +548,34 @@ def works_in_full(agent_name: str, email: Optional[str], *, is_platform: bool,
     return turn_tier_service.seat_reach_view(db, agent_name, account)
 
 
-async def turn_runs(agent_name: str, reach: Optional[bool]) -> Optional[bool]:
-    """Beside `works_in_full: False`: does this agent take the person's messages
+def owner_keeps(agent_name: str, email: Optional[str], *, is_platform: bool,
+                is_person: bool, user_id: Optional[int] = None) -> Optional[bool]:
+    """Whether the agent's owner keeps some files and tools from the person
+    reading the page (trinity-enterprise#1636). That there is a list, never
+    what is on it: a name can say too much. The person is found as
+    `works_in_full` finds them; None for a principal that is not a person and
+    for any read that fails."""
+    if not is_person:
+        return None
+    from services import turn_tier_service
+    account = user_id
+    if not is_platform:
+        if not isinstance(email, str) or not email.strip():
+            return None
+        try:
+            user = db.get_user_by_email(email.strip().lower())
+        except Exception as e:  # noqa: BLE001
+            logger.warning("agent page: owner-keeps read failed for %s: %s", agent_name, e)
+            return None
+        account = user.get("id") if isinstance(user, dict) else None
+    elif account is None:
+        return None
+    return turn_tier_service.owner_keeps_view(db, agent_name, account)
+
+
+async def turn_runs(agent_name: str, reach: Optional[bool], keeps: Optional[bool] = None) -> Optional[bool]:
+    """Beside `works_in_full: False`, or while the owner keeps files or tools
+    from this person (`keeps`, trinity-enterprise#1636): does this agent take the person's messages
     (True), or refuse them before the CLI starts (False)? None for any other
     `reach`, and when it cannot be read (trinity-enterprise#1621).
 
@@ -557,9 +583,12 @@ async def turn_runs(agent_name: str, reach: Optional[bool]) -> Optional[bool]:
     rule the runtime is told (`shell_allowed`), then whether this agent starts a
     turn without the shell. Read apart from `build_page`: it asks Docker and, on
     Claude Code, the agent, and only for the few readers it is for."""
+    from services import managed_hooks_check_service, turn_tier_service as tts
+    if keeps:
+        # Held to a list, a turn needs the hooks whether or not it has the shell.
+        return await managed_hooks_check_service.restricted_turn_runs(agent_name)
     if reach is not False:
         return None
-    from services import managed_hooks_check_service, turn_tier_service as tts
     try:
         if tts.shell_allowed(db, agent_name, tts.SHARE, tts.PERSON):
             return True
@@ -621,6 +650,9 @@ def build_page(email: str, agent_name: str, card: Optional[dict],
         # trinity-enterprise#1621: the reader's own seat reach, for "Your access".
         "works_in_full": works_in_full(agent_name, email, is_platform=is_platform, is_person=is_person,
                                        user_id=user_id),
+        # trinity-enterprise#1636: that the owner keeps something, never what.
+        "owner_keeps": owner_keeps(agent_name, email, is_platform=is_platform, is_person=is_person,
+                                   user_id=user_id),
     }
 
 

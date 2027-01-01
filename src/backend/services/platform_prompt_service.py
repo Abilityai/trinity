@@ -101,7 +101,7 @@ mcp__trinity__report(
     period_start="...", period_end="...")  # optional ISO-8601
 ```
 
-Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped.
+Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped. `to="role:<id>"` sends it to the person in that role, or starts one run on the agent holding the seat.
 
 Match the payload to the `display_hint` or it renders as raw JSON:
 
@@ -573,9 +573,10 @@ _CODEX_RUNTIMES = frozenset({"codex"})
 
 # Runtimes that run the agent-image file guardrail (trinity-enterprise#945). An
 # empty label is the default runtime, Claude Code; `claude` is its alias in the
-# agent server (runtime_adapter, execution_env). Every other value — Codex,
+# agent server (runtime_adapter, execution_env). OpenCode runs the same hook
+# through its guard bridge (trinity-enterprise#1382). Every other value — Codex,
 # Gemini, anything new — is told nothing blocks the protected paths.
-_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", ""})
+_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", "", "opencode"})
 
 # Runtimes with the `Agent`/`Task` subagent launcher (trinity-enterprise#643).
 # Claude Code only: agent_service/helpers.py `CLAUDE_RUNTIME_NAMES` plus the
@@ -1397,11 +1398,17 @@ def build_execution_context(ctx: ExecutionContext) -> str:
 
 
 def _resolve_collaborators(agent_name: Optional[str]) -> List[str]:
-    """Look up permitted collaborator names for an agent. Empty list on failure."""
+    """Look up permitted collaborator names for an agent. Empty list on failure.
+
+    Only edges the agent's owner can use (trinity#4577): a collaborator whose
+    calls would be refused is not one the agent can work with."""
     if not agent_name:
         return []
     try:
-        return db.get_permitted_agents(agent_name) or []
+        permitted = db.get_permitted_agents(agent_name) or []
+        usable = db.owner_usable_targets(agent_name, permitted)
+        permitted = [name for name in permitted if name in usable]
+        return permitted
     except Exception as e:
         logger.debug(f"_resolve_collaborators({agent_name}) failed: {e}")
         return []

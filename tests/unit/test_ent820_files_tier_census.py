@@ -169,6 +169,8 @@ ROWS = [
     (".docker/config.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     (".config/gh/hosts.yml", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     (".gemini/oauth_creds.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
+    (".codex/auth.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
+    (".codex/.credentials.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     ("CLAUDE.md", policy.READ, None, None, None),
     ("/home/developer", policy.LIST, None, None, None),
     ("workspace", policy.LIST, None, None, None),

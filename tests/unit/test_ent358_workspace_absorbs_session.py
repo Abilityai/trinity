@@ -431,7 +431,7 @@ def test_reaper_keep_set_covers_workspace_threads(monkeypatch):
     deleted."""
     from services import session_cleanup_service as cleanup
     from client_portal import db as portal_db
-    from database import db as core_db
+    core_db = cleanup.db  # the object the service holds, whatever ran before
 
     session_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     workspace_uuid = "11111111-2222-3333-4444-555555555555"

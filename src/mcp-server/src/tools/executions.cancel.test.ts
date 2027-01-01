@@ -157,6 +157,25 @@ describe("cancel_execution — ends one run and reads it back", () => {
     assert.equal(ctx.outcome?.kind, "failed");
   });
 
+  it("a live run the caller may read but not end is not_found, not not_endable (#5129)", async () => {
+    // An agent key with only a "may call" edge: the backend refuses with its uniform 404,
+    // marked as a refusal; the read-back would admit the caller and show the run live.
+    const { fake, calls } = makeFake({
+      terminate: new ApiError(
+        404,
+        JSON.stringify({ detail: "Execution not found in agent" }),
+        new Headers({ "X-Trinity-Error-Code": "not_yours" }),
+      ),
+      rows: [{ id: "e-1", agent_name: "studio-planner", status: "running" }],
+    });
+    const ctx: any = session("agent", "some-agent");
+    const out = JSON.parse(await tool(fake).execute(ARGS, ctx));
+    assert.equal(out.ended, false);
+    assert.equal(out.reason, "not_found");
+    assert.equal(out.status, undefined, "the run's status is not reported to a caller that may not end it");
+    assert.deepEqual(calls, [["terminate", "studio-planner", "e-1"]]);
+  });
+
   it("an agent that is not running is named, not reported as ended", async () => {
     const { fake } = makeFake({ terminate: new ApiError(503, JSON.stringify({ detail: "Agent is not running" })) });
     const out = JSON.parse(await tool(fake).execute(ARGS, session("user")));

@@ -18,6 +18,7 @@ from models import User, AgentStatus
 from database import db
 from dependencies import principal_reach
 from db.agents import SYSTEM_AGENT_NAME
+from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
     docker_client,
     list_all_agents,
@@ -717,17 +718,61 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
     ``owner_username`` is passed only by the create path, which builds mounts
     before the ownership row exists; everyone else reads the live owner, and an
     agent with no owner mounts nothing.
+
+    Raises `OwnerBoundUnreadable` when the edges' owner bound could not be read
+    (trinity#5380). That is not "mounts nothing": each caller decides. The
+    drift check and the rebuild tail keep what the container had, but only
+    for a source this agent still holds the permission to and that still
+    exposes (`shared_folders_kept_on_unknown`; `strict` raises), the create
+    path builds without them, and the folder routes answer 503.
     """
-    if owner_username is None:
+    creating = owner_username is not None
+    if not creating:
         owner = db.get_agent_owner(agent_name)
         owner_username = owner.get("owner_username") if owner else None
     if not owner_username:
         return []
+    # The edge's owner bound (trinity#4577) reads the recorded owner, so the
+    # create path hands it the creator too.
+    sources = (db.get_available_shared_folders(agent_name, owner_username=owner_username)
+               if creating else db.get_available_shared_folders(agent_name))
     out = []
-    for source_agent in db.get_available_shared_folders(agent_name):
+    for source_agent in sources:
         mode = shared_folder_mount_mode(owner_username, source_agent)
         if mode:
             out.append((source_agent, mode))
+    return out
+
+
+def shared_folders_kept_on_unknown(agent_name: str, mounts) -> List[Tuple[str, str]]:
+    """``(source, mode)`` for each ``shared-in`` mount in ``mounts`` (a
+    container's Docker ``Mounts``) whose source still exposes and to which
+    ``agent_name`` still holds the permission edge, with the mode it is
+    mounted with.
+
+    What a container keeps when its owner bound cannot be read (trinity#5380):
+    an unknown answer must not take a folder away (#2196), but the edge and the
+    Expose toggle are read on their own, so a folder they no longer allow is
+    not kept. Ending a share removes the edge in the same step (§9.3 FR-3), so
+    an ended share is never kept; an owner who lost access another way keeps
+    the next-start rule (§9.3, stated limit 3). Nothing is added that the
+    container did not have. Raises whatever those two reads raise.
+    """
+    mounted = {}
+    for m in mounts or []:
+        dest = m.get("Destination") or ""
+        if dest.startswith(_SHARED_IN_PREFIX):
+            mounted[dest] = bool(m.get("RW", True))
+    if not mounted:
+        return []
+    permitted = set(db.get_permitted_agents(agent_name))
+    out = []
+    for source_agent in db.get_agents_exposing_folders():
+        if source_agent == agent_name or source_agent not in permitted:
+            continue
+        path = db.get_shared_mount_path(source_agent)
+        if path in mounted:
+            out.append((source_agent, "rw" if mounted[path] else "ro"))
     return out
 
 
@@ -788,7 +833,8 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     for a reason other than NotFound instead of keeping the mount. The start
     path wants "unknown" to mean "do not recreate"; a caller that REPORTS the
     answer (system apply's `restart_required`) must not present an unknown
-    as "matches".
+    as "matches". The same holds for a shared-folder owner bound that could
+    not be read (trinity#5380): kept, or raised under ``strict``.
     """
     config = db.get_shared_folder_config(agent_name)
     if not config:
@@ -820,7 +866,44 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     # grant's mount survive every restart.
     expected = set()
     if config.consume_enabled:
-        for source_agent, mode in consumed_shared_folders(agent_name):
+        try:
+            consumed = consumed_shared_folders(agent_name)
+        except OwnerBoundUnreadable as e:
+            # trinity#5380: the owner bound could not be read, which is not
+            # "no longer permitted". Like an unreadable volume below (#2196),
+            # an unknown must not read as drift and recreate the container
+            # without its folders: keep the shared-in mounts it has, apart from
+            # one whose permission or Expose is gone, read on their own below.
+            # Everything above already matched. A caller that reports the
+            # answer (`strict`) must not present an unknown as "matches".
+            if strict:
+                raise
+            try:
+                # Off the loop: the permission and Expose reads (#4674).
+                kept = await asyncio.to_thread(lambda: {
+                    db.get_shared_mount_path(source)
+                    for source, _ in shared_folders_kept_on_unknown(agent_name, mounts)})
+            except Exception as read_error:  # noqa: BLE001 — an unknown is not drift
+                logger.warning(
+                    "[#5380] shared-folder owner bound for %s could not be read (%s: %s), "
+                    "nor its permissions (%s: %s); keeping its shared-in mounts as they are",
+                    agent_name, type(e.__cause__).__name__, e.__cause__,
+                    type(read_error).__name__, read_error,
+                )
+                return True
+            # A mount whose edge or Expose is gone is drift whatever the bound
+            # says, so the start (and the sweep's rebuild, which runs through
+            # it) still drops it; the rest is kept as it is.
+            dropped = sorted(d for d in mount_dests
+                             if d and d.startswith(_SHARED_IN_PREFIX) and d not in kept)
+            logger.warning(
+                "[#5380] shared-folder owner bound for %s could not be read (%s: %s); "
+                "keeping the shared-in mounts it still holds the permission to%s",
+                agent_name, type(e.__cause__).__name__, e.__cause__,
+                f", dropping {dropped}" if dropped else "",
+            )
+            return not dropped
+        for source_agent, mode in consumed:
             mount_path = db.get_shared_mount_path(source_agent)
             # Check if volume exists (async to avoid blocking)
             try:
@@ -956,9 +1039,14 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
         from services import command_allow_list_service as allow_list
         if not allow_list.container_holds(stored_config, running, container):
             return False
-        desired.pop(allow_list.acl.CONFIG_KEY, None)
+        # trinity-enterprise#1636: the same for what the owner keeps for themselves.
+        from services import denied_access_service as kept
+        if not kept.container_holds(stored_config, running, container):
+            return False
+        own = {allow_list.acl.CONFIG_KEY, kept.rules.CONFIG_KEY}
+        desired = {k: v for k, v in desired.items() if k not in own}
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
+            running = {k: v for k, v in running.items() if k not in live and k not in own}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -1047,8 +1135,9 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
 
 def check_opencode_provider_env_matches(container) -> bool:
     """trinity-enterprise#1388: an OpenCode container carries the platform's
-    current OpenRouter key and default provider address. ``False`` (→ recreate)
-    when either differs from what ``apply_opencode_provider_env`` would write
+    current OpenRouter key and default provider address, and (trinity-enterprise#1385)
+    the owner's own provider address. ``False`` (→ recreate)
+    when any differs from what ``apply_opencode_provider_env`` would write
     now, a removed setting included.
 
     The two names reach a container only when it is created or recreated, so
@@ -1067,9 +1156,18 @@ def check_opencode_provider_env_matches(container) -> bool:
         # module must not need the two names.
         from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
         expected = get_opencode_provider_env()
+        # trinity-enterprise#1385: the owner's own provider address too, so a
+        # saved or cleared one reaches the agent on its next cold start.
+        from services import agent_opencode_provider_service
+        agent_name = (config.get("Labels") or {}).get("trinity.agent-name") or env_dict.get("AGENT_NAME")
+        # On a managed model source the seam owns the provider and the setting
+        # is not written (`apply_opencode_provider_env`), so it cannot differ.
+        from services import model_source_provider
+        own_matches = model_source_provider.has_leftover(env_dict) or \
+            agent_opencode_provider_service.container_env_matches(env_dict, agent_name)
     except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
         return True
-    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
+    return own_matches and all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:

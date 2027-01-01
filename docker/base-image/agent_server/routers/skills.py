@@ -4,7 +4,9 @@ Skills listing endpoint for agent playbooks.
 Scans .claude/skills/ directory for SKILL.md files, parses YAML frontmatter,
 and returns skill metadata for the Playbooks tab in the Trinity UI.
 """
+import os
 import re
+import stat
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -77,6 +79,11 @@ class SkillInfo(BaseModel):
     # Advisory ONLY: nothing validates a run against them.
     parameters: Optional[List[PlaybookField]] = None
     results: Optional[List[PlaybookField]] = None
+    # trinity-enterprise#1382 — why this agent's runtime refuses a run of this
+    # skill, said before anyone runs it: "shell_line" on OpenCode (a shell
+    # line runs there with no guardrail check, so the run is refused). Set on
+    # OpenCode only; the run-time refusal stays the authority.
+    run_refusal: Optional[str] = None
 
 
 class SkillsResponse(BaseModel):
@@ -350,6 +357,23 @@ def _approval(skill_md: Path, frontmatter: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _open_without_waiting(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def _read_skill_md(skill_md: Path) -> Optional[str]:
+    """The file's text, or None when what was opened is not a regular file.
+
+    The scan runs on the server's event loop and the agent can replace the file
+    at any moment, so it is opened without waiting (a FIFO would hold the open
+    until someone writes) and checked on the open descriptor, not on its path.
+    """
+    with open(skill_md, encoding='utf-8', opener=_open_without_waiting) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return None
+        return f.read()
+
+
 def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
     """
     Scan a skills directory for subdirectories containing SKILL.md files.
@@ -381,11 +405,13 @@ def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
             continue
 
         skill_md = entry / "SKILL.md"
-        if not skill_md.exists():
+        if not skill_md.is_file():
             continue
 
         try:
-            content = skill_md.read_text(encoding='utf-8')
+            content = _read_skill_md(skill_md)
+            if content is None:
+                continue
             frontmatter = parse_yaml_frontmatter(content)
 
             # Each field is normalized on its own (#2850): a value the record
@@ -441,6 +467,27 @@ def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
     return skills
 
 
+def _mark_run_refusals(skills: List[SkillInfo]) -> None:
+    """trinity-enterprise#1382: on OpenCode, mark each skill a run would refuse
+    for a shell line, keyed by its folder (the name a run resolves). Other
+    runtimes are left as they were. A check that fails leaves the list
+    unmarked; the refusal at run time still holds."""
+    from ..state import agent_state
+
+    if str(agent_state.agent_runtime or "").lower() != "opencode":
+        return
+    try:
+        from ..services import opencode_runtime
+
+        refused = set(opencode_runtime.shell_line_commands())
+    except Exception as e:
+        logger.warning(f"event=skills_shell_line_check_failed error={type(e).__name__}")
+        return
+    for skill in skills:
+        if skill.dir in refused:
+            skill.run_refusal = "shell_line"
+
+
 @router.get("/api/skills", response_model=SkillsResponse)
 async def list_skills():
     """
@@ -486,6 +533,7 @@ async def list_skills():
 
     # Sort by name
     unique_skills.sort(key=lambda s: s.name.lower())
+    _mark_run_refusals(unique_skills)
 
     return SkillsResponse(
         skills=unique_skills,

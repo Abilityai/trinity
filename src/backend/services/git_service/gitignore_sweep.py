@@ -139,6 +139,31 @@ class GitignoreSweep:
         return "Trinity: " + "; ".join(clauses)
 
 
+def _removed_report_command(listed: str) -> str:
+    """Shell, after a Push's `git rm`: report the files of ``$ignored`` (what
+    ``listed`` printed before it) that left the index, and end non-zero when one
+    did not.
+
+    AFTER the rm, and by asking the index: a `removed_paths` list, and an
+    operator-queue entry, naming files that are in fact still tracked would be a
+    false alarm on the one surface whose whole job is to be trusted. One that
+    leaves out a login file would never be made up for: a later run finds nothing
+    left to report (trinity-enterprise#1901). So it names those whatever the cap cut.
+    """
+    return (
+        f"left=$({listed}) && "
+        '{ [ -z "$left" ] || ignored=$(printf \'%s\\n\' "$ignored" | '
+        'grep -vxF -f <(printf \'%s\\n\' "$left")) || :; } && '
+        '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
+        f"sed 's#^#{_SWEEP_TAG_REMOVED_COUNT}#'; "
+        'printf \'%s\\n\' "$ignored" | '
+        f"{{ head -n {_SWEEP_PROBE_LINE_CAP}; "
+        f"printf '%s\\n' \"$ignored\" | {personal_files._LOGIN_FILES_FILTER}; }} | "
+        f"sed 's#^#{_SWEEP_TAG_REMOVED}#'; }}; }} && "
+        '[ -z "$left" ]'
+    )
+
+
 def _tagged_output_lines(output: Any, tag: str) -> List[str]:
     """Every line of a probe blob carrying ``tag``, with the tag stripped.
 
@@ -323,8 +348,11 @@ async def _emit_gitignore_untracked_alert(
         # `removed` is capped, `removed_count` is not.
         only_talks = bool(talks) and talks == sweep.removed_count
         counted = str(talks) if len(sweep.removed) == sweep.removed_count else f"at least {talks}"
+        # trinity-enterprise#1901: nor is a login file; its owner replaces what it holds.
+        logins = [path for path in sweep.removed if path in personal_files._CODEX_LOGIN_FILES]
+        only_logins = bool(logins) and len(logins) == sweep.removed_count
         parts = []
-        if sweep.removed and not only_talks:
+        if sweep.removed and not only_talks and not only_logins:
             parts.append(
                 f"removed {sweep.removed_count} file(s) from the index because "
                 f"they match an ignore rule ({landed}) — if one was meant to "
@@ -346,15 +374,22 @@ async def _emit_gitignore_untracked_alert(
                 + "Copies pushed earlier are still in the repository's history, "
                 "where everyone with access to the repository can read them"
             )
+        if logins:
+            parts.append(("" if only_logins else "It ") + personal_files._login_notice(sweep.removed))
         if sweep.unignored:
             parts.append(
-                ("The same sync also " if talks else "")
+                ("The same sync also " if talks or logins else "")
                 + f"newly UN-ignored {len(sweep.unignored)} path(s) that this same "
                 "sync then committed — an agent rule now beats a managed default "
                 "that previously hid them; if any is a secret, ROTATE it and "
                 "remove the rule, because it is already in the remote's history"
             )
-        if at_start and only_talks:
+        if only_logins and not sweep.unignored:
+            title = (
+                f"{'Agent start' if at_start else 'Push'} untracked "
+                f"{'a login file' if len(logins) == 1 else 'login files'}"
+            )
+        elif at_start and only_talks:
             title = "Agent start untracked stored conversations"
         elif at_start and talks:
             title = "Agent start untracked personal files that match .gitignore"
@@ -385,9 +420,9 @@ async def _emit_gitignore_untracked_alert(
             question=(
                 f"{agent_name}: "
                 + ("starting the agent " if at_start else "this Push ")
-                # The part about conversations is several sentences, so what
-                # stands around it is a sentence too.
-                + (". " if talks else "; and it ").join(parts) + "."
+                # The parts about conversations and login files are several
+                # sentences, so what stands around them is a sentence too.
+                + (". " if talks or logins else "; and it ").join(parts) + "."
             ),
             priority=priority,
             context={

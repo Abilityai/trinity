@@ -1,7 +1,7 @@
 /**
  * trinity-enterprise#978 — a read narrowed by a running turn says so.
  *
- * While a shared person's or a visitor's turn runs on an agent, the backend
+ * While a turn that is not the owner's own runs on an agent, the backend
  * narrows every read made with the agent's key, and marks the response with
  * `X-Trinity-Read-Narrowed: <code>`. The tools that read executions show it as
  * `narrowed: {code, message}`, so an empty list or a "not found" is not read
@@ -20,10 +20,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { ApiError, TrinityClient } from "./client.js";
 import { withAudit, type ToolCallContext } from "./audit.js";
 import { currentReadNarrowing } from "./turn-context.js";
-import { READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
+import { NARROWED_DESCRIPTION, READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
 import { createExecutionTools } from "./tools/executions.js";
 import { createScheduleTools } from "./tools/schedules.js";
 import { createProjectTools } from "./tools/projects.js";
+import { createReminderTools } from "./tools/reminders.js";
 
 type Answer = { status?: number; body?: unknown; narrowed?: string };
 
@@ -57,6 +58,7 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
   const executions = () => createExecutionTools(new TrinityClient(base), true) as any;
   const schedules = () => createScheduleTools(new TrinityClient(base), true) as any;
   const projects = () => createProjectTools(new TrinityClient(base), true) as any;
+  const reminders = () => createReminderTools(new TrinityClient(base), true) as any;
   const RUN = { id: "e1", agent_name: "atlas", status: "success", message: "m", started_at: "t", triggered_by: "manual" };
 
   // ---- the measured pair -------------------------------------------------------------
@@ -155,6 +157,31 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     assert.equal(out.narrowed.code, "running_turn");
   });
 
+  it("list_reminders: a narrowed list says so, and an unmarked one has no `narrowed` key", async () => {
+    answer = () => ({ body: [], narrowed: "running_turn" });
+    const { out } = await call(reminders().listReminders, { agent_name: "atlas" });
+    assert.deepEqual(out, { success: true, reminders: [],
+                            narrowed: { code: "running_turn", message: READ_NARROWED_MESSAGES.running_turn } });
+    assert.match(out.narrowed.message, /reminders/);
+    answer = () => ({ body: [] });
+    assert.equal("narrowed" in (await call(reminders().listReminders, { agent_name: "atlas" })).out, false);
+  });
+
+  it("cancel_reminder: the answer is marked, a 'not found' included; an unmarked one is as before", async () => {
+    const params = { agent_name: "atlas", reminder_id: "rem_1" };
+    const missing = { status: 404, body: { detail: "Reminder not found" } };
+    answer = () => ({ ...missing, narrowed: "running_turn" });
+    const { out } = await call(reminders().cancelReminder, params);
+    assert.equal(out.success, false);
+    assert.match(out.error, /Reminder not found/);
+    assert.equal(out.narrowed.code, "running_turn");
+    answer = () => ({ body: { id: "rem_1", status: "cancelled" }, narrowed: "turn_person" });
+    const done = (await call(reminders().cancelReminder, params)).out;
+    assert.deepEqual([done.success, done.status, done.narrowed.code], [true, "cancelled", "turn_person"]);
+    answer = () => missing;
+    assert.equal("narrowed" in (await call(reminders().cancelReminder, params)).out, false);
+  });
+
   // ---- a restricted run's stamp is readable by id ------------------------------------------
 
   it("get_execution_result shows `restricted_turn` when the run was stamped, and nothing otherwise", async () => {
@@ -166,6 +193,14 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
       const { out } = await call(executions().getExecutionResult, { agent_name: "atlas", execution_id: "e1" });
       assert.equal("restricted_turn" in out, false, String(raw));
     }
+  });
+
+  it("the words cover every turn that narrows, and say what a scheduled run shows", () => {
+    assert.match(READ_NARROWED_MESSAGES.running_turn, /a turn for another person or a visitor is running/);
+    for (const code of ["turn_person", "running_turn"]) {
+      assert.match(READ_NARROWED_MESSAGES[code], /a scheduled run, where it is listed, shows its status and times only and does not open by id/);
+    }
+    for (const text of [...Object.values(READ_NARROWED_MESSAGES), NARROWED_DESCRIPTION]) assert.doesNotMatch(text, /shared person/);
   });
 
   // ---- the recorder -------------------------------------------------------------------
@@ -207,6 +242,54 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     assert.deepEqual(narrowedField(), {});
   });
 
+  // ---- a triggered schedule --------------------------------------------------------------
+
+  const trigger = () => call(schedules().triggerAgentSchedule, { agent_name: "atlas", schedule_id: "s1" });
+
+  it("trigger_agent_schedule: a run outside the view was started, and is not to be started again", async () => {
+    for (const code of ["turn_person", "running_turn"]) {
+      answer = () => ({ body: { status: "triggered", execution_id: "e-new" }, narrowed: code });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.execution_id, out.narrowed.code], ["triggered", "e-new", code]);
+      assert.match(out.message, /started with ID 'e-new'/);
+      assert.match(out.message, /not found/);
+      assert.match(out.message, /do not trigger it again/);
+    }
+  });
+
+  it("trigger_agent_schedule: with no id to follow, a narrowed answer does not send the agent to a list", async () => {
+    answer = () => ({ body: { status: "triggered" }, narrowed: "turn_person" });
+    const { out } = await trigger();
+    assert.equal(out.execution_id, null);
+    assert.match(out.message, /do not trigger it again/);
+    assert.doesNotMatch(out.message, /list_recent_executions/);
+  });
+
+  it("trigger_agent_schedule: a run in flight outside the view is not to be followed", async () => {
+    for (const body of [{ detail: "Schedule is already executing", execution_id: "e-old" },
+                        { detail: "Schedule is already executing" }]) {
+      answer = () => ({ status: 409, body, narrowed: "turn_person" });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.narrowed.code], ["already_running", "turn_person"]);
+      assert.match(out.message, /no new run was started/);
+      assert.match(out.message, /not found/);
+      // A cron run is listed by status in a member's turn: never "in no list" here.
+      assert.doesNotMatch(out.message, /Follow the run|Poll|in no list/);
+    }
+  });
+
+  it("trigger_agent_schedule: the full view's answer is unchanged", async () => {
+    answer = () => ({ body: { status: "triggered", execution_id: "e-new" } });
+    const { out } = await trigger();
+    assert.deepEqual(out, { status: "triggered", schedule_id: "s1", execution_id: "e-new",
+      message: "Schedule triggered. Execution started with ID 'e-new'." });
+  });
+
+  it("the turn's own marker says a schedule it triggered did start", () => {
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /schedule this turn triggered did start/);
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /do not trigger it again/);
+  });
+
   it("every code the backend sends has its own wording", () => {
     assert.deepEqual(Object.keys(READ_NARROWED_MESSAGES).sort(), ["running_turn", "turn_person", "unverified"]);
     for (const text of Object.values(READ_NARROWED_MESSAGES)) assert.ok(text.length > 40);
@@ -214,13 +297,13 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
 
   // ---- a new tool cannot forget it ---------------------------------------------------------
 
-  it("every tool file that reads executions through the client shows the marker (guard)", () => {
+  it("every tool file that reads executions or reminders through the client shows the marker (guard)", () => {
     // The marker reaches an agent only if the tool spreads `narrowedField()`
     // into what it returns. chat.ts is the one exception: its read is an
     // internal retry-chain lookup of the caller's own turn, not an answer.
     // Per file, so it is a floor: it catches a new tool FILE, not a new tool
     // added to a file that already spreads the field.
-    const NARROWED_READS = /\.(getAgentExecutions|getExecution|getExecutionLog|getFanOutResult|getActivityTimeline|getScheduleExecutions|listProjectExecutions)\(/;
+    const NARROWED_READS = /\.(getAgentExecutions|getExecution|getExecutionLog|getFanOutResult|getActivityTimeline|getScheduleExecutions|listProjectExecutions|listReminders|cancelReminder)\(/;
     const EXEMPT = new Set(["chat.ts"]);
     const dir = new URL("./tools/", import.meta.url);
     const missing = readdirSync(dir)

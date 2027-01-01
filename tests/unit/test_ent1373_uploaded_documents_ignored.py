@@ -324,6 +324,7 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     )
     exec_mock = AsyncMock(side_effect=[
         {"exit_code": 0, "output": ""},
+        {"exit_code": 0, "output": ""},
         {"exit_code": 0, "output": sweep_out},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
@@ -333,11 +334,11 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     commands = [c.kwargs["command"] for c in exec_mock.await_args_list]
     assert commands == [
         gs._build_gitignore_merge_command("/home/developer"),
+        gc._build_untrack_login_files_command("/home/developer"),
         gc._build_untrack_personal_files_command("/home/developer"),
     ]
-    alert.assert_awaited_once()
-    name, sweep = alert.await_args.args
-    assert name == "a1" and sweep.removed == (PERSON_DOC,)
+    assert [c.args[1].removed for c in alert.await_args_list] == [(), (PERSON_DOC,)]
+    assert alert.await_args.args[0] == "a1"
     assert alert.await_args.kwargs == {"trigger": "start"}
 
 
@@ -348,6 +349,7 @@ def test_start_merge_does_not_alert_on_a_failed_untrack(monkeypatch):
     tag = gs.gitignore_sweep
     exec_mock = AsyncMock(side_effect=[
         {"exit_code": 0, "output": ""},
+        {"exit_code": 1, "output": f"{tag._SWEEP_TAG_REMOVED}{PERSON_DOC}\n"},
         {"exit_code": 1, "output": f"{tag._SWEEP_TAG_REMOVED}{PERSON_DOC}\n"},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)

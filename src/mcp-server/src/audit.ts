@@ -70,6 +70,14 @@ export interface ToolCallContext {
    * returned refusal on the surface was audited as `success: true`.
    */
   outcome?: ToolOutcome;
+  /**
+   * ent#1760: the call did not refuse, but it is not known to have made the
+   * change: it may have run (a rate limit after dispatch), it started nothing
+   * new (the run is already in flight), it waits for someone's approval, or
+   * only some of its changes landed. Marked on the result as `unsure`; the
+   * audit row is untouched, because the call did not fail.
+   */
+  unsure?: boolean;
 }
 
 /** #4026: the row reason when a failure site names none and its envelope has no `error`. */
@@ -97,12 +105,15 @@ const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length 
  *   empty `error`, which would leave a failure row with no reason. Pass a SHORT
  *   `auditReason` (`HTTP 409: status 'refused'`) rather than letting a
  *   paragraph of caller guidance land on the row.
+ * - `outcomeUnknown` (#4250): the call failed, but the change may have been made.
+ *   The row still reads `success: false`; the result is marked `unsure`.
  * - Never stamp `context.session`: it is shared by every call on the session.
  */
 export function toolFailed(
   context: ToolCallContext | undefined,
   envelope: Record<string, unknown>,
-  auditReason?: string
+  auditReason?: string,
+  { outcomeUnknown = false }: { outcomeUnknown?: boolean } = {}
 ): string {
   if (context && context.outcome?.kind !== "denied") {
     const reason = nonEmpty(auditReason)
@@ -110,9 +121,74 @@ export function toolFailed(
       : nonEmpty(envelope.error)
         ? envelope.error
         : FAILED_FALLBACK_REASON;
-    context.outcome = { kind: "failed", reason };
+    context.outcome = { kind: "failed", reason, ...(outcomeUnknown ? { unknown: true } : {}) };
   }
   return JSON.stringify(envelope, null, 2);
+}
+
+/**
+ * ent#1760: where a tool result says that the call did not work, for a client
+ * that acts on the answer (the Trinity assistant). It rides in the result's
+ * `_meta`, outside the text, so the text every caller parses is byte-identical,
+ * `isError` is untouched, and nothing changes for a client that ignores it.
+ */
+export const OUTCOME_META_KEY = "ai.trinity/outcome";
+
+/**
+ * A returned answer that is the failure envelope at its top level:
+ * `{"success": false, ...}`. A list, or a row inside an answer that itself
+ * reads `success: false`, is an answer, not a failure.
+ */
+export function isFailureEnvelope(text: string): boolean {
+  if (!/"success":\s*false/.test(text)) return false;
+  try {
+    const data: unknown = JSON.parse(text);
+    return !!data && typeof data === "object" && !Array.isArray(data) && (data as { success?: unknown }).success === false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ent#1760: mark a call that did not work on its MCP result. The outcome is the
+ * one the audit row is written from (`accessDenied` → `denied`, `toolFailed` →
+ * `failed`), else `unsure` for an answer `toolUnsure` serialised, else a
+ * returned failure envelope that stamped nothing (`failed`). This, at registration, is the
+ * net for every answer whose top level says it failed; the source guard in
+ * `tool-outcome.test.ts` keeps the other refusal shapes going through the stamp.
+ * Applied where every tool is registered (`server.ts::addToolWithAudit`), so a
+ * tool added later is covered with no list to keep. The text is returned as is.
+ */
+export function withOutcome<T>(
+  execute: (params: T, context?: ToolCallContext) => Promise<string>
+): (params: T, context?: ToolCallContext) => Promise<string | OutcomeResult> {
+  return async (params: T, context?: ToolCallContext) => {
+    const ctx: ToolCallContext = context ?? {};
+    const result = await execute(params, ctx);
+    if (typeof result !== "string") return result;
+    // A stamp wins, then the tool's own `unsure`, then the net: a body that reads `success: false` in an
+    // answer the tool called unsure (some of it landed) is still unsure, never a refusal.
+    const stamped = ctx.outcome?.unknown ? "unsure" : ctx.outcome?.kind;
+    const kind = stamped ?? (ctx.unsure ? "unsure" : isFailureEnvelope(result) ? "failed" : undefined);
+    if (!kind) return result;
+    return { content: [{ type: "text", text: result }], _meta: { [OUTCOME_META_KEY]: kind } };
+  };
+}
+
+/**
+ * ent#1760: serialise an answer that is not known to have made the change (see
+ * `ToolCallContext.unsure`) and mark the call so. The bytes are what
+ * `JSON.stringify(value, null, 2)` gives; nothing is written to the audit row.
+ */
+export function toolUnsure(context: ToolCallContext | undefined, value: Record<string, unknown>): string {
+  if (context) context.unsure = true;
+  return JSON.stringify(value, null, 2);
+}
+
+/** A tool result carrying its outcome (the MCP `CallToolResult` shape FastMCP accepts). */
+export interface OutcomeResult {
+  content: { type: "text"; text: string }[];
+  _meta: Record<string, string>;
 }
 
 /**

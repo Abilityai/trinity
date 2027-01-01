@@ -8,7 +8,8 @@ import { z } from "zod";
 import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, humanOnlyToolAccess, HUMAN_ONLY_WHO_MAY_CALL } from "../access.js";
-import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
+import { NARROWED_DESCRIPTION, narrowedField, readNarrowing, triggeredRunNote } from "../read-narrowing.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 /**
  * #4281: the `detail` the backend's trigger route sends on its running-lock 409
@@ -707,7 +708,8 @@ export function createScheduleTools(
         "Returns status 'already_running' with the in-flight run's execution_id when a run of this " +
         "schedule is starting or in flight (no second run is started), or " +
         "'refused' with the backend's code and message on any other 409 conflict " +
-        "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started.",
+        "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started. " +
+        "If a 'triggered' answer carries `narrowed`, the run started but reads as not found for now: do not trigger it again.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
         schedule_id: z.string().describe("Schedule ID to trigger"),
@@ -763,31 +765,36 @@ export function createScheduleTools(
               // #4892: the backend names the run in flight; hand it back so the
               // caller follows that run instead of polling for it.
               const inflight = error.executionId;
-              return JSON.stringify({
+              // ent#1760: no new run started; the result says `unsure`, never done.
+              return toolUnsure(context, {
                 status: "already_running",
                 schedule_id,
                 agent_name,
                 ...(inflight ? { execution_id: inflight } : {}),
-                message: inflight
+                message: readNarrowing()
+                  ? "This schedule is already executing, so no new run was started. The run in flight may " +
+                    "read as not found by id for now, because this agent's key does not see every run right now."
+                  : inflight
                   ? `This schedule is already executing, so no new run was started. ` +
                     `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
                   : "This schedule is already executing, so no new run was started. " +
                     "Poll list_recent_executions for the run in flight.",
-              }, null, 2);
+                ...narrowedField(),
+              });
             }
             console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               status: "refused",
               schedule_id,
               agent_name,
               code: conflict.code,
               message: conflict.message,
               retryable: false,
-            }, null, 2);
+            }, `HTTP 409: ${conflict.code ?? "refused"}`);
           }
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, agent_name);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           throw error;
         }
 
@@ -801,8 +808,9 @@ export function createScheduleTools(
             schedule_id,
             execution_id: null,
             message:
-              "Schedule triggered, but the backend returned no execution id. " +
-              "Find the run via list_recent_executions.",
+              "Schedule triggered, but the backend returned no execution id." +
+              (triggeredRunNote() || " Find the run via list_recent_executions."),
+            ...narrowedField(),
           }, null, 2);
         }
 
@@ -812,7 +820,8 @@ export function createScheduleTools(
           status: "triggered",
           schedule_id,
           execution_id: result.execution_id,
-          message: `Schedule triggered. Execution started with ID '${result.execution_id}'.`,
+          message: `Schedule triggered. Execution started with ID '${result.execution_id}'.${triggeredRunNote()}`,
+          ...narrowedField(),
         }, null, 2);
       },
     },

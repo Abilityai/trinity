@@ -104,7 +104,7 @@ from db.connection import get_db_connection, DB_PATH
 from utils.helpers import utc_now_iso
 # #2381: the shared "is this install provisioned?" policy. Stdlib-only leaf, so
 # it is safe at import time here; `routers/setup.py` reads the same two rules.
-from utils.admin_identity import admin_username, is_usable_password_hash
+from utils.admin_identity import admin_username, admin_counts_as_set_up, is_usable_password_hash
 
 # Import schema and migration utilities
 from db.migrations import run_all_migrations
@@ -691,7 +691,20 @@ def _mark_setup_completed_if_provisioned(cursor, conn):
             (admin_username(),),
         )
         row = cursor.fetchone()
-        if row is None or not is_usable_password_hash(row[0]):
+        email, allow_listed = None, False
+        if row is not None and not is_usable_password_hash(row[0]):
+            # #1930: a password-less admin is set up once its email is on the
+            # sign-in allow-list. Read only here, so the password path asks
+            # exactly what it asked before.
+            cursor.execute("SELECT email FROM users WHERE username = ?", (admin_username(),))
+            email = (cursor.fetchone() or (None,))[0]
+            if email:
+                cursor.execute(
+                    "SELECT 1 FROM email_whitelist WHERE lower(email) = lower(?)",
+                    (email,),
+                )
+                allow_listed = cursor.fetchone() is not None
+        if row is None or not admin_counts_as_set_up(row[0], email, allow_listed):
             # No usable admin: this install genuinely needs the wizard, and it
             # is the only way in (login is gated on the same flag). Leave it.
             return
@@ -726,7 +739,16 @@ def _mark_setup_completed_if_provisioned_engine():
     """
     try:
         existing = UserOperations().get_user_by_username(admin_username())
-        if existing is None or not is_usable_password_hash(existing.get("password")):
+        if existing is None:
+            return
+        email = existing.get("email")
+        # #1930: a password-less admin counts once its email is allow-listed.
+        allow_listed = (
+            not is_usable_password_hash(existing.get("password"))
+            and bool(email)
+            and EmailAuthOperations(None).is_email_whitelisted(email)
+        )
+        if not admin_counts_as_set_up(existing.get("password"), email, allow_listed):
             return
 
         settings_ops = SettingsOperations()
@@ -1284,6 +1306,13 @@ class DatabaseManager:
 
     def set_display_label(self, agent_name: str, label):
         return self._agent_ops.set_display_label(agent_name, label)
+
+    # trinity-enterprise#1385: the owner's own OpenCode provider ({id, base_url}).
+    def get_agent_opencode_provider(self, agent_name: str):
+        return self._agent_ops.get_agent_opencode_provider(agent_name)
+
+    def set_agent_opencode_provider(self, agent_name: str, provider):
+        return self._agent_ops.set_agent_opencode_provider(agent_name, provider)
 
     def is_volume_base_reserved(self, volume_base: str, exclude_agent=None):
         # #1671: `exclude_agent` = "does anyone ELSE claim this base?" — the
@@ -1944,6 +1973,9 @@ class DatabaseManager:
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
 
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
+
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
 
@@ -2163,6 +2195,9 @@ class DatabaseManager:
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
 
+    def list_execution_session_ids(self, agent_name: str):
+        return self._schedule_ops.list_execution_session_ids(agent_name)
+
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
@@ -2171,10 +2206,11 @@ class DatabaseManager:
         )
 
     def get_schedule_executions(self, schedule_id: str, limit: int = 50, *,
-                                source_user_id=None, include_unattributed=False):
+                                source_user_id=None, include_unattributed=False,
+                                scheduled_runs_for=None):
         return self._schedule_ops.get_schedule_executions(
             schedule_id, limit, source_user_id=source_user_id,
-            include_unattributed=include_unattributed)
+            include_unattributed=include_unattributed, scheduled_runs_for=scheduled_runs_for)
 
     def get_latest_execution_per_schedule(self, schedule_ids: list):
         return self._schedule_ops.get_latest_execution_per_schedule(schedule_ids)
@@ -2184,7 +2220,9 @@ class DatabaseManager:
 
     def get_agent_executions_summary(self, agent_name: str, limit: int = 50, *,
                                      exclude_triggers=None, scope_to_viewer=False,
-                                     viewer_email=None, source_user_id=None):
+                                     viewer_email=None, source_user_id=None,
+                                     workspace_email=None, scheduled_runs_for=None,
+                                     started_by=None, dispatched_with=None):
         """Get execution summaries for list view - excludes large text fields.
 
         `exclude_triggers` filters before the LIMIT — see the operation's own
@@ -2195,7 +2233,9 @@ class DatabaseManager:
         return self._schedule_ops.get_agent_executions_summary(
             agent_name, limit, exclude_triggers=exclude_triggers,
             scope_to_viewer=scope_to_viewer, viewer_email=viewer_email,
-            source_user_id=source_user_id)
+            source_user_id=source_user_id, workspace_email=workspace_email,
+            scheduled_runs_for=scheduled_runs_for, started_by=started_by,
+            dispatched_with=dispatched_with)
 
     def get_execution(self, execution_id: str):
         return self._schedule_ops.get_execution(execution_id)
@@ -2791,8 +2831,8 @@ class DatabaseManager:
             source_agent_name=source_agent_name, source_mcp_key_id=source_mcp_key_id,
         )
 
-    def list_reminders(self, agent_name, status=None, limit=100):
-        return self._reminder_ops.list_reminders(agent_name, status, limit)
+    def list_reminders(self, agent_name, status=None, limit=100, *, owner_id=None):
+        return self._reminder_ops.list_reminders(agent_name, status, limit, owner_id=owner_id)
 
     def get_reminder(self, agent_name, reminder_id):
         return self._reminder_ops.get_reminder(agent_name, reminder_id)
@@ -2803,8 +2843,8 @@ class DatabaseManager:
     def count_reminders_created_since(self, agent_name, since_iso):
         return self._reminder_ops.count_reminders_created_since(agent_name, since_iso)
 
-    def cancel_reminder(self, agent_name, reminder_id):
-        return self._reminder_ops.cancel_reminder(agent_name, reminder_id)
+    def cancel_reminder(self, agent_name, reminder_id, *, owner_id=None):
+        return self._reminder_ops.cancel_reminder(agent_name, reminder_id, owner_id=owner_id)
 
     def prune_agent_reminders(self, retention_days: int = 90, chunk_size: int = 1000):
         return self._reminder_ops.prune_agent_reminders(retention_days, chunk_size)
@@ -2962,6 +3002,19 @@ class DatabaseManager:
     def get_all_permission_edges(self, accessible_agents: set = None):
         return self._permission_ops.get_all_permission_edges(accessible_agents)
 
+    def owner_can_use_edge(self, source_agent: str, target_agent: str, owner_username: str = None):
+        # trinity#4577: an edge has an effect only while the source's owner can open the target.
+        return self._permission_ops.owner_can_use_edge(source_agent, target_agent, owner_username)
+
+    def owner_usable_targets(self, source_agent: str, target_agents, owner_username: str = None):
+        # trinity#4577: the batch form of `owner_can_use_edge`.
+        return self._permission_ops.owner_usable_targets(source_agent, target_agents, owner_username)
+
+    def read_owner_usable_targets(self, source_agent: str, target_agents, owner_username: str = None):
+        # trinity#5380: the same answer, but a read error raises
+        # `db.permissions.OwnerBoundUnreadable` instead of reading as "no".
+        return self._permission_ops.read_owner_usable_targets(source_agent, target_agents, owner_username)
+
     # =========================================================================
     # Shared Folder Configuration (delegated to db/shared_folders.py) - Phase 9.11
     # =========================================================================
@@ -2978,8 +3031,8 @@ class DatabaseManager:
     def get_agents_exposing_folders(self):
         return self._shared_folder_ops.get_agents_exposing_folders()
 
-    def get_available_shared_folders(self, requesting_agent: str):
-        return self._shared_folder_ops.get_available_shared_folders(requesting_agent)
+    def get_available_shared_folders(self, requesting_agent: str, owner_username: str | None = None):
+        return self._shared_folder_ops.get_available_shared_folders(requesting_agent, owner_username)
 
     def get_consuming_agents(self, source_agent: str):
         return self._shared_folder_ops.get_consuming_agents(source_agent)
@@ -3824,17 +3877,20 @@ class DatabaseManager:
                                   hours: int = 24, limit: int = 100):
         return self._monitoring_ops.get_agent_health_history(agent_name, check_type, hours, limit)
 
+    def get_agent_health_history_page(self, agent_name: str, check_type: str, hours: int, limit: int):
+        return self._monitoring_ops.get_agent_health_history_page(agent_name, check_type, hours, limit)
+
+    def get_agent_reachability_buckets(self, agent_name: str, hours: int, *, now=None):
+        return self._monitoring_ops.get_agent_reachability_buckets(agent_name, hours, now=now)
+
     def get_all_latest_health_checks(self, agent_names: list = None, check_type: str = "aggregate"):
         return self._monitoring_ops.get_all_latest_health_checks(agent_names, check_type)
 
     def get_health_summary(self, agent_names: list = None):
         return self._monitoring_ops.get_health_summary(agent_names)
 
-    def calculate_uptime_percent(self, agent_name: str, hours: int = 24):
-        return self._monitoring_ops.calculate_uptime_percent(agent_name, hours)
-
-    def calculate_avg_latency(self, agent_name: str, hours: int = 24):
-        return self._monitoring_ops.calculate_avg_latency(agent_name, hours)
+    def get_health_window_figures(self, agent_name: str, hours: int = 24):
+        return self._monitoring_ops.get_health_window_figures(agent_name, hours)
 
     def cleanup_old_health_records(self, days: int = 7, chunk_size: int = 1000):
         return self._monitoring_ops.cleanup_old_records(days, chunk_size)
@@ -3972,6 +4028,15 @@ class DatabaseManager:
 
     def delete_slack_pending_verification(self, slack_user_id: str, slack_team_id: str):
         return self._slack_ops.delete_pending_verification(slack_user_id, slack_team_id)
+
+    def get_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.get_sign_in(team_id, slack_user_id)
+
+    def set_slack_sign_in(self, team_id: str, slack_user_id: str, verified_email: str):
+        return self._slack_ops.set_sign_in(team_id, slack_user_id, verified_email)
+
+    def delete_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.delete_sign_in(team_id, slack_user_id)
 
     def cleanup_expired_slack_pending_verifications(self):
         return self._slack_ops.cleanup_expired_pending_verifications()

@@ -309,6 +309,11 @@ _SELF_GATE_ALLOWLIST: dict[tuple[str, str], str] = {
         "stricter than assert_own_agent: the agent's OWN key only, so a person is "
         "refused too (403 aauth_agent_only, trinity-enterprise#878)"
     ),
+    ("services/role_delivery_service.py", "resolve"): (
+        "stricter than assert_own_agent: the agent's OWN key only, so a person, the "
+        "system key and an admin's key acting for an agent are refused too "
+        "(422 role_needs_agent_key, trinity-enterprise#1853)"
+    ),
 }
 
 

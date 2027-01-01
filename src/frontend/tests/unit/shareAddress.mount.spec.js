@@ -15,7 +15,7 @@ const OFF = 'Sign-in is off because external MCP access is off. An administrator
 const NO_HTTPS = 'Sign-in needs an https address. An administrator can set it in Settings, MCP Keys, MCP Server URL.'
 const AWAY = 'Trinity is not answering right now. Try again in a minute.'
 
-const show = (signIn, externalAccess = { enabled: true }) => mount(ShareAddress, { props: { signIn, externalAccess } })
+const show = (signIn, externalAccess = { enabled: true }, runtime) => mount(ShareAddress, { props: { signIn, externalAccess, runtime } })
 const addresses = (w) => w.findAll('[data-testid="share-address-value"]').map((n) => n.text())
 
 describe('ShareAddress', () => {
@@ -82,5 +82,26 @@ describe('ShareAddress', () => {
     await flushPromises()
     expect(w.text()).toContain('Copy failed')
     expect(w.get('button').text()).toBe('Copy')
+  })
+
+  // On Gemini CLI, Codex and OpenCode a person the agent is only shared with is
+  // refused before the turn starts; the owner and admins are not.
+  describe('on a runtime that refuses a share alone', () => {
+    const OWNERS = 'You and admins can add this address in Claude and sign in with your own account. No key is needed.'
+    it.each([['opencode', 'OpenCode'], ['gemini-cli', 'Gemini CLI'], ['gemini', 'Gemini CLI'], ['codex', 'Codex']])('%s says who it works for', (runtime, label) => {
+      const w = show({ addresses: [MAIN], readable: true }, { enabled: true }, runtime)
+      expect(w.text()).toContain(OWNERS)
+      expect(w.text()).toContain(`This agent runs on ${label}, where a share alone is not enough: people it is only shared with are refused.`)
+      expect(w.text()).not.toContain(BODY)
+      expect(addresses(w)).toEqual([MAIN])
+    })
+    it.each([[undefined], [''], ['claude-code'], ['claude']])('Claude Code (%j) keeps the sentence it had', (runtime) => {
+      const w = show({ addresses: [MAIN], readable: true }, { enabled: true }, runtime)
+      expect(w.text()).toContain(BODY)
+      expect(w.text()).not.toContain('a share alone')
+    })
+    it('a reason there is no address still wins', () => {
+      expect(show({ addresses: [MAIN], readable: true }, { enabled: false }, 'opencode').text()).toContain(OFF)
+    })
   })
 })

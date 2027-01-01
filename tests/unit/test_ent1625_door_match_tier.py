@@ -8,9 +8,9 @@ decides the match at dispatch, right after its own access gate, and records the
 matched account on the row (`schedule_executions.source_matched_user_id`); the
 row is then rated as that account by the normal rules: the owner and an admin
 are `owner`, a shared person is a shared `person`. Anything unverified,
-multi-party or unmatched stays a visitor, and so does every Slack sender: a
-Slack profile address is the Slack workspace's word, not a code the platform
-sent.
+multi-party or unmatched stays a visitor, and so does a Slack sender known by
+the profile address only: that is the Slack workspace's word, not a code the
+platform sent (a redeemed one matches, abilityai/trinity-enterprise#1688).
 
 Every test drives the real door: the channel router's `_handle_message_inner`
 with the real Slack, Telegram and WhatsApp adapters' identity code, the public
@@ -286,18 +286,31 @@ def _slack_dm(team=TEAM):
 
 
 @pytest.mark.parametrize("who", [OWNER, ADMIN, MATE])
-def test_slack_dm_from_a_confirmed_full_member_stays_a_visitor(world, channel, monkeypatch, who):
-    """Slack is parked: the address `users.info` reports for a confirmed full
-    member of the connected workspace still lets the sender in, but it is the
-    workspace's word, not a code the platform sent, so the turn is never rated
-    as the account it names, not even the owner's or an admin's."""
+def test_slack_dm_with_only_a_profile_address_stays_a_visitor(world, channel, monkeypatch, who):
+    """The address `users.info` reports for a confirmed full member of the
+    connected workspace still lets the sender in, but it is the workspace's
+    word, not a code the platform sent, so the turn is never rated as the
+    account it names, not even the owner's or an admin's."""
     adapter = _slack(monkeypatch, _slack_user(EMAIL[who]))
     eid = _turn(channel, adapter, _slack_dm())
     # The real identity path resolved the address (so the visitor below is the
-    # park, not a profile that failed to read).
+    # rule, not a profile that failed to read).
     assert channel.calls[-1]["source_channel_client"] == EMAIL[who].lower()
     assert _rated(world, eid) == VISITOR
     assert not _matched(eid)
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+])
+def test_slack_dm_of_a_sender_who_redeemed_a_code_is_rated_as_the_account(world, channel, monkeypatch, who, expected):
+    """abilityai/trinity-enterprise#1688: the sign-in decides, whatever the profile says."""
+    world.db.set_slack_sign_in(TEAM, "U0FAKE1", EMAIL[who])
+    eid = _turn(channel, _slack(monkeypatch, _slack_user(STRANGER_EMAIL)), _slack_dm())
+    assert _rated(world, eid) == expected(world)
 
 
 # -- Telegram ----------------------------------------------------------------

@@ -102,6 +102,7 @@ _CREDENTIAL_SETTINGS_KEYS: Tuple[str, ...] = (
     "gcpAuthRefresh",
     "otelHeadersHelper",
 )
+GIT_NO_HOOKS_ENV = {"GIT_CONFIG_PARAMETERS": "'core.hooksPath=/dev/null'"}  # ent#1770
 _SETTINGS_PARSE = (
     "import sys,json;a=sys.argv;d=json.loads(sys.stdin.buffer.read().decode());"
     "h=isinstance(d,dict) and a[1] in json.dumps(d.get(a[2]));"
@@ -120,8 +121,8 @@ CONTAINER_ONLY_SETTINGS_GUARD = (
     "&& ! git show :.claude/settings.json | " + _SETTINGS_CHECK + "; then "
     "if git cat-file -e HEAD:.claude/settings.json 2>/dev/null "
     "&& ! git show HEAD:.claude/settings.json | " + _SETTINGS_HEAL_CHECK + "; "
-    "then git reset -q -- .claude/settings.json; "
-    "else git rm -q --cached -- .claude/settings.json; fi; fi"
+    "then git -c core.hooksPath=/dev/null reset -q -- .claude/settings.json; "
+    "else git -c core.hooksPath=/dev/null rm -q --cached -- .claude/settings.json; fi; fi"
 )
 
 
@@ -144,6 +145,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
     *personal_files._GEMINI_LOGIN_FILES,
+    *personal_files._CODEX_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -198,7 +200,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude/debug/",
     ".claude/sessions/",
     ".claude/shell-snapshots/",
-    *personal_files._CONVERSATION_PATTERNS,
+    *personal_files._PROTECTED_CONVERSATION_PATTERNS,
     # Marketplace plugin caches (#1702): Claude Code copies each installed
     # plugin (skills/agents/hooks) into ~/.claude/plugins/cache/<plugin>@<ver>/.
     # Since HOME == the agent's repo root, that lands in the working tree and
@@ -357,6 +359,9 @@ def _build_gitignore_append_command(git_dir: str, patterns) -> str:
 #      pathspec still exempts the path, so nothing is untracked; the hook is
 #      simply never `git add`-ed again and the absence surfaces one
 #      reconstitution later.
+#   3. STORED CONVERSATIONS (abilityai/trinity-enterprise#1845). What people
+#      wrote to the agent is not the agent's to publish, so no `!` line of its
+#      own brings a conversation file back.
 #
 # `_GITIGNORE_PROTECTED` is a MEMBERSHIP SET, and the region split is derived
 # from it inside `_build_gitignore_merge_command` — not a second hand-written
@@ -397,6 +402,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
     *personal_files._GEMINI_LOGIN_FILES,
+    *personal_files._CODEX_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -425,6 +431,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
 _GITIGNORE_PROTECTED: frozenset = frozenset(
     (
         *_GITIGNORE_CREDENTIAL_PATTERNS,
+        *personal_files._PROTECTED_CONVERSATION_PATTERNS,
         ".trinity/*",
         *(f"!{path}" for path in _TRINITY_AUTHORED_PATHS),
     )
@@ -457,10 +464,6 @@ for _managed_line in (*_GITIGNORE_MANAGED_LINES, *_GITIGNORE_GUARD_GATED_SUPERSE
             f"{_managed_line!r}"
         )
 del _managed_line
-
-
-
-
 
 
 def _build_gitignore_merge_command(git_dir: str) -> str:
@@ -578,8 +581,9 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     platform's own docs tell template authors to commit). Deriving it makes
     adding an authored path one edit instead of two, and the two cannot drift.
 
-    People's files are exempt on an image without the untracked-file guard: the
-    positional parameters carry the exclusions (see ``personal_files``).
+    People's files are exempt on an image without the untracked-file guard, and
+    frozen instead: the positional parameters carry the exclusions (see
+    ``personal_files``). With the guard, the freeze is lifted before the untrack.
 
     Belt-and-braces: since #2070 the ignore rules themselves no longer match
     these paths, so ``git ls-files -ci`` should not list them at all. The
@@ -590,7 +594,8 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     THE THREE REPORT PROBES (#2529) ride on this same exec rather than costing
     two more `docker exec`s on the hot path of every Push:
 
-    * ``removed`` — the sweep's own ``$ignored``, echoed before the ``xargs``.
+    * ``removed`` — the files of ``$ignored`` that left the index
+      (``gitignore_sweep._removed_report_command``).
       Nothing downstream could previously tell "5 files pushed" from "5 files
       pushed, 4 silent deletions", which is why two field incidents surfaced two
       months late.
@@ -605,37 +610,32 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
       agent-controlled ``.gitignore`` content never reaches a ``bash -c`` payload
       backend-side — keep it that way if this is ever refactored.
 
-    The three probe groups end in ``:`` so a report failure can never fail a
-    Push; the SWEEP itself stays in the ``&&`` chain, so a real ``git rm``
-    failure still aborts before the probes run.
+    The last two probe groups end in ``:`` so a report failure can never fail a
+    Push. An ignored file still in the index ends the command before them.
     """
     q = shlex.quote
     exempt = " ".join(
         q(f":!{path.rstrip('/')}") for path in _TRINITY_AUTHORED_PATHS
     )
-    gated = " ".join(
-        q(personal_files._pathspec(p, "exclude,glob"))
-        for p in personal_files._GUARD_GATED_UNTRACK_PATTERNS
-    )
+    listed = f'git ls-files -ci --exclude-standard -- . {exempt} "$@"'
+    # ent#1901. `-f`: Git otherwise refuses a file staged and then changed.
+    rm = "git -c core.hooksPath=/dev/null --literal-pathspecs rm --cached -f --quiet"
+    logins = " ".join(map(q, personal_files._CODEX_LOGIN_FILES))
     script = (
         f"cd {q(git_dir)} && "
-        f"{{ {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)} && set -- || set -- {gated}; }} && "
-        f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
-        'if [ -n "$ignored" ]; then '
-        f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
-        "xargs -0 git rm --cached --quiet -r --; "
-        "fi && "
-        # AFTER the rm, never before: a failed `git rm` aborts the `&&` chain
-        # here, so nothing is reported. Silence on a failed sweep is what the
-        # code did before #2529 anyway; a `removed_paths` list — and an
-        # operator-queue entry — naming files that are in fact still tracked
-        # would be a false alarm on the one surface whose whole job is to be
-        # trusted.
-        '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
-        f"sed 's#^#{gitignore_sweep._SWEEP_TAG_REMOVED_COUNT}#'; "
-        'printf \'%s\\n\' "$ignored" | '
-        f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP} | "
-        f"sed 's#^#{gitignore_sweep._SWEEP_TAG_REMOVED}#'; }}; }} && "
+        f"if {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)}; "
+        # `--sparse` takes out a file with the skip-worktree flag too. Without the
+        # guard that flag is what keeps the live file: only the logins leave then.
+        f"then sparse=--sparse; set --; {personal_files._unfreeze_command()}; "
+        # A freeze that failed must not keep a credential in the index.
+        f"else sparse=; set -- {personal_files._specs('exclude,glob')}; "
+        f"{personal_files._freeze_command()} || :; fi && "
+        f"ignored=$({listed}) && "
+        # The report asks the index, not these exit codes: a long list is several calls.
+        '{ [ -z "$ignored" ] || { '
+        f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | xargs -0 {rm} $sparse -r --; '
+        f"git ls-files -ci -z --exclude-standard -- {logins} | xargs -0 -r {rm} --sparse --; }}; :; }} && "
+        f"{gitignore_sweep._removed_report_command(listed)} && "
         "{ git ls-files --others --exclude-standard | "
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP + 1} | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_AFTER}#'; :; }} && "
@@ -649,14 +649,6 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_SHADOW}#'; :; }}"
     )
     return f"bash -c {shlex.quote(script)}"
-
-
-
-
-
-
-
-
 
 
 async def _git_toplevel(container_name: str) -> Optional[str]:
@@ -757,8 +749,9 @@ async def _migrate_workspace_gitignore(agent_name: str) -> gitignore_sweep.Gitig
     Returns what the sweep actually did (#2529). Two field incidents went two
     months unnoticed because this returned `None` and nothing downstream could
     distinguish "5 files pushed" from "5 files pushed, 4 silent deletions".
-    EVERY failure path returns the empty sweep — reporting must never be able to
-    break a Push, so a caller can read the fields unconditionally.
+    EVERY failure path returns a sweep, empty or with what did leave the index —
+    reporting must never be able to break a Push, so a caller can read the fields
+    unconditionally.
 
     Still exactly TWO execs on the happy path (plus the two pre-flight probes
     this function already ran): both report probes are folded into the merge and
@@ -791,6 +784,8 @@ async def _migrate_workspace_gitignore(agent_name: str) -> gitignore_sweep.Gitig
             command=_build_rm_cached_ignored_command(git_dir),
             timeout=30,
         )
+        if sweep.get("exit_code") != 0:
+            logger.warning("Push untrack failed for %s: exit code %s", container_name, sweep.get("exit_code"))
         return gitignore_sweep._parse_gitignore_sweep(merge.get("output"), sweep.get("output"))
     except Exception as exc:
         logger.warning(

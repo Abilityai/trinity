@@ -368,7 +368,7 @@
 - [Can my agent join WhatsApp group chats?](channels-and-messaging.md#can-my-agent-join-whatsapp-group-chats)
 - [Is Discord supported?](channels-and-messaging.md#is-discord-supported)
 - [How do users verify their email from Telegram or WhatsApp?](channels-and-messaging.md#how-do-users-verify-their-email-from-telegram-or-whatsapp)
-- [Why does my Telegram or WhatsApp bot say "Too many sign-in code requests"?](channels-and-messaging.md#why-does-my-telegram-or-whatsapp-bot-say-too-many-sign-in-code-requests)
+- [Why does my Slack, Telegram or WhatsApp bot say "Too many sign-in code requests"?](channels-and-messaging.md#why-does-my-slack-telegram-or-whatsapp-bot-say-too-many-sign-in-code-requests)
 - [How do I let people chat with my agent without a Trinity account?](channels-and-messaging.md#how-do-i-let-people-chat-with-my-agent-without-a-trinity-account)
 - [Does a public chat link remember returning users?](channels-and-messaging.md#does-a-public-chat-link-remember-returning-users)
 - [Can I use a different model for public and channel conversations?](channels-and-messaging.md#can-i-use-a-different-model-for-public-and-channel-conversations)

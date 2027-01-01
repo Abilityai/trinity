@@ -51,7 +51,8 @@ HOME = "/home/developer"
 MAX_BLOCK_CHARS = 2760
 
 TIERS = (PromptTier.VERBOSE, PromptTier.MINIMAL)
-HOOKED_RUNTIMES = ("claude-code", "claude", "")
+# trinity-enterprise#1382: OpenCode runs the same hooks through its guard bridge.
+HOOKED_RUNTIMES = ("claude-code", "claude", "", "opencode")
 UNHOOKED_RUNTIMES = ("codex", "gemini", "some-future-runtime")
 
 
