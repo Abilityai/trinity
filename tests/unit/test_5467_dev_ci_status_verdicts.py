@@ -52,8 +52,8 @@ _GH_STUB = r"""#!/bin/bash
 set -euo pipefail
 path="$2"; expr="."
 [ "${3:-}" = "--jq" ] && expr="$4"
-echo "$path" >> "$GH_LOG"
 now=$(( $(cat "$CLOCK_FILE") - T0 ))
+echo "$now $path" >> "$GH_LOG"
 pick() {  # pick <dir> <default-json>
   local best="" off
   if [ -d "$1" ]; then
@@ -166,9 +166,14 @@ def _done(conclusion: str, rid: int = 1):
     return [[0, {"id": rid, "status": "completed", "conclusion": conclusion}]]
 
 
-def _ran_job(started_offset: int, runner: str = "GitHub Actions 7"):
-    return {"name": "job", "status": "completed", "runner_name": runner,
+def _ran_job(started_offset: int, runner: str = "GitHub Actions 7", status: str = "completed",
+             name: str = "job"):
+    return {"name": name, "status": status, "runner_name": runner,
             "started_at": _iso(started_offset)}
+
+
+def _queued_job(name: str = "job"):
+    return {"name": name, "status": "queued", "runner_name": None, "started_at": None}
 
 
 class TestCancelledRunOnTheDevTip:
@@ -213,18 +218,50 @@ class TestQueueTimeIsNotAHang:
             [60 * 60, {"id": 5, "status": "in_progress", "conclusion": None}],
             [96 * 60, {"id": 5, "status": "completed", "conclusion": "success"}],
         ]}
-        jobs = {"5": [[0, []], [60 * 60, [_ran_job(60 * 60)]]]}
+        jobs = {"5": [[0, []], [60 * 60, [_ran_job(60 * 60, status="in_progress")]]]}
         out, log, rc = _run(tmp_path, runs=runs, jobs=jobs)
         assert rc == 0, log
         assert out.get("verdict") == "success", (out, log)
 
     def test_a_suite_running_past_its_budget_is_a_timeout(self, tmp_path):
         runs = {"journey-smoke.yml": [[0, {"id": 6, "status": "in_progress", "conclusion": None}]]}
-        jobs = {"6": [[0, [_ran_job(0)]]]}
+        jobs = {"6": [[0, [_ran_job(0, status="in_progress")]]]}
         out, log, rc = _run(tmp_path, runs=runs, jobs=jobs)
         assert rc == 0, log
         assert out.get("verdict") == "timeout", (out, log)
         assert "journey-smoke.yml" in out["detail"], out
+
+    def test_a_short_job_that_started_first_does_not_start_the_budget_of_a_queued_one(self, tmp_path):
+        # #5468 validation: on push, backend-unit-test runs lint-sys-modules (2 min)
+        # beside `absolute`, with no `needs`. Lint got a runner at once; `absolute`
+        # waited 70 min, then ran 30 and passed. The budget is the running job's.
+        runs = {"backend-unit-test.yml": [
+            [0, {"id": 5, "status": "in_progress", "conclusion": None}],
+            [100 * 60, {"id": 5, "status": "completed", "conclusion": "success"}],
+        ]}
+        lint_done = _ran_job(0, name="lint-sys-modules")
+        jobs = {"5": [
+            [0, [_ran_job(0, status="in_progress", name="lint-sys-modules"), _queued_job("absolute")]],
+            [2 * 60, [lint_done, _queued_job("absolute")]],
+            [70 * 60, [lint_done, _ran_job(70 * 60, status="in_progress", name="absolute")]],
+            [100 * 60, [lint_done, _ran_job(70 * 60, name="absolute")]],
+        ]}
+        out, log, rc = _run(tmp_path, runs=runs, jobs=jobs)
+        assert rc == 0, log
+        assert out.get("verdict") == "success", (out, log)
+
+    def test_the_second_job_running_past_its_budget_is_still_a_timeout(self, tmp_path):
+        # The same shape, but `absolute` hangs once it has a runner.
+        runs = {"backend-unit-test.yml": [[0, {"id": 5, "status": "in_progress", "conclusion": None}]]}
+        lint_done = _ran_job(0, name="lint-sys-modules")
+        jobs = {"5": [
+            [0, [lint_done, _queued_job("absolute")]],
+            [30 * 60, [lint_done, _ran_job(30 * 60, status="in_progress", name="absolute")]],
+        ]}
+        out, log, rc = _run(tmp_path, runs=runs, jobs=jobs)
+        assert rc == 0, log
+        assert out.get("verdict") == "timeout", (out, log)
+        assert "backend-unit-test.yml" in out["detail"], out
 
     def test_a_suite_still_queued_at_the_poll_cap_is_unfinished_not_red(self, tmp_path):
         runs = {"frontend-e2e.yml": [[0, {"id": 4, "status": "queued", "conclusion": None}]]}
@@ -270,3 +307,35 @@ class TestRequestBudget:
         e2e = [c for c in calls if "/workflows/frontend-e2e.yml/" in c]
         assert len(codeql) == 1, codeql
         assert len(e2e) > 1, "the pending workflow is still polled"
+
+    def test_a_backlog_stays_inside_the_hourly_request_limit(self, tmp_path):
+        # #5468 validation: every required suite and two path-filtered ones queued
+        # for the whole two hours, the other eight path-filtered ones with no run.
+        # Polling once a minute, the steady-state calls per poll times 60 must stay
+        # well under GITHUB_TOKEN's 1,000 requests an hour, which every other
+        # workflow in the repository shares.
+        queued = [[0, {"id": 3, "status": "queued", "conclusion": None}]]
+        runs = {wf: queued for wf in REQUIRED + ["pg-migrations.yml", "schema-parity.yml"]}
+        for wf in ["backend-image-smoke.yml", "frontend-build.yml", "container-security.yml",
+                   "build-without-submodule.yml", "mcp-server-test.yml", "helper-mcp-test.yml",
+                   "enterprise-docs-guard.yml", "requirements-structure-guard.yml"]:
+            runs[wf] = [[0, None]]
+        out, log, rc = _run(tmp_path, runs=runs)
+        assert out.get("verdict") == "unfinished", (out, log)
+        per_poll: dict[str, int] = {}
+        for line in (tmp_path / "gh.log").read_text().splitlines():
+            t = line.split()[0]
+            per_poll[t] = per_poll.get(t, 0) + 1
+        steady = max(n for t, n in per_poll.items() if int(t) >= 30 * 60)
+        assert steady * 60 <= 600, (steady, per_poll)
+
+    def test_a_path_filtered_run_that_appears_in_the_first_minutes_is_still_judged(self, tmp_path):
+        # A run that shows up shortly after the push still counts.
+        runs = {"pg-migrations.yml": [[0, None],
+                                      [5 * 60, {"id": 2, "status": "completed", "conclusion": "failure"}]],
+                "backend-unit-test.yml": [[0, {"id": 5, "status": "queued", "conclusion": None}],
+                                          [20 * 60, {"id": 5, "status": "completed", "conclusion": "success"}]]}
+        out, log, rc = _run(tmp_path, runs=runs)
+        assert rc == 0, log
+        assert out.get("verdict") == "failure", (out, log)
+        assert "pg-migrations.yml" in out["detail"], out

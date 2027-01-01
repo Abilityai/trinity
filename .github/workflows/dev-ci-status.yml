@@ -81,25 +81,41 @@ jobs:
           # OPTIONAL: path-filtered — a run may legitimately not exist for this
           # SHA; when one exists it must be green like any other.
           OPTIONAL="backend-image-smoke.yml pg-migrations.yml frontend-build.yml schema-parity.yml container-security.yml build-without-submodule.yml mcp-server-test.yml helper-mcp-test.yml enterprise-docs-guard.yml requirements-structure-guard.yml"
-          # A suite's budget starts when its first job reaches a runner: time
-          # spent queued for one is not a hang (#5554, #5556 — a unit run that
-          # waited an hour, ran 36 min and passed was reported as a timeout, and
-          # the status stayed `error` until someone re-ran this workflow).
+          # A suite's budget is its running jobs' time on a runner: time spent
+          # queued for one is not a hang (#5554, #5556 — a unit run that waited
+          # an hour, ran 36 min and passed was reported as a timeout, and the
+          # status stayed `error` until someone re-ran this workflow). It is
+          # measured per running job, not from the run's first job, so a short
+          # job that got a runner early does not count a sibling's queue time.
           RUN_BUDGET_MIN=65
+          # A path-filtered workflow's run is created with the push, as this one
+          # is. One still absent after this grace was filtered out and is not
+          # asked about again.
+          OPTIONAL_GRACE_MIN=10
           # This poller's own ceiling. Past it with suites still queued or inside
           # their budget, the verdict is `unfinished` (a pending status, no
           # issue). Kept under the job's timeout-minutes so the verdict steps run.
           POLL_CAP_MIN=120
-          poll_deadline=$(( $(date +%s) + POLL_CAP_MIN * 60 ))
+          poll_start=$(date +%s)
+          poll_deadline=$(( poll_start + POLL_CAP_MIN * 60 ))
           dev_tip() { gh api "repos/$REPO/git/ref/heads/dev" --jq '.object.sha'; }
           # When the run's first job reached a runner (ISO time), or empty.
           first_start() {
             gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
               --jq '[.jobs[] | select((.runner_name // "") != "") | .started_at | select(. != null)] | min // empty'
           }
+          # When the longest-running job that is running now reached its runner,
+          # or empty when no job is running (all queued, or between jobs).
+          running_since() {
+            gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.status == "in_progress") | .started_at | select(. != null)] | min // empty'
+          }
           # A workflow whose newest run has completed is settled and not asked
           # about again: with a two-hour cap, re-polling all sixteen every minute
-          # would pass GITHUB_TOKEN's 1,000 requests an hour.
+          # would pass GITHUB_TOKEN's 1,000 requests an hour, which every other
+          # workflow in the repository shares. For the same reason a queued run
+          # costs one call (its jobs are read only once it is in progress) and a
+          # path-filtered workflow with no run settles after OPTIONAL_GRACE_MIN.
           settled=" "; failed=""; timedout=""
           while :; do
             pending=""; overrun=""
@@ -108,7 +124,10 @@ jobs:
               runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$SHA&per_page=5" \
                 --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")] | map({id, status, conclusion})')
               if [ "$(jq 'length' <<<"$runs")" = "0" ]; then
-                case " $REQUIRED " in *" $wf "*) pending="$pending $wf(not started)";; esac
+                case " $REQUIRED " in
+                  *" $wf "*) pending="$pending $wf(not started)";;
+                  *) [ $(( $(date +%s) - poll_start )) -lt $(( OPTIONAL_GRACE_MIN * 60 )) ] || settled="$settled$wf ";;
+                esac
                 continue
               fi
               # Newest run first — a re-run supersedes its predecessor's verdict.
@@ -116,7 +135,8 @@ jobs:
               st=$(jq -r '.[0].status' <<<"$runs")
               c=$(jq -r '.[0].conclusion // ""' <<<"$runs")
               if [ "$st" != "completed" ]; then
-                started=$(first_start "$id")
+                if [ "$st" != "in_progress" ]; then pending="$pending $wf($st)"; continue; fi
+                started=$(running_since "$id")
                 if [ -z "$started" ]; then pending="$pending $wf(queued)"; continue; fi
                 ran=$(( $(date +%s) - $(date -d "$started" +%s) ))
                 [ "$ran" -lt $(( RUN_BUDGET_MIN * 60 )) ] || overrun="$overrun $wf(running $(( ran / 60 )) min)"
