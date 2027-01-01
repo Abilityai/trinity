@@ -669,7 +669,8 @@ class GeminiRuntime(AgentRuntime):
 
             # Handle empty response gracefully
             # Sometimes Gemini returns success with no assistant message (tool result IS the response)
-            if not response_text:
+            # #5388: a cancelled run has no text because it was cut off; nothing stands in for it.
+            if not response_text and not get_process_registry().was_terminated(execution_id):
                 logger.warning(f"[Stream] Empty response - parts were: {response_parts[:3] if response_parts else 'EMPTY'}")
                 if tool_use_count > 0:
                     # Tools were used but no final message - use tool result as response
@@ -1216,8 +1217,8 @@ class GeminiRuntime(AgentRuntime):
             tool_use_count = len([e for e in execution_log if e.type == "tool_use"])
             metadata.tool_count = tool_use_count
 
-            # Handle empty response gracefully
-            if not response_text:
+            # Handle empty response gracefully (#5388: not for a cancelled run, as on the chat path)
+            if not response_text and not get_process_registry().was_terminated(session_id):
                 if tool_use_count > 0:
                     # Use tool result as response if available
                     tool_results = [e for e in execution_log if e.type == "tool_result"]

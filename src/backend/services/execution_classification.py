@@ -181,6 +181,15 @@ def is_model_source_refusal_response(response) -> bool:
     return is_model_source_refusal(error_msg)
 
 
+def is_cancelled_turn_response(response) -> bool:
+    """A person cancelled this chat turn and the agent says so (#5388): its
+    typed 409. Never raises."""
+    return (
+        getattr(response, "status_code", None) == 409
+        and _typed_error_code(response) == "cancelled"
+    )
+
+
 def is_turn_check_unavailable_response(response) -> bool:
     """The agent could not ask the platform whose turn this is, so the turn did
     not start (trinity-enterprise#978). A current image answers 502 typed

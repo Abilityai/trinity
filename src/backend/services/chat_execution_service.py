@@ -68,6 +68,7 @@ from services.task_execution_service import (
 from services.execution_classification import (
     _extract_agent_error as _extract_switch_error,
     classify_switch_failure,
+    is_cancelled_turn_response,
     is_model_source_refusal_response,
     is_turn_check_unavailable_response,
     is_turn_refusal,
@@ -1482,6 +1483,12 @@ async def run_chat_turn(
             triggered_by=triggered_by,
             as_task=as_task,
         )
+        # #5388: the agent names a cancelled chat turn. Read before the walk is
+        # committed, like a task's label below.
+        if is_cancelled_turn_response(response):
+            _, metadata, _ = _extract_switch_error(response, "")
+            await _raise_cancelled(
+                name, task_execution_id, cost=metadata.get("cost_usd"), **activities)
         answer = None
         if as_task and response.status_code < 400:
             answer = response.json()

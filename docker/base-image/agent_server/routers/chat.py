@@ -73,6 +73,17 @@ def _retain_terminal(execution_id, envelope: dict) -> None:
         logger.debug("[#2944] retain failed for %r", execution_id, exc_info=True)
 
 
+def _cancelled_chat_turn(metadata=None) -> HTTPException:
+    """#5388: what `/api/chat` answers for a turn a person cancelled. An error,
+    not `/api/task`'s labelled 200: a backend that does not know the label would
+    store a 200 as the reply. What the turn had cost travels with it."""
+    detail = {"message": "Execution cancelled by user", "error_code": "cancelled"}
+    cost = getattr(metadata, "cost_usd", None)
+    if cost:
+        detail["metadata"] = {"cost_usd": cost}
+    return HTTPException(status_code=409, detail=detail)
+
+
 @router.post("/api/chat")
 async def chat(request: ChatRequest, response: Response = None):
     """
@@ -122,6 +133,10 @@ async def chat(request: ChatRequest, response: Response = None):
             # #1020: feed the richer /health signal — count this execution and
             # record success/failure (drives consecutive_failures).
             agent_state.record_task_start()
+
+            def cancelled() -> bool:
+                return bool(request.execution_id) and registry.was_terminated(request.execution_id)
+
             try:
                 response_text, execution_log, metadata, raw_messages = await runtime.execute(
                     prompt=request.message,
@@ -134,17 +149,37 @@ async def chat(request: ChatRequest, response: Response = None):
                     **execute_kwargs,
                 )
             except HTTPException as exc:
-                agent_state.record_task_finish(success=False)
+                # #5388: the rule of `/api/task` (#679). A cancelled run can end
+                # as any error; 503/429 stay what they are, the backend acts on them.
+                is_cancel = exc.status_code not in (503, 429) and cancelled()
+                agent_state.record_task_finish(success=None if is_cancel else False)
                 # #2944: the failure terminal is retained too — a watchdog that
                 # finds it writes the REAL error instead of the orphan string.
+                envelope = result_callback._envelope_from_http_exception(exc)
                 _retain_terminal(
                     request.execution_id,
-                    result_callback._envelope_from_http_exception(exc),
+                    result_callback._cancelled_override(envelope) if is_cancel else envelope,
                 )
+                if is_cancel:
+                    logger.info(f"[Chat] Turn {request.execution_id} cancelled by user (status {exc.status_code})")
+                    exc = _cancelled_chat_turn()
                 _reraise_with_auth_override(exc, auth_override)
             except BaseException:
                 agent_state.record_task_finish(success=False)
                 raise
+            # #5388: a CLI can also exit 0 on the cancel (Gemini CLI always
+            # does), so what it returned is not an answer.
+            if cancelled():
+                logger.info(f"[Chat] Turn {request.execution_id} cancelled by user")
+                agent_state.record_task_finish(success=None)
+                _retain_terminal(
+                    request.execution_id,
+                    result_callback._cancelled_override(result_callback._success_envelope(
+                        response_text, raw_messages, metadata,
+                        getattr(metadata, "session_id", None),
+                    )),
+                )
+                _reraise_with_auth_override(_cancelled_chat_turn(metadata), auth_override)
             agent_state.record_task_finish(success=True)
             # #2944: retained BEFORE the response is sent — the send is the part
             # that can fail when the backend went away. `/api/chat` carries no
