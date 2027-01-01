@@ -355,9 +355,13 @@ class GeminiRuntime(AgentRuntime):
             )
 
         # Capture the session a SUCCESSFUL turn ran in; a reset during the turn
-        # drops it.
+        # drops it, and a cancelled turn (#5388) is not one.
         sid = _valid_session_id(result[2].session_id)
-        if sid and agent_state.chat_session_generation == generation:
+        if (
+            sid
+            and agent_state.chat_session_generation == generation
+            and not get_process_registry().was_terminated(execution_id)
+        ):
             agent_state.chat_session_id = sid
             agent_state.chat_session_model = model
             # trinity-enterprise#1845: tell the sweep this one is in use.

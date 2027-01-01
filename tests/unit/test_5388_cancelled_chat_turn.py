@@ -277,6 +277,13 @@ def test_a_turn_nobody_cancelled_answers_as_before(agent, lines, reply):
     assert agent.kept()["status"] == "success"
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+def test_only_a_finished_gemini_turn_names_the_conversation_to_continue(agent, cancel):
+    agent.runs("gemini", GEMINI["half-an-answer"], stay=cancel)
+    agent.turn(cancel=cancel)
+    assert agent.state.chat_session_id == (None if cancel else _SID)
+
+
 def test_a_turn_that_failed_on_its_own_is_still_a_failure(agent):
     agent.runs("codex", CODEX["waiting"], stay=False)
     agent.monkeypatch.setattr(agent_chat.get_runtime(), "execute", AsyncMock(
