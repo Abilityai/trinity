@@ -18,11 +18,13 @@ version: 2
 #     keep their own PRs, see that entry.
 #   - version updates, major: one PR per dependency, never inside a group
 #     (the backend's coupled sets excepted: they move together at any level).
-#   - security updates: grouped per ecosystem against `main` by the two
-#     security-only entries at the end. An entry that sets `target-branch`
-#     has none of its options applied to security updates (options reference,
-#     `target-branch`), which is why they used to arrive one PR per package
-#     and per directory.
+#   - security updates: grouped against `main` by the security-only entries
+#     at the end (npm; the backend's pip manifests; the agent image apart).
+#     An entry that sets `target-branch` has none of its options applied to
+#     security updates (options reference, `target-branch`), which is why they
+#     used to arrive one PR per package and per directory.
+#   - `schedule` (and the Monday 05:00 UTC above) covers VERSION updates only.
+#     A security PR opens when the alert lands, on any day.
 updates:
   # GitHub Actions: catch new SHAs for already-pinned third-party actions and
   # flag CVEs in first-party actions. Weekly cadence — security PRs from
@@ -238,7 +240,7 @@ updates:
   - package-ecosystem: pip
     directories:
       - /src/backend
-      - /docker/base-image
+      - /docker/scheduler
       - /tests
     schedule:
       interval: weekly
@@ -254,6 +256,33 @@ updates:
         update-types:
           - patch
           - minor
-        # Held by payments-py's own requirements: these can only move with it,
-        # so each arrives alone instead of holding the grouped PR red.
-        exclude-patterns: ["payments-py", "python-socketio"]
+        # The same list the backend entry's version-update `patch-and-minor`
+        # excludes: the coupled sets, the payments set, the packages
+        # tests/requirements-test.txt pins exactly, and the capped ones. None of
+        # them can move one package at a time (#5185: opentelemetry-api alone
+        # could not install), so each arrives alone instead of holding every
+        # other pip security fix red (tests/unit/test_ent1124_image_pin_manifest.py).
+        exclude-patterns: ["python-multipart", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
+                           "numpy", "tokenizers", "huggingface-hub", "payments-py", "a2a-sdk", "mcp",
+                           "python-socketio", "pyjwt", "jsonschema", "websocket-client",
+                           "helicone-helpers", "black", "mkdocs", "mkdocs-material", "mkdocstrings",
+                           "mike", "pytest-asyncio", "fastapi", "sqlalchemy", "apscheduler"]
+
+  # The agent image apart, as on the version-update side: its fixes are their
+  # own PR, never mixed into the backend's.
+  - package-ecosystem: pip
+    directory: /docker/base-image
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+      - docker
+    groups:
+      security-patch-and-minor:
+        applies-to: security-updates
+        update-types:
+          - patch
+          - minor
