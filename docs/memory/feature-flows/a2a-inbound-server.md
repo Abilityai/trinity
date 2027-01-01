@@ -64,7 +64,7 @@ Each door binds a task handle to the caller that minted it:
 
 | Door | Binding |
 |---|---|
-| Bearer (MCP key or JWT) | `routers/a2a.py::_bearer_started_by` — the row's `triggered_by == "a2a"`, `source_user_id == caller.id` (never None), `source_mcp_key_id == caller.mcp_key_id` (None on both sides for a JWT) |
+| Bearer (MCP key or JWT) | `routers/a2a.py::_bearer_started_by` — the row's `triggered_by == "a2a"`, `source_user_id == caller.id` (never None), `source_mcp_key_id == caller.mcp_key_id` (None on both sides for a JWT). An agent's key is matched by the key alone: its row records the person of the turn it acts in, or nobody |
 | AAuth | `aauth_inbound.execution_owned_by(exec_id, identity)` |
 | Paid | `_payer_for_task` — the payer bound to the row |
 
