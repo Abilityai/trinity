@@ -86,10 +86,10 @@
             data-testid="own-provider-url"
           />
         </div>
-        <p v-if="account" class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="own-provider-account-note">
-          For an agent whose model starts with <code class="font-mono">{{ account.id }}/</code>. The provider's credentials stay on the Credentials pane: {{ account.credentials }}. The agent uses these values after its next stop and start.
+        <p v-if="account" class="break-words text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="own-provider-account-note">
+          For an agent whose model starts with <code class="font-mono">{{ account.id }}/</code>. The provider's credentials stay on the Credentials pane: <template v-for="(part, i) in credentialParts" :key="i"><code v-if="part.isName" class="font-mono">{{ part.text }}</code><template v-else>{{ part.text }}</template></template>. The agent uses these values after its next stop and start.
         </p>
-        <p v-else class="text-[12.5px] text-gray-600 dark:text-gray-400">
+        <p v-else class="break-words text-[12.5px] text-gray-600 dark:text-gray-400">
           If the endpoint needs a key, add <code class="font-mono">{{ keyName }}</code> on the Credentials pane. The key is sent only to this address. The agent uses the address after its next stop and start.
         </p>
         <InlineError :message="errors.other" @dismiss="errors.other = ''" />
@@ -144,6 +144,12 @@ const errors = reactive({ id: '', base_url: '', settings: {}, other: '' })
 const builtin = ref([])
 
 const account = computed(() => builtin.value.find((p) => p.id === draft.kind) || null)
+// The variable names in the provider's `credentials` sentence, apart from the
+// words between them, so the names read as code like the endpoint form's.
+const credentialParts = computed(() => (account.value?.credentials || '')
+  .split(/([A-Z0-9]+(?:_[A-Z0-9]+)+)/)
+  .map((text, i) => ({ text, isName: i % 2 === 1 }))
+  .filter((part) => part.text))
 const summary = computed(() => {
   const p = provider.value
   if (!p) return ''

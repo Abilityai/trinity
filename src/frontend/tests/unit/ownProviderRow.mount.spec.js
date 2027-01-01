@@ -197,6 +197,19 @@ describe('OwnProviderRow', () => {
       expect(q('own-provider-id').exists()).toBe(true)
     })
 
+    it('shows every name from `.env` in the note as code, and the words between them as text', async () => {
+      const keys = 'AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY'
+      await open(async () => ({ provider: null, builtin_providers: [{ ...BUILTIN[0], credentials: keys }] }))
+      await flushPromises()
+      await q('own-provider-edit').trigger('click')
+      await q('own-provider-kind').setValue('amazon-bedrock')
+      const note = q('own-provider-account-note')
+      expect(note.findAll('code').map((c) => c.text())).toEqual([
+        'amazon-bedrock/', 'AWS_BEARER_TOKEN_BEDROCK', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+      ])
+      expect(note.text()).toContain(`Credentials pane: ${keys}. The agent`)
+    })
+
     it('saves only the filled fields, trimmed, and no address', async () => {
       await openForm()
       await q('own-provider-id').setValue('lmstudio')
