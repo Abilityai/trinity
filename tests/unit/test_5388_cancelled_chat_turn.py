@@ -389,19 +389,35 @@ def test_a_cancelled_chat_turn_is_stored_as_cancelled(w, agent, monkeypatch, run
     assert ActivityState.CANCELLED in states and ActivityState.FAILED not in states
 
 
-def test_a_finished_gemini_turn_is_stored_as_before(w, agent, monkeypatch):  # noqa: F811
-    agent.runs("gemini", GEMINI["waiting"], stay=False)
+def _turn_nobody_cancels(w, agent, monkeypatch):  # noqa: F811
     monkeypatch.setenv("AGENT_AUTH_SECRET", "s5388-agent-secret")
     monkeypatch.setattr(_CE, "_walk_chat_dispatch", _REAL_WALK)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(_AUTH, "httpx", SimpleNamespace(AsyncClient=lambda **kw: real_client(
         transport=httpx.ASGITransport(app=agent.app), **kw)))
+    return _C._say(w, _C._person(OWNER), "hello")
 
-    assert _C._say(w, _C._person(OWNER), "hello") == PLACEHOLDER
+
+def test_a_finished_gemini_turn_is_stored_as_before(w, agent, monkeypatch):  # noqa: F811
+    agent.runs("gemini", GEMINI["waiting"], stay=False)
+
+    assert _turn_nobody_cancels(w, agent, monkeypatch) == PLACEHOLDER
 
     row = db.get_execution(db.get_agent_executions(FIN, limit=1)[0].id)
     assert (row.status, row.response) == ("success", PLACEHOLDER)
     assert _replies() == [PLACEHOLDER]
+
+
+def test_another_conflict_from_the_agent_is_not_read_as_a_cancel(w, agent, monkeypatch):  # noqa: F811
+    agent.runs("gemini", [])
+    monkeypatch.setattr(agent_chat.get_runtime(), "execute", AsyncMock(
+        side_effect=HTTPException(status_code=409, detail="something else")))
+
+    with pytest.raises(HTTPException) as error:
+        _turn_nobody_cancels(w, agent, monkeypatch)
+
+    assert error.value.status_code == 503
+    assert db.get_execution(db.get_agent_executions(FIN, limit=1)[0].id).status == "failed"
 
 
 def test_what_a_cancelled_turn_had_cost_stays_on_its_row(w, agent, monkeypatch):  # noqa: F811
