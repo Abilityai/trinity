@@ -123,7 +123,7 @@ async def _salvage(agent_name: str, execution_id: str,
             # The attempt before this one, still held under the same id.
             kind = "none"
         if kind == "found":
-            filled = await asyncio.to_thread(_fill_row, execution_id, record)
+            filled = await asyncio.to_thread(_fill_row, execution_id, record, agent_name)
             logger.info(
                 "[#2887] timed-out execution %s on %s: %s",
                 execution_id, agent_name,
@@ -142,12 +142,11 @@ async def _salvage(agent_name: str, execution_id: str,
         await asyncio.sleep(SALVAGE_POLL_S)
 
 
-def _fill_row(execution_id: str, record: dict) -> bool:
+def _fill_row(execution_id: str, record: dict, agent_name: str) -> bool:
     """Write the retained record's evidence onto the row's empty columns.
     Blocking; called in a thread."""
     from database import db
-    from services.execution_classification import _compute_context_used
-    from services.model_context import DEFAULT_CONTEXT_WINDOW
+    from services import opencode_run_record
     from services.runtime_secret_scrub import get_staged_values, scrub_obj
     from services.tool_call_summary import extract_tool_calls
     from utils.credential_sanitizer import sanitize_dict, sanitize_execution_log
@@ -175,11 +174,7 @@ def _fill_row(execution_id: str, record: dict) -> bool:
     cost = metadata.get("cost_usd")
     if isinstance(cost, bool) or not isinstance(cost, (int, float)):
         cost = None
-    context_used = _compute_context_used(metadata) if metadata else None
-    context_max = (
-        (metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW)
-        if context_used else None
-    )
+    kept = opencode_run_record.record_for(db, agent_name, metadata)
 
     return db.backfill_failed_execution_evidence(
         execution_id,
@@ -187,6 +182,6 @@ def _fill_row(execution_id: str, record: dict) -> bool:
         tool_calls=tool_calls_json,
         claude_session_id=session_id,
         cost=cost,
-        context_used=context_used or None,
-        context_max=context_max,
+        context_used=kept.context_used,
+        context_max=kept.context_max if kept.context_used else None,
     )

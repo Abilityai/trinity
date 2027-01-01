@@ -1,7 +1,7 @@
 """Shared leaf helpers for the schedule operations package.
 
-`_norm_ts` and the success-rate rule (`finished_success_rate`,
-`FAILED_STATUSES`, `FAILED_STATUS_SQL`) are the cross-slice module-globals
+`_norm_ts`, the success-rate rule (`finished_success_rate`, `FAILED_STATUSES`,
+`FAILED_STATUS_SQL`) and `cost_unreported_sql` are the cross-slice module-globals
 (imported by the executions / analytics / stats slices). `_generate_id` is an
 MRO-shared static on `ScheduleCommonMixin`, inherited by every schedule slice."""
 
@@ -47,6 +47,29 @@ def finished_success_rate(success, failed, *, percent: bool = False) -> Optional
     if finished <= 0:
         return None
     return round(success / finished * 100, 1) if percent else round(success / finished, 4)
+
+
+def on_opencode_sql(prefix: str = "") -> str:
+    """SQL condition: the run's agent is on record as an OpenCode agent. A
+    soft-deleted agent still counts; it keeps its row. Not correlated, so the
+    agents are read once per query."""
+    return (f"{prefix}agent_name IN "
+            "(SELECT agent_name FROM agent_ownership WHERE runtime = 'opencode')")
+
+
+def cost_unreported_sql(prefix: str = "", *, in_flight: bool = False) -> str:
+    """SQL condition: a finished OpenCode run whose provider reported no cost
+    (#5389). It must not be read as a run that cost nothing.
+
+    A skipped run has no cost to report, and a script run (`script_run`, #1512)
+    used no model. The one definition for the totals (stats, analytics) and for
+    a single run (`get_opencode_run_gaps`). Only the single run counts one
+    still `in_flight`: a total would flip each time a run starts and ends."""
+    statuses = "'success', 'failed', 'error', 'cancelled'"
+    if in_flight:
+        statuses += ", 'running', 'queued', 'pending_retry'"
+    return (f"{prefix}cost IS NULL AND {prefix}script_run IS NULL "
+            f"AND {prefix}status IN ({statuses}) AND {on_opencode_sql(prefix)}")
 
 
 class ScheduleCommonMixin:

@@ -17,7 +17,7 @@ from ..tables import (
 )
 from models import TaskExecutionStatus
 from utils.helpers import iso_cutoff
-from ._common import FAILED_STATUSES, _norm_ts, finished_success_rate
+from ._common import FAILED_STATUSES, _norm_ts, cost_unreported_sql, finished_success_rate
 
 logger = logging.getLogger("db.schedules")
 
@@ -158,12 +158,13 @@ class ScheduleAnalyticsMixin:
         with get_engine().connect() as conn:
             agg_rows = conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT
                         substr(started_at, 1, 10) AS day,
                         status,
                         COUNT(*) AS n,
-                        SUM(COALESCE(cost, 0)) AS cost_sum
+                        SUM(COALESCE(cost, 0)) AS cost_sum,
+                        SUM(CASE WHEN {cost_unreported_sql()} THEN 1 ELSE 0 END) AS cost_unreported
                     FROM schedule_executions
                     WHERE schedule_id = :sid AND started_at > :cutoff
                     GROUP BY day, status
@@ -203,6 +204,7 @@ class ScheduleAnalyticsMixin:
         # every row, so a running or skipped run read as a failure.
         success_rate = finished_success_rate(success_count, failed_count)
         cost_total = round(sum(cost_by_status.values()), 4)
+        cost_unreported = sum(int(row["cost_unreported"] or 0) for row in agg_rows)
 
         sampled = len(detail_rows) > cap
         sample_size = cap if sampled else len(detail_rows)
@@ -260,7 +262,7 @@ class ScheduleAnalyticsMixin:
         ]
 
         timeline_by_day: Dict[str, Dict[str, float]] = defaultdict(
-            lambda: {"success": 0, "failed": 0, "cost": 0.0}
+            lambda: {"success": 0, "failed": 0, "cost": 0.0, "cost_unreported": 0}
         )
         for row in agg_rows:
             day = row["day"]
@@ -269,6 +271,7 @@ class ScheduleAnalyticsMixin:
             n = int(row["n"] or 0)
             cost_sum = float(row["cost_sum"] or 0.0)
             timeline_by_day[day]["cost"] += cost_sum
+            timeline_by_day[day]["cost_unreported"] += int(row["cost_unreported"] or 0)
             if row["status"] == TaskExecutionStatus.SUCCESS:
                 timeline_by_day[day]["success"] += n
             elif row["status"] in FAILED_STATUSES:
@@ -281,12 +284,14 @@ class ScheduleAnalyticsMixin:
         day = start_utc
         while day <= now_utc:
             iso = day.isoformat()
-            bucket = timeline_by_day.get(iso, {"success": 0, "failed": 0, "cost": 0.0})
+            bucket = timeline_by_day.get(
+                iso, {"success": 0, "failed": 0, "cost": 0.0, "cost_unreported": 0})
             timeline.append({
                 "date": iso,
                 "success": int(bucket["success"]),
                 "failed": int(bucket["failed"]),
                 "cost": round(float(bucket["cost"]), 4),
+                "cost_unreported_count": int(bucket["cost_unreported"]),
             })
             day = day + timedelta(days=1)
 
@@ -298,7 +303,7 @@ class ScheduleAnalyticsMixin:
             "cancelled_count": cancelled_count,
             "success_rate": success_rate,
             "duration_ms": {"p50": p50, "p95": p95, "p99": p99},
-            "cost": {"total": cost_total},
+            "cost": {"total": cost_total, "unreported_count": cost_unreported},
             "tool_calls": {"top": tool_top5, "total_calls": tool_call_total},
             "timeline": timeline,
             "sampled": sampled,

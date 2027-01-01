@@ -23,6 +23,7 @@ from models import (
     FleetExecutionSummary,
     User,
 )
+from services import opencode_run_record
 from services.agent_service.helpers import (
     accessible_agent_names, acting_person_agents, narrow_to_agent, viewer_own_rows,
 )
@@ -211,4 +212,5 @@ async def list_fleet_executions(
         offset=offset,
         **own_rows,
     )
-    return [FleetExecutionSummary(**r) for r in rows]
+    # #5389: an OpenCode run recorded earlier may hold a use no window could.
+    return [FleetExecutionSummary(**r) for r in opencode_run_record.annotate(db, rows)]

@@ -33,7 +33,6 @@ from database import db
 from services.agent_auth import agent_httpx_client
 from models import ActivityState, ActivityType, TaskExecutionStatus, activity_state_for_terminal
 from services.activity_service import activity_service
-from services.model_context import DEFAULT_CONTEXT_WINDOW
 from services.agent_call_limiter import (
     BackendAgentCallBudgetExhausted,
     BackendAgentCallCancelled,
@@ -60,6 +59,7 @@ from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
 from services import allowed_tools_policy  # ent#1396
 from services import file_mentions
+from services import opencode_run_record  # #5389
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -1935,6 +1935,7 @@ class TaskExecutionService:
         # #831: Resolve null model → platform default so a Claude Code agent
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
+        requested_model = model
         try:
             # abilityai/trinity-enterprise#1893: an agent on the source whose
             # running container lost it is refused before any agent call. One
@@ -1978,6 +1979,14 @@ class TaskExecutionService:
                 error=model_source_provider.refusal_sentence(error_msg),
                 error_code=TaskExecutionErrorCode.MODEL_SOURCE_REFUSED,
             ), _AttemptState(start_time=_now, turn_started_at=_now))
+        if execution_id and model and requested_model and model != requested_model \
+                and _resolve_agent_runtime(agent_name) == opencode_run_record.RUNTIME:
+            # #5389: the row was stamped with the saved model; the turn is sent
+            # with the agent's own. The terminal write records what it ran on.
+            try:
+                db.set_run_model(execution_id, model)
+            except Exception as e:  # noqa: BLE001 — never fail a turn over the record
+                logger.warning(f"[#5389] model of {execution_id} not recorded: {type(e).__name__}")
         if _stamp_default:
             # ent#1202: a row created elsewhere (the scheduler's reminder,
             # schedule and loop rows) was stamped before this resolution, so
@@ -3765,7 +3774,7 @@ class TaskExecutionService:
                         f"[TaskExecService] Failed to serialize execution_log for {eid}: {e}"
                     )
 
-            context_used = _compute_context_used(metadata) or 0
+            record = opencode_run_record.record_for(db, agent_name, metadata)
             sanitized_resp = sanitize_response(envelope.response)
 
             # #2467: derive turn-integrity flags (background tasks killed at
@@ -3831,8 +3840,9 @@ class TaskExecutionService:
                     status=TaskExecutionStatus.SUCCESS,
                     result=ExecutionResult(
                         response=sanitized_resp,
-                        context_used=context_used if context_used > 0 else None,
-                        context_max=metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW,
+                        context_used=record.context_used,
+                        context_max=record.context_max,
+                        model_used=record.model_used,
                         cost=total_cost,
                         tool_calls=tool_calls_json,
                         execution_log=execution_log_json,
@@ -3923,8 +3933,8 @@ class TaskExecutionService:
                 status=TaskExecutionStatus.SUCCESS,
                 response=sanitized_resp or "",
                 cost=total_cost,
-                context_used=context_used if context_used > 0 else None,
-                context_max=metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW,
+                context_used=record.context_used,
+                context_max=record.context_max,
                 session_id=claude_session_id,
                 execution_log=execution_log_json,
                 raw_response=envelope.raw_response,
@@ -3942,10 +3952,8 @@ class TaskExecutionService:
         # wedged. Sanitize the partial metadata as defense-in-depth.
         partial_metadata = sanitize_dict(metadata) if metadata else {}
         salvage_cost_raw = partial_metadata.get("cost_usd") if partial_metadata else None
-        salvage_context = _compute_context_used(partial_metadata) if partial_metadata else None
-        salvage_context_max = (
-            (partial_metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW) if partial_metadata else None
-        )
+        salvage = (opencode_run_record.record_for(db, agent_name, partial_metadata)
+                   if partial_metadata else opencode_run_record.NOTHING)
         if envelope.previous_attempt_cost > 0:
             base = salvage_cost_raw if isinstance(salvage_cost_raw, (int, float)) else 0.0
             salvage_cost: Optional[float] = base + envelope.previous_attempt_cost
@@ -3999,8 +4007,9 @@ class TaskExecutionService:
                 result=ExecutionResult(
                     error=envelope.error,
                     cost=salvage_cost,
-                    context_used=salvage_context,
-                    context_max=salvage_context_max,
+                    context_used=salvage.context_used,
+                    context_max=salvage.context_max,
+                    model_used=salvage.model_used,
                     # #1853: mirror SUCCESS — persist the sanitized transcript, the
                     # tool_calls summary, and the session id so the failing row is
                     # diagnosable via the same API as a successful one.
@@ -4099,8 +4108,8 @@ class TaskExecutionService:
             error=envelope.error,
             error_code=envelope.error_code,
             cost=salvage_cost,
-            context_used=salvage_context,
-            context_max=salvage_context_max,
+            context_used=salvage.context_used,
+            context_max=salvage.context_max,
         )
 
 

@@ -2365,6 +2365,9 @@ class FleetExecutionStats(BaseModel):
     # the field additive for any client that predates it.
     deleted_agent_count: int = 0
     deleted_agent_cost: float = 0.0
+    # #5389: finished OpenCode runs in the totals above that reported no cost.
+    cost_unreported_count: int = 0
+    deleted_agent_cost_unreported_count: int = 0
 
 
 class ExecutionTimelineSplit(BaseModel):
@@ -3149,8 +3152,11 @@ class DurationPercentiles(BaseModel):
 
 
 class CostTotals(BaseModel):
-    """Cost totals in USD for the analytics window."""
+    """Cost totals in USD for the analytics window. `total` covers the runs
+    that reported a cost; `unreported_count` is how many finished OpenCode runs
+    reported none (#5389), so a 0 beside it is not a cost of nothing."""
     total: float = 0.0
+    unreported_count: int = 0
 
 
 class ToolCallEntry(BaseModel):
@@ -3179,6 +3185,7 @@ class TimelineEntry(BaseModel):
     success: int
     failed: int
     cost: float
+    cost_unreported_count: int = 0  # as on CostTotals
 
 
 class ScheduleAnalyticsResponse(BaseModel):
@@ -5047,6 +5054,13 @@ class ScheduleResponse(BaseModel):
     timeout_seconds: Optional[int] = None
     allowed_tools: Optional[List[str]] = None
     model: Optional[str] = None  # Model override (MODEL-001)
+    # #5389, on an OpenCode agent only: the model the runs use, and whether it
+    # is the saved `model` ("schedule") or the agent's own ("agent", where
+    # `run_model` is null when the agent's model is not on record). An agent on
+    # a managed model source does not run a saved model it was not given. Both
+    # null on another runtime: `model`, else the platform default, is the answer.
+    run_model: Optional[str] = None
+    run_model_source: Optional[Literal["schedule", "agent"]] = None
     # Validation configuration (VALIDATE-001)
     validation_enabled: bool = False
     validation_prompt: Optional[str] = None
@@ -5222,6 +5236,9 @@ class ExecutionSummary(BaseModel):
     # most 200 characters — so a list of failures reads without one
     # get_execution_result per row. The full text stays on /executions/{id}.
     error: Optional[str] = None
+    # #5389: an OpenCode run whose provider reported no cost, or has not yet.
+    # `cost` is null then, and must not be read as 0. False on other runtimes.
+    cost_unreported: bool = False
 
     # EXCLUDED (large fields - fetch via /executions/{id}):
     # - response: Optional[str]      # Full response text
@@ -5288,6 +5305,8 @@ class ExecutionResponse(BaseModel):
     # ent#1105: the project an edition attributed this execution to, present
     # only when the reader may see that project (the attribution seam's annotate).
     project_id: Optional[str] = None
+    # #5389 — as on ExecutionSummary.
+    cost_unreported: bool = False
 
     class Config:
         from_attributes = True

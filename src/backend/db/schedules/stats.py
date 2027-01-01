@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from ..engine import get_engine
 from utils.helpers import iso_cutoff
-from ._common import FAILED_STATUS_SQL, _norm_ts, finished_success_rate
+from ._common import FAILED_STATUS_SQL, _norm_ts, cost_unreported_sql, finished_success_rate
 from .analytics import _BUCKET_ORDER, _bucket_for_trigger
 
 
@@ -154,6 +154,7 @@ class ScheduleStatsMixin:
                     SUM(CASE WHEN status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count,
                     SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running_count,
                     SUM(COALESCE(cost, 0)) as total_cost,
+                    SUM(CASE WHEN {cost_unreported_sql()} THEN 1 ELSE 0 END) as cost_unreported_count,
                     MAX(started_at) as last_execution_at
                 FROM schedule_executions
                 WHERE started_at > :cutoff
@@ -176,6 +177,7 @@ class ScheduleStatsMixin:
                     "success_rate": finished_success_rate(
                         success_count, row["failed_count"], percent=True),
                     "total_cost": round(row["total_cost"], 4) if row["total_cost"] else 0,
+                    "cost_unreported_count": row["cost_unreported_count"] or 0,
                     "last_execution_at": row["last_execution_at"]
                 })
 
@@ -202,6 +204,8 @@ class ScheduleStatsMixin:
                     SUM(CASE WHEN started_at > :c24 AND status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count_24h,
                     SUM(CASE WHEN started_at > :c24 AND status = 'running' THEN 1 ELSE 0 END) as running_count_24h,
                     SUM(CASE WHEN started_at > :c24 THEN COALESCE(cost, 0) ELSE 0 END) as total_cost_24h,
+                    SUM(CASE WHEN started_at > :c24 AND {cost_unreported_sql()} THEN 1 ELSE 0 END)
+                        as cost_unreported_24h,
                     MAX(CASE WHEN started_at > :c24 THEN started_at ELSE NULL END) as last_execution_at_24h,
                     COUNT(*) as task_count_7d,
                     SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_count_7d,
@@ -235,6 +239,7 @@ class ScheduleStatsMixin:
                     "success_rate": finished_success_rate(
                         success_count_24h, failed_count_24h, percent=True),
                     "total_cost": round(row["total_cost_24h"] or 0, 4),
+                    "cost_unreported_count": row["cost_unreported_24h"] or 0,
                     "last_execution_at": row["last_execution_at_24h"],
                     "task_count_7d": task_count_7d,
                     "success_count_7d": success_count_7d,
@@ -502,6 +507,7 @@ class ScheduleStatsMixin:
                 "total_cost": 0.0, "success_rate": 0.0,
                 "running_count": 0, "queued_count": 0, "hours": hours,
                 "deleted_agent_count": 0, "deleted_agent_cost": 0.0,
+                "cost_unreported_count": 0, "deleted_agent_cost_unreported_count": 0,
             }
 
         bind: Dict = {}
@@ -535,6 +541,8 @@ class ScheduleStatsMixin:
                     SUM(CASE WHEN {time_cond} AND se.status = 'success' THEN 1 ELSE 0 END) AS success_count,
                     SUM(CASE WHEN {time_cond} AND se.status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) AS failed_count,
                     SUM(CASE WHEN {time_cond} THEN COALESCE(se.cost, 0) ELSE 0 END) AS total_cost,
+                    SUM(CASE WHEN {time_cond} AND {cost_unreported_sql("se.")} THEN 1 ELSE 0 END)
+                        AS cost_unreported_count,
                     SUM(CASE WHEN se.status = 'running' THEN 1 ELSE 0 END) AS running_count,
                     SUM(CASE WHEN se.status = 'queued' THEN 1 ELSE 0 END) AS queued_count,
                     -- #1743: the slice of the window that belongs to no LIVE agent.
@@ -546,7 +554,10 @@ class ScheduleStatsMixin:
                     SUM(CASE WHEN {time_cond} AND ao.agent_name IS NULL THEN 1 ELSE 0 END)
                         AS deleted_agent_count,
                     SUM(CASE WHEN {time_cond} AND ao.agent_name IS NULL
-                             THEN COALESCE(se.cost, 0) ELSE 0 END) AS deleted_agent_cost
+                             THEN COALESCE(se.cost, 0) ELSE 0 END) AS deleted_agent_cost,
+                    SUM(CASE WHEN {time_cond} AND ao.agent_name IS NULL
+                              AND {cost_unreported_sql("se.")} THEN 1 ELSE 0 END)
+                        AS deleted_agent_cost_unreported_count
                 FROM schedule_executions se
                 -- Joins only LIVE agents, so both a soft-deleted row (deleted_at
                 -- set) and a hard-purged one (no row at all) fall to NULL.
@@ -573,6 +584,8 @@ class ScheduleStatsMixin:
                 "hours": hours,
                 "deleted_agent_count": row["deleted_agent_count"] or 0,
                 "deleted_agent_cost": round(row["deleted_agent_cost"] or 0.0, 4),
+                "cost_unreported_count": row["cost_unreported_count"] or 0,
+                "deleted_agent_cost_unreported_count": row["deleted_agent_cost_unreported_count"] or 0,
             }
 
     # ------------------------------------------------------------------

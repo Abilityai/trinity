@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import NamedTuple, Optional, List, Dict, Tuple
 
-from sqlalchemy import select, insert, update, and_, case, func, or_
+from sqlalchemy import select, insert, update, and_, case, func, or_, text
 
 from ..engine import get_engine
 from ..query_helpers import latest_per_group, persons_workspace_turn, shared_scheduled_runs, viewer_scope
@@ -23,7 +23,7 @@ from utils.helpers import (
     to_utc_iso,
     utc_now_iso,
 )
-from ._common import _norm_ts
+from ._common import _norm_ts, cost_unreported_sql, on_opencode_sql
 from utils import request_memo
 from utils.sign_in_token import is_sign_in_grant
 
@@ -39,6 +39,13 @@ _SHORT_ERROR_MAX = 200
 SCHEDULED_RUN_STATUS_FIELDS = (
     "id", "schedule_id", "agent_name", "status", "started_at", "completed_at", "duration_ms", "triggered_by",
 )
+
+
+class OpenCodeRunGap(NamedTuple):
+    """What an OpenCode run's row does not know (#5389)."""
+
+    cost_unreported: bool      # no cost from its provider, or not yet
+    impossible_context: bool   # the recorded use is larger than the window
 
 
 def _or_started_by(mine, started_by: Optional[Tuple[str, str]], dispatched_with: Optional[Tuple[str, str]]):
@@ -691,6 +698,11 @@ class ScheduleExecutionsMixin:
             # and on every terminal writer that doesn't derive it.
             if r.turn_integrity is not None:
                 values["turn_integrity"] = r.turn_integrity
+            if r.model_used is not None:
+                # #5389: no model ran on a script run (#1512), so it keeps none.
+                values["model_used"] = case(
+                    (schedule_executions.c.script_run.is_(None), r.model_used),
+                    else_=schedule_executions.c.model_used)
 
             if status == TaskExecutionStatus.SUCCESS:
                 # Agent's own completion result wins over everything except a
@@ -1407,6 +1419,39 @@ class ScheduleExecutionsMixin:
         )
         with get_engine().begin() as conn:
             return conn.execute(stmt).rowcount > 0
+
+    def set_run_model(self, execution_id: str, model: str) -> bool:
+        """Replace the saved model on a row with the one its turn is sent with
+        (#5389). For a turn that does not run on the model it was created with;
+        :meth:`stamp_model_used_if_null` is the writer that only fills a blank.
+        A script run keeps none (#1512). Returns whether a row was updated."""
+        stmt = (
+            update(schedule_executions)
+            .where(and_(
+                schedule_executions.c.id == execution_id,
+                schedule_executions.c.script_run.is_(None),
+            ))
+            .values(model_used=model)
+        )
+        with get_engine().begin() as conn:
+            return conn.execute(stmt).rowcount > 0
+
+    def get_opencode_run_gaps(self, execution_ids) -> Dict[str, OpenCodeRunGap]:
+        """`{id: OpenCodeRunGap}` for the given runs that are an OpenCode
+        agent's and lack a figure (#5389); a run with neither gap is absent."""
+        ids = list(dict.fromkeys(execution_ids or ()))
+        if not ids:
+            return {}
+        c = schedule_executions.c
+        unreported = case((text(cost_unreported_sql(in_flight=True)), 1), else_=0)
+        impossible = case((c.context_used > c.context_max, 1), else_=0)
+        stmt = select(c.id, unreported.label("unreported"), impossible.label("impossible")).where(
+            c.id.in_(ids), text(on_opencode_sql()))
+        with get_engine().connect() as conn:
+            return {
+                row.id: OpenCodeRunGap(bool(row.unreported), bool(row.impossible))
+                for row in conn.execute(stmt) if row.unreported or row.impossible
+            }
 
     def stamp_execution_channel_context(
         self,
