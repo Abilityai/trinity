@@ -61,7 +61,7 @@ export const useSessionsStore = defineStore('sessions', {
     brainOrbVoiceAvailable: false, // trinity-enterprise#60 — Brain Orb voice tile (Phase 3)
     brainOrbWriteAvailable: false, // trinity-enterprise#61 — Brain Orb KB-write surface (Phase 4a)
     claudeAuthConfigured: false,   // trinity-enterprise#52 — onboarding hard gate
-    modelSource: null,             // trinity-enterprise#1388 — 'claude' | 'openrouter' | 'local' | null
+    modelSource: null,             // trinity-enterprise#1388 — 'claude' | 'openrouter' | 'local' | 'included' (trinity-enterprise#1350) | null
     // ent#553 — the per-agent canvas ceiling. 0 = "not told", which is the
     // honest reading `canvasHeadroom` already gives a missing limit: the panel
     // says nothing rather than inventing a bound.

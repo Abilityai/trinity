@@ -271,6 +271,10 @@ fi
 # fork-to-own UPSTREAM_URL. GIT_TERMINAL_PROMPT=0 makes any auth challenge
 # (private repo, repo gone private later) a deterministic fail-fast
 # "could not read Username" instead of a hang on a prompt.
+# trinity-enterprise#1770: this block's git runs no hook, wherever the
+# repository's configuration points; `-c` outranks every config file. Only this
+# script's own git: the function is removed after the block.
+git() { command git -c core.hooksPath=/dev/null "$@"; }
 if [ -n "${GITHUB_REPO}" ]; then
     echo "Initializing agent from GitHub repository: ${GITHUB_REPO}"
     cd /home/developer || exit 1
@@ -629,6 +633,7 @@ elif [ -n "${TEMPLATE_NAME}" ] && [ -d "/template" ]; then
         echo "Template initialization complete"
     fi
 fi
+unset -f git
 
 # NOTE: Trinity platform instructions are injected at runtime via --append-system-prompt
 # on every Claude Code invocation (Issue #136). No file-based injection needed.
@@ -816,7 +821,9 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     # OPENCODE_OLLAMA_BASE_URL + the turn's model, because the agent's .env is
     # re-read at every spawn (#1999): a block baked once at boot would be stale
     # from the operator's first change onward, and nothing inside the container
-    # should ever need hand-editing to point an agent at a different DGX.
+    # should ever need hand-editing to point an agent at a different DGX. The
+    # address itself comes from the container env, never from .env
+    # (trinity-enterprise#1385).
     # A provider block placed in THIS file is ignored; providers are declared
     # through the agent's environment.
     if [ ! -f "${OPENCODE_CONFIG_DIR}/opencode.json" ]; then
@@ -848,6 +855,25 @@ OPENCODE_JSON
         done
     fi
 
+    # trinity-enterprise#1382: the guard bridge runs the guardrail hooks on
+    # OpenCode. Without it intact every turn is refused before it starts, so
+    # say so here, as the Claude registration check above does.
+    _guard_state="verified"
+    for _f in /opt/trinity/opencode-guard /opt/trinity/opencode-guard/index.js \
+              /opt/trinity/hooks/opencode-bridge.py /opt/trinity/hooks/lib.py \
+              /opt/trinity/hooks/bash-guardrail.py /opt/trinity/hooks/file-guardrail.py \
+              /opt/trinity/hooks/output-scanner.py /opt/trinity/hooks/skill-gate.py \
+              /opt/trinity/hooks/_skill_gate.py; do
+        if [ ! -e "$_f" ]; then _guard_state="MISSING ($_f)"; break; fi
+        if [ "$(stat -c %u "$_f" 2>/dev/null)" != "0" ]; then _guard_state="NOT ROOT-OWNED ($_f)"; break; fi
+        if [ -w "$_f" ]; then _guard_state="WRITABLE by the agent user ($_f)"; break; fi
+    done
+    if [ "$_guard_state" = "verified" ]; then
+        echo "GUARDRAILS: OpenCode guard bridge verified — root-owned, read-only"
+    else
+        echo "GUARDRAILS: ERROR — OpenCode guard bridge $_guard_state; every OpenCode turn will be refused (trinity-enterprise#1382). Rebuild the base image."
+    fi
+
 fi
 
 # Ensure core agent-server dependencies are installed correctly
@@ -856,10 +882,32 @@ fi
 # upgrade here took whatever PyPI published last on every boot, and FastAPI
 # 0.142 then stopped every OTEL-enabled agent's server from starting. Installs
 # what is missing or too old; leaves a newer version a template brought alone.
+#
+# A package that is MISSING (a fresh agent's empty /home/developer volume
+# shadows the image's build-time ~/.local) is installed at the image's exact
+# pin, not at PyPI's newest release inside the floor: the constraints file
+# below lists the pins of packages not yet installed, so a fresh agent gets the
+# set the image was built and tested with (and its transitive pins, such as
+# starlette). Installed packages are never constrained, so nothing a template
+# brought is downgraded unless it breaks a floor or cap.
 echo "Verifying agent-server dependencies..."
 # From /app, as below: `python3 -m` looks in the start folder first, and here that
 # would be the agent's home (trinity-enterprise#1684).
-(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt)
+AGENT_SERVER_CONSTRAINTS="${AGENT_TMPDIR}/agent-server-constraints.txt"
+(cd /app && python3 - /opt/trinity/agent-image-requirements.txt) > "${AGENT_SERVER_CONSTRAINTS}" <<'PY' || : > "${AGENT_SERVER_CONSTRAINTS}"
+import sys
+from importlib import metadata
+
+for line in open(sys.argv[1]):
+    spec = line.split("#", 1)[0].strip()
+    if "==" not in spec:
+        continue
+    try:
+        metadata.version(spec.split("==", 1)[0].strip())
+    except metadata.PackageNotFoundError:
+        print(spec)
+PY
+(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt -c "${AGENT_SERVER_CONSTRAINTS}")
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then
@@ -960,7 +1008,10 @@ fi
 # placeholder withholds that one server with a reason on stdout instead of
 # blanking it. Never fails startup.
 if [ -f "/home/developer/.mcp.json.template" ]; then
-    (cd /app && python3 -m agent_server.mcp_template) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.mcp_template) || \
         echo "Warning: .mcp.json.template rendering failed (continuing startup)"
 fi
 
@@ -997,7 +1048,10 @@ if [ "$_trinity_platform_default_on" = "1" ] || \
    [ -f "/home/developer/.trinity/plugins.yaml" ] || \
    grep -qE '^plugins:' /home/developer/template.yaml 2>/dev/null; then
     echo "Restoring declared Claude Code plugins..."
-    (cd /app && python3 -m agent_server.plugins_reinstall) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.plugins_reinstall) || \
         echo "Warning: plugin re-install failed (continuing startup)"
 fi
 

@@ -20,6 +20,7 @@
  * code for the tool call in progress. `read-narrowing.ts` turns it into the
  * `narrowed` field a tool shows.
  */
+import { withSignInProof } from "./sign-in-proof.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // Same shape the client already validates for the header (#2392).
@@ -48,6 +49,12 @@ const NARROWED_HEADER = "X-Trinity-Read-Narrowed";
 // The backend sends one of a few lowercase codes; anything else is not a code.
 const NARROWED_CODE_SHAPE = /^[a-z_]{1,64}$/;
 
+/** The narrowed-read code on one backend response, if it carries one. */
+export function readNarrowingOf(response: Response): string | undefined {
+  const code = response.headers?.get?.(NARROWED_HEADER);
+  return code && NARROWED_CODE_SHAPE.test(code) ? code : undefined;
+}
+
 /**
  * The narrowed-read code a backend call of the current tool call reported, if
  * any. The first one sticks: one tool call acts for one principal, so every
@@ -73,11 +80,11 @@ export async function turnFetch(input: string | URL, init: RequestInit = {}): Pr
     if (!headers.has(TURN_HEADER)) headers.set(TURN_HEADER, state.turn);
     request = { ...init, headers };
   }
-  const response = await fetch(input, request);
+  const response = await fetch(input, withSignInProof(input, request));
   // With or without a turn id: a session that sends none is narrowed the same way.
   if (state && !state.narrowed) {
-    const code = response.headers?.get?.(NARROWED_HEADER);
-    if (code && NARROWED_CODE_SHAPE.test(code)) state.narrowed = code;
+    const code = readNarrowingOf(response);
+    if (code) state.narrowed = code;
   }
   return response;
 }

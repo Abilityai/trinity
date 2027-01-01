@@ -353,15 +353,20 @@ async def search_retrieval_memory_agent_endpoint(
             "code": "memory_turn_not_live",
             "message": "That run is not running. Memory is searched during the turn it serves.",
         })
+    # The scope is the one capture would use for this run (`turn_scope`): the
+    # agent scope only for a turn that may set up standing work, else the
+    # scope of the person the turn is rated as, or none.
     subject = memory_subject.resolve(execution)
-    if subject.kind == memory_subject.SKIP:
+    scope = await asyncio.to_thread(memory_service.turn_scope, execution, subject)
+    if scope is None:
+        reason = subject.reason if subject.kind == memory_subject.SKIP else memory_service.REASON_UNATTRIBUTED
         raise HTTPException(status_code=422, detail={
-            "code": "memory_no_subject", "reason": subject.reason,
+            "code": "memory_no_subject", "reason": reason,
             "message": ("This run serves no one whose memory can be searched: an anonymous public turn, a group "
-                        f"conversation, or a '{subject.triggered_by}' trigger. Memory is searched on a person's "
-                        "verified turn or on the agent's own headless runs."),
+                        f"conversation, a '{subject.triggered_by}' trigger, or a run the platform cannot "
+                        "attribute to one person. Memory is searched on a person's verified turn or on the "
+                        "agent's own headless runs."),
         })
-    scope = await asyncio.to_thread(memory_service.scope_for, agent_name, subject.user_email)
     if await asyncio.to_thread(memory_service.another_live_scope, agent_name, execution.id, scope):
         raise HTTPException(status_code=422, detail={
             "code": "memory_turn_ambiguous",
@@ -370,8 +375,9 @@ async def search_retrieval_memory_agent_endpoint(
         })
     _memory_on_or_4xx(agent_name)
     try:
-        records = await memory_service.search_records(agent_name, subject.user_email, query, k=body.k,
-                                                      execution_id=body.execution_id)
+        records = await memory_service.search_records(
+            agent_name, None if scope == memory_service.AGENT_SCOPE else scope, query, k=body.k,
+            execution_id=body.execution_id)
     except memory_service.MemorySearchError:
         raise HTTPException(status_code=503, detail={
             "code": "memory_unavailable",

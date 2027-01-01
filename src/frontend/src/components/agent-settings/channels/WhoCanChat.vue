@@ -139,8 +139,8 @@ const reviewOpen = ref(false)
 const accessMode = computed(() => (policy.value.open_access ? 'open' : 'restricted'))
 
 const policyHint = computed(() => (accessMode.value === 'open'
-  ? 'Open: anyone with a verified email can chat without approval. Telegram users verify with /login, Slack uses the workspace email, and the web asks for a code.'
-  : 'Restricted: only people you approve can chat. Everyone else waits in Pending requests. Telegram users verify with /login, Slack uses the workspace email, and the web asks for a code.'))
+  ? 'Open: anyone with a verified email can chat without approval. Telegram users verify with /login, Slack uses the workspace email (to be treated as your account, send the bot login and your address in a direct message), and the web asks for a code.'
+  : 'Restricted: only people you approve can chat. Everyone else waits in Pending requests. Telegram users verify with /login, Slack uses the workspace email (to be treated as your account, send the bot login and your address in a direct message), and the web asks for a code.'))
 
 const report = () => emit('summary', {
   mode: policyLoaded.value ? accessMode.value : null,

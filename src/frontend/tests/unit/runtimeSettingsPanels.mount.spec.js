@@ -96,6 +96,16 @@ describe('OpenCodeProviderPanel', () => {
     expect(at('opencode-provider-readiness').text()).toContain('openrouter/meta/llama-4')
   })
 
+  it('names no model when agents run on the included models (trinity-enterprise#1350)', async () => {
+    provider = PROVIDER({ ready: true, reason: null, fix: null, effective_model: null })
+    await render(OpenCodeProviderPanel)
+    expect(at('opencode-provider-status').text()).toContain('Ready')
+    const readiness = at('opencode-provider-readiness').text()
+    expect(readiness).toContain('runs on the models included with this instance')
+    expect(readiness).not.toContain('null')
+    expect(readiness).not.toContain("what that model's provider needs")
+  })
+
   it('checks a key before saving it, then clears the field', async () => {
     await render(OpenCodeProviderPanel)
     await at('opencode-openrouter-input').setValue(` ${KEY} `)

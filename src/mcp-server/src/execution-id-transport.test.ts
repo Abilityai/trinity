@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { createServer } from "./server.js";
+import { resetMalformedWarningForTests } from "./tools/execution_id.js";
 
 describe("#2392 execution id header is per-request (real transport)", () => {
   let backend: Server;
@@ -89,5 +90,38 @@ describe("#2392 execution id header is per-request (real transport)", () => {
       await client.close();
     }
     assert.deepEqual(sentBodies.map((b) => b.execution_id), ["exec-1", "manual"]);
+  });
+
+  it("#5459: a placeholder header is ignored and logged once, from the real authenticate path", async () => {
+    resetMalformedWarningForTests();
+    sentBodies.length = 0;
+    const warned: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
+    const transport = new StreamableHTTPClientTransport(mcpUrl, {
+      requestInit: {
+        headers: { Authorization: "Bearer trinity_mcp_test", "X-Trinity-Execution-Id": "${TRINITY_EXECUTION_ID:-manual}" },
+      },
+    });
+    const client = new Client({ name: "t", version: "1.0.0" });
+    try {
+      await client.connect(transport);
+      const call = () =>
+        client.callTool({
+          name: "send_message",
+          arguments: { recipient_email: "user@example.com", text: "hi", execution_id: "param-id" },
+        });
+      await call();
+      await call();
+    } finally {
+      console.warn = original;
+      await client.close();
+    }
+    // The header is dropped, so the param fallback is what reaches the backend.
+    assert.deepEqual(sentBodies.map((b) => b.execution_id), ["param-id", "param-id"]);
+    const ours = warned.filter((w) => w.includes("[execution-id]"));
+    assert.equal(ours.length, 1, JSON.stringify(warned));
+    assert.match(ours[0], /agent=atlas/);
+    assert.ok(!ours[0].includes("TRINITY_EXECUTION_ID"));
   });
 });

@@ -409,6 +409,78 @@ so it reconciles (all under `_REPO_LOCK`, every child via `run_registered`):
   lacked, before the rebase) and `last_successful_push_at` (stamped on success)
   in `sync-state.json`, for the divergence-age work (trinity-enterprise#706).
 
+### 1b-2. Files taken out of Git survive the reconcile (trinity-enterprise#1845)
+
+The platform untracks files a new ignore rule covers (uploaded
+documents, stored conversations, credentials). An ignored file is one Git may overwrite: a
+rebase onto a remote that still tracks it checked the old copy out over the live
+one, then replayed the removal and deleted it, exit 0. A `git stash pop` tracked
+it again, and the next `git add -A` committed it.
+
+`agent_server/utils/untracked_guard.py::keep_untracked_files(home, *refs)` wraps
+every operation in `routers/git.py` that rewrites the working tree: the auto-sync
+rebase, `_with_stash` (both automatic integrations and the clean Pull), the Push
+with `pull_first`, `stash_reapply`, `force_reset`, and the reset to main. An AST
+test fails a new one outside it.
+
+- **What** is chosen by state: on disk, ignored, not in the index, and in a tree
+  or commit involved (target, HEAD, their merge base, the local commits).
+- **Hold**: a hard link in `.git/trinity-held-files/`, so a turn being written
+  goes on in the same file. A mounted folder inside the home gets a copy, since
+  no link can cross file systems. A list of what to do is written before the
+  first link and removed last. Never in a commit; emptied when the operation ends.
+- **After**: the file is put back where it is missing or Git wrote its own copy,
+  and taken out of the index again. After a reset, which brings the old ignore
+  list back, the path also gets a line in `.git/info/exclude`; a `!rule` in
+  `.gitignore` still wins over it. The same line keeps files that were ignored
+  before the reset and never committed away from `git clean` and `git add -A`.
+- **The repository's own file wins** when the repository added it and the agent
+  never had it in Git, or when someone brought it back. The agent's differing
+  copy goes to `.trinity/backup/kept-files/<time>/`, which the Files tab shows to
+  the owner only. So does a file whose place was taken by a folder, a file or a
+  symlink: the guard never writes through a link the repository brought.
+- **Fails closed**: a file that cannot be held stops the operation before Git
+  runs. The auto-sync cycle also takes its own commit back and records `failed`,
+  naming the file.
+- **Cut short** (a kill, or the agent's own git holding `index.lock`):
+  `recover_held_files` finishes from the list at the start of every cycle and
+  before a Push stages anything.
+- **Not covered**: a Git command the agent runs itself.
+
+**An image without the guard: the frozen copy.** Untracking there would lose the
+live file, and leaving it alone commits every new turn. So the same two entry
+points, a Push and an auto-sync agent's start, set Git's skip-worktree flag on
+every tracked, ignored document and conversation (`personal_files._freeze_command`).
+
+- The repository keeps the old copy and `git add -A` skips the file. As long as the
+  repository's copy does not move, a rebase, merge, stash or hard reset leaves the
+  live one alone, and the flag survives them.
+- A document the agent's own `!` line keeps in Git is not frozen, and is freed if
+  it was. The index is written only when a flag has to change.
+- On an image with the guard, both entry points run `_unfreeze_command` before the
+  untrack: a start's `git rm --cached` refuses a flagged path and would abort,
+  and a file the agent's own `!` line keeps must not stay frozen.
+- **The repository changes or deletes a frozen file.** It depends on the live one:
+  - With new content (turns its committed copy lacks), Git refuses the update and
+    the live file stays.
+  - Without, it follows the repository, as any tracked file does: the next sync
+    replaces or deletes it and reports success. The content is still in Git
+    history. So nobody should delete stored conversations from the repository by
+    hand before the image is updated; the start on the new image takes them out.
+- **The refusal** reads "Your local changes ... would be overwritten", or "not
+  uptodate" on a hard reset. `personal_files.explain_kept_file_refusal` turns that into one
+  sentence, on the backend because the agent runs the old image: in the Push,
+  Pull and adopt-main answers (without a conflict class, whose fixed page advice
+  cannot work here), and in `last_error_summary` / `last_pull_error` as
+  `_sync_agent` stores them, so the health reading carries it too. The
+  two background cycles record only Git's first line, which names no file.
+- **The text is the agent's**, so it is bounded: only the first 8 KB is searched (the
+  searches run on the event loop and cost more than the text is long), and the file name
+  in the sentence is cut at 200 characters. The alert's question is a fixed sentence
+  (`KEPT_FILE_REFUSED`) with no word of the agent's; the excerpt is in its details, cut
+  at 240.
+- **Tests**: `tests/unit/test_ent1845_frozen_copy.py`.
+
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)
 
 **Ruling (2026-09-25): on a deployed agent the platform heartbeat owns
@@ -479,6 +551,52 @@ platform-written plugin config, or the template's settings) unless the guard
 refuses them. A user who wrote the exact line `.claude/settings.json` in their
 own region loses it too; they can re-add a differently spelled rule such as
 `/.claude/settings.json`.
+
+**Codex's login files** (`.codex/auth.json`, `.codex/.credentials.json`;
+trinity-enterprise#1901) are kept out by name, not by content. In the first three paths of the
+table above, `routers/git.py::_keep_codex_logins_out` runs right after the settings guard and
+takes both out of the index, whatever the ignore rules say; in the fourth it is
+`personal_files._KEEP_LOGIN_FILES_OUT`. Index only. A committed copy leaves with that commit,
+one line goes to the agent's log, and earlier copies stay in the history. If Git fails, is
+killed or times out, there is no commit. The owner's notice still comes from the backend's
+untrack at a start and at a Push, not from here.
+
+A rebase or a merge can carry a login file the remote already had into the agent's branch; the
+next sync commit takes it out.
+
+Once a login file is out of the index, `keep_untracked_files` keeps the agent's copy in its
+place by name through a rebase, a pull and a reset:
+
+- where no rule ignores it. Git refuses to write over such a file, and the `git clean` of a
+  force reset deletes it;
+- where the repository gains its own file at that path. For any other ignored file the
+  repository's wins (§1b-2).
+
+Not kept:
+
+- a login file that is still in the index: a pull that brings its deletion deletes it, and a
+  reset puts the committed copy back, as for any tracked file;
+- an ignored one, when the repository gains a file or a link named `.codex`, or a folder at the
+  login file's own path. Git clears the way for those and leaves no copy.
+
+While Git runs, the login file is out of its place. The turns of a Codex agent read
+`~/.tmp/codex` and do not notice; a `codex` that uses `~/.codex` and starts in that moment finds
+no login.
+
+**A repository that keeps changing its own copy of a login file stops the sync.** The agent
+removed the file, the repository changed it, and Git reports a conflict each time. The live
+file stays, and nothing recovers by itself:
+
+| Agent | Stops when | Effect | What shows it |
+|---|---|---|---|
+| auto-sync on `main` | the copy changes again before the agent's removal is pushed | the agent's work is no longer pushed | the "Git sync failing" alert after three failures. The pull first it advises stops at the same conflict |
+| on a working branch | the copy changes on `main`, also after the removal was pushed | nothing from `main` arrives; its own branch still syncs | only `last_pull_error`; sync health stays green |
+| pull-only | the copy changes again; the removal stays staged | pulls stop | sync health says it is behind; the default Pull names the file |
+
+**Way out: delete the login file from the repository** (on `main`). The next sync or pull goes
+through and nothing is lost. For an agent on `main` a force reset also clears it, but drops work
+that was not pushed; for one on a working branch it does not help, because its own branch then
+conflicts too. The file stays in the repository's history, so replace the login it held.
 
 ### 1d. Pull cycle — origin reaches the agent (trinity-enterprise#703)
 

@@ -37,7 +37,13 @@ _PY_PATTERNS = (
 _SH_PATTERNS = (re.compile(r"\bln\s+-[A-Za-z]*s"), re.compile(r"\bcp\s+-[A-Za-z]*s\b"))
 
 # path relative to the repo -> why this link is safe under the read rule.
-_ALLOWED: dict[str, str] = {}
+_ALLOWED: dict[str, str] = {
+    "docker/base-image/agent_server/utils/untracked_guard.py": (
+        "trinity-enterprise#1845: a second name for a file inside `.git/`, held only "
+        "while one Git operation runs. No link is left in the home: afterwards the file "
+        "has its one name back. A symlink is re-created only as the agent's own was."
+    ),
+}
 
 
 def _strip_py_comments(source: str) -> str:

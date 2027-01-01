@@ -181,7 +181,7 @@ def test_an_agent_whose_owner_row_is_gone_is_stamped_agent_has_no_owner(world):
 def test_a_schedule_deleted_mid_run_is_stamped_unreadable_with_no_creator(world):
     schedule = schedule_by(world, "owner")
     eid = run_of(world, schedule)
-    assert db.delete_schedule(schedule.id, world.owner.username)
+    assert db.delete_schedule_with_outcome(schedule.id, world.owner.username)["outcome"] == "changed"
     apply(world, success(eid))
     assert stored(eid)["restricted_turn"] == {
         "tier": "share", "kind": "person", "cause": "schedule_unreadable",
@@ -280,7 +280,7 @@ def test_the_stamped_rating_is_the_rating_the_turn_gets(world, shape):
     source = ExecutionSource(source_user_id=world.mate.id) if shape == "manual" else None
     eid = run_of(world, schedule, source=source)
     if shape == "deleted":
-        db.delete_schedule(schedule.id, world.owner.username)
+        assert db.delete_schedule_with_outcome(schedule.id, world.owner.username)["outcome"] == "changed"
     if shape == "no_schedule":
         eid = db.create_task_execution(world.agent, "hi", triggered_by="schedule").id
     execution = db.get_execution(eid)

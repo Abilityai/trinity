@@ -1,0 +1,69 @@
+{
+ "version": "1.2.3",
+ "date": "2026-12-17",
+ "mode": "diff",
+ "scope": "diff",
+ "counts_as_full_run": false,
+ "issue": "abilityai/trinity#5226",
+ "phases_run": [
+  0,
+  1,
+  2,
+  7,
+  8,
+  9,
+  10,
+  12,
+  13,
+  14
+ ],
+ "stack_cve_quicklist": "no row overlaps the diff (one service helper, one router helper and one check in an existing route, tests, docs); rows not re-checked in diff mode",
+ "attack_surface": {
+  "new_routes": 0,
+  "new_ingress_into_agent_context": 0,
+  "changed_guard": "the public-link door: POST /api/public/verify/confirm and every route that takes a public-link session (chat, intro, history, clear, execution stream/status/terminate)",
+  "direction": "narrowing only: a suspended account's address gets no session and loses one it holds"
+ },
+ "findings": [],
+ "hypotheses": [],
+ "coverage_gaps": [
+  "no docker pass (rule 8): the browser check runs outside this run",
+  "phase 3 scanners not run: the diff adds no dependency",
+  "phases 4, 5, 6 and 11 not run: no workflow, infrastructure, integration or data-store change in the diff"
+ ],
+ "challenged_controls": [
+  "every reader of a public-link session goes through one check: an AST walk fails if anything outside db/ calls db.validate_session except services/public_chat_service.py::validate_public_session; the routes it covers are chat, intro, history, clear and the execution stream, status and terminate (through _visitor_execution); the /sessions routes are JWT-only and get_current_user already refuses a suspended account; the canvas route reads a JWT or a Workspace session, which has its own suspension check; link info and playbooks take no session. Mutation: one reader left on db.validate_session turns the suite red",
+  "the refusal comes before the access gate, so a restricted agent files no access request and nothing is dispatched (mutation: the check after the gate turns it red)",
+  "no oracle for a third party: a stranger's wrong code gets the same answer for an active, a suspended and an absent account; the suspended refusal at confirm equals a wrong code's answer and counts a failed attempt; a refused session gets the expired-session answer (mutations: other words, no counted attempt, the check after redeeming each turn it red)",
+  "fails closed and states it: a failed account lookup answers 503 on every route, confirm included, never admits, and counts no attempt, so an outage locks nobody out (mutations: fail open, invalid_code on a failed lookup, a counted attempt on a failed lookup each turn it red)",
+  "no address in the logs: the engine sets hide_parameters=True (src/backend/db/engine.py), so a lookup error carries no bound value; the refusal log line names the link's id, a separate random id, not the URL token",
+  "guards: test_186_enumeration_uniformity, test_2996_human_only_routes, test_1310_auth_wiring, test_837_workspace_route_census, test_models_centralized: 174 passed",
+  "secret patterns in base..HEAD: none; invisible or bidi Unicode in changed files: none; the enterprise-docs guard pattern over added doc lines: 0 hits"
+ ],
+ "supply_chain_summary": {
+  "scanner": "none (no dependency change)",
+  "new_dependencies": []
+ },
+ "filter_stats": {
+  "candidates": 3,
+  "reported": 0,
+  "dropped": [
+   "timing at confirm: the suspended refusal skips the code lookup (one indexed SELECT), the same shape as the login-policy refusal just above it on dev; the address budget allows 5 wrong attempts per 15 minutes, so a gap of about a millisecond under network jitter is not measurable (confidence 3/10)",
+   "/verify/request still sends a code to a suspended address: a decision, not a gap (skipping the send would answer measurably faster); the code cannot be redeemed",
+   "a suspended person who confirms the right code sees 'invalid code' and can infer the refusal: it is that person's own account state, and no third party holds the code"
+  ]
+ },
+ "totals": {
+  "critical": 0,
+  "high": 0,
+  "medium": 0,
+  "low": 0
+ },
+ "delta": [
+  {
+   "commit": "85537e672",
+   "surface": "public-link door: a suspended account refused at confirm and on every request that carries a session",
+   "findings": []
+  }
+ ]
+}

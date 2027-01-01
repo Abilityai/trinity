@@ -41,6 +41,7 @@
       aria-modal="true"
       :aria-label="`Preview: ${filename}`"
       data-testid="portal-file-preview"
+      data-analytics-block
       @click.self="$emit('close')"
     >
       <div

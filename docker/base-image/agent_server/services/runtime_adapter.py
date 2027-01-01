@@ -74,6 +74,11 @@ class AgentRuntime(ABC):
     # runtime has that memory; the others never receive the keyword.
     supports_auto_memory_switch: bool = False
 
+    # trinity-enterprise#1837: whether `execute` accepts `resume_session_id`,
+    # the conversation an isolated turn continues. The others never receive
+    # the keyword and run such a turn fresh.
+    supports_isolated_resume: bool = False
+
     @abstractmethod
     async def execute(
         self,
@@ -88,9 +93,11 @@ class AgentRuntime(ABC):
         """
         Execute agent with the given prompt.
 
-        `isolated_session` (trinity-enterprise#752): run the turn in a fresh
-        session that is not kept as the chat's own. Only the Claude Code
-        runtime has the gated-skill hook it exists for; others ignore it.
+        `isolated_session` (trinity-enterprise#752, #1837): run the turn
+        outside the chat's own conversation: never resume it, never keep the
+        turn as it, and leave its model and counters alone. Every runtime
+        honours it. A runtime with `supports_isolated_resume` also takes
+        `resume_session_id`, the conversation such a turn continues.
 
         Args:
             prompt: User message or task to execute

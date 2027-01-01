@@ -50,6 +50,9 @@ describe("ent#628 run_agent_loop is gated where server.ts registers it (real tra
   let mcpUrl: URL;
   /** The edge the stub backend reports for the caller — mutated per test. */
   let permitted: string[] = [];
+  /** trinity#4577: how `/reach` answers a target outside `permitted` — a plain
+   *  `reachable: false`, or an error status (a refused or missing source). */
+  let reachRefusal: number | null = null;
   /** Every loop start the backend received: the side effect the gate must prevent. */
   const loopPosts: string[] = [];
   /** Permission-edge reads — a self loop must not pay one. */
@@ -84,7 +87,11 @@ describe("ent#628 run_agent_loop is gated where server.ts registers it (real tra
         const reach = url.match(new RegExp(`^/api/agents/${CALLER}/reach/([^/?]+)$`));
         if (reach) {
           permissionReads++;
-          return send(200, { reachable: permitted.includes(decodeURIComponent(reach[1])) });
+          const ok = permitted.includes(decodeURIComponent(reach[1]));
+          if (!ok && reachRefusal !== null) {
+            return send(reachRefusal, { detail: "Agent not found" });
+          }
+          return send(200, { reachable: ok });
         }
         if (url === `/api/agents/${CALLER}/permissions`) {
           permissionReads++;
@@ -173,6 +180,7 @@ describe("ent#628 run_agent_loop is gated where server.ts registers it (real tra
   /** A clean slate per case; a dropped audit row now reds every case that made a call — by design (#2952). */
   const reset = (edge: string[]) => {
     permitted = edge;
+    reachRefusal = null;
     loopPosts.length = 0;
   };
 
@@ -205,6 +213,27 @@ describe("ent#628 run_agent_loop is gated where server.ts registers it (real tra
     assert.equal(out.loop_id, undefined);
     assert.deepEqual(loopPosts, [], "the backend received a loop start the gate should have stopped");
     await client.close();
+  });
+
+  it("trinity#4577: a 'no' and a failed /reach give the caller one byte-identical refusal", async () => {
+    const reasons: string[] = [];
+    for (const refusal of [null, 404, 403, 500]) {
+      reset([]);
+      reachRefusal = refusal;
+      const { client, call } = await asAgent(`4577-${refusal ?? "no"}`);
+      const { out } = await call("run_agent_loop", { agent_name: SIBLING, ...START });
+      assert.equal(out.error, "Access denied");
+      reasons.push(String(out.reason));
+      await client.close();
+    }
+    assert.deepEqual(new Set(reasons).size, 1, `the refusal differs by how /reach answered: ${JSON.stringify(reasons)}`);
+    assert.equal(
+      reasons[0],
+      `Permission denied: Agent '${CALLER}' is not permitted to communicate with '${SIBLING}'. ` +
+        `Ask an operator to check this agent's permission to call '${SIBLING}' and its owner's access to '${SIBLING}'. ` +
+        `A missing agent and one you cannot reach get the same answer.`,
+    );
+    assert.deepEqual(loopPosts, [], "the backend received a loop start the gate should have stopped");
   });
 
   it("the same key with an edge starts the loop on the sibling", async () => {

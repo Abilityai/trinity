@@ -197,7 +197,7 @@ export function createSubscriptionTools(
       name: "get_agent_auth",
       description:
         "Get the authentication status for an agent. " +
-        "Shows whether the agent is using subscription, API key, or not configured.",
+        "Shows whether the agent uses a subscription, the models included with the instance, an API key, or nothing.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent to check"),
       }),
@@ -212,6 +212,7 @@ export function createSubscriptionTools(
 
         const modeDescriptions = {
           subscription: "Using Claude Max/Pro subscription (OAuth)",
+          managed: "Using the models included with this instance",
           api_key: "Using platform API key (ANTHROPIC_API_KEY)",
           not_configured: "No authentication configured",
         };

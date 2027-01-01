@@ -108,22 +108,20 @@ ADVISORY_FLOORS = {
             "GHSA-g6cj-pr64-35w5",
         ),
     ),
-    "python-jose": ("3.4.0", ("GHSA-6c5p-j8vq-pqhj", "GHSA-cjwg-qfpm-7377")),
     "Pillow": ("13.0.0", ("the 11.x and 12.x decoder advisories",)),
     "pyjwt": ("2.15.0", ("GHSA-42vr-xj54-vc7v", "GHSA-x33g-cr3x-6449")),
 }
 
 #: Pinned exactly in both the image manifest and tests/requirements-test.txt.
 #: cryptography and grpcio are here because CI's `import main` is the amd64
-#: proof that the image's pair loads together; python-multipart and python-jose
-#: because their behaviour is tested; openpyxl and reportlab because the report
+#: proof that the image's pair loads together; python-multipart because its
+#: behaviour is tested; openpyxl and reportlab because the report
 #: builders are exercised for real. (pyjwt, the payments set and the
 #: retrieval-memory set have their own parity tests.)
 PARITY_EXACT = (
     "cryptography",
     "grpcio",
     "python-multipart",
-    "python-jose",
     "openpyxl",
     "reportlab",
 )
@@ -131,7 +129,6 @@ PARITY_EXACT = (
 #: Advisories left open, by package. The id must appear in the comment block
 #: directly above the pin, which says why it cannot be cleared here.
 RECORDED_REASONS = {
-    "python-jose": "GHSA-3qf3-8w2g-rqmx",
     "python-socketio": "GHSA-5w7q-77mv-v69f",
 }
 

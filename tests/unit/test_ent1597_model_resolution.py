@@ -68,7 +68,7 @@ class _Provider:
         self.calls.append(("is_managed", agent_name))
         return agent_name in self.managed
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         self.calls.append(("resolve_model", agent_name, requested, stored))
         if self.fail:
             raise RuntimeError("source cache unreadable")

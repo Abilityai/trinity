@@ -48,6 +48,8 @@ _STUBBED_MODULE_NAMES = ["database", "db_models"]
 
 @pytest.fixture(autouse=True)
 def _restore_sys_modules():
+    from services import settings_service, task_execution_service  # noqa: F401
+
     saved = {n: sys.modules.get(n) for n in _STUBBED_MODULE_NAMES}
     _database_mod = sys.modules.get("database")
     _saved_db = getattr(_database_mod, "db", None) if _database_mod is not None else None

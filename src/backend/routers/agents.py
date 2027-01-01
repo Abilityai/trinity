@@ -47,6 +47,7 @@ from services.docker_service import (
 from services.docker_utils import (
     container_stop, container_remove,
 )
+from services import agent_runtime_record
 from services import heartbeat_service
 from services import wake_policy
 from services import idempotency_service
@@ -81,6 +82,8 @@ from services.agent_service import (
     invalidate_context_stats_cache,
     # Autonomy (global view)
     get_all_autonomy_status_logic,
+    # Permissions (bulk edge read)
+    get_permission_edges_logic,
 )
 from utils.helpers import sanitize_agent_name, utc_now_iso
 
@@ -300,6 +303,7 @@ async def get_all_sync_health(
     unchanged. One shared query (`db.list_sync_health_rows`) replaces the
     per-table reads (still no N+1, #73).
     """
+    from routers import git as git_routes
     from services.sync_health_view import sync_view
 
     accessible = {a["name"] for a in get_accessible_agents(current_user)}
@@ -312,6 +316,9 @@ async def get_all_sync_health(
         config = (bound or {}).get("config")
         view = sync_view(row, config)
         row = row or {}
+        # trinity-enterprise#1636: git's own words can name a file the owner keeps.
+        if row.get("last_error_summary") and git_routes._kept_paths(current_user, name):
+            row = git_routes.without_git_text(row)
         entries.append({
             "agent_name": name,
             "auto_sync_enabled": bool((config or {}).get("auto_sync_enabled")),
@@ -459,19 +466,18 @@ async def get_all_permission_edges(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Get all permission edges for dashboard graph visualization (bulk endpoint).
+    Get all permission edges (bulk endpoint, #359).
 
     Returns all agent-to-agent permission edges in a single query,
     filtered to only include edges where the user can access both agents.
+    An edge whose source the caller may manage also carries
+    `owner_has_access` (trinity#4984): false when the source's owner cannot
+    open the target, so the edge has no effect. A shared folder already
+    mounted from the target stays until the source restarts.
 
     This replaces N per-agent permission calls with 1 bulk call.
     """
-    # Get accessible agents once (not N times)
-    accessible = {a['name'] for a in get_accessible_agents(current_user)}
-    # Single DB query filtered at SQL level
-    edges = db.get_all_permission_edges(accessible)
-
-    return {"edges": edges}
+    return await asyncio.to_thread(get_permission_edges_logic, current_user)
 
 
 @router.get("/{agent_name}")
@@ -840,34 +846,44 @@ async def delete_agent_endpoint(agent_name: str, request: Request, current_user:
     # cleanup — exactly what the ephemeral branch above already does for the same
     # "live row, no container" residue. An already-soft-deleted agent still 404s:
     # it is deleted, and `is_agent_live` is False for it.
-    container = get_agent_container(agent_name)
-    if not container and not db.is_agent_live(agent_name):
-        raise HTTPException(status_code=404, detail="Agent not found")
+    #
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until it is removed, so a platform
+    # rebuild never brings the agent back.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container and not db.is_agent_live(agent_name):
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
-    # remove the container (Docker containers are ephemeral by design
-    # per the issue), and mark `agent_ownership.deleted_at`. Everything
-    # else — workspace/shared/public volumes, schedules, chat history,
-    # sharing, permissions, MCP key, credentials, avatars — is
-    # preserved until the retention sweep in cleanup_service.py runs
-    # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
-    # (default 180). At that point the #816 cascade_delete primitive
-    # tears down all the child rows and on-disk artifacts in one shot.
+        # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
+        # remove the container (Docker containers are ephemeral by design
+        # per the issue), and mark `agent_ownership.deleted_at`. Everything
+        # else — workspace/shared/public volumes, schedules, chat history,
+        # sharing, permissions, MCP key, credentials, avatars — is
+        # preserved until the retention sweep in cleanup_service.py runs
+        # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
+        # (default 180). At that point the #816 cascade_delete primitive
+        # tears down all the child rows and on-disk artifacts in one shot.
 
-    if container:
-        try:
-            await container_stop(container)
-            await container_remove(container)
-        except Exception as e:
-            logger.warning(f"Error stopping/removing container: {e}")
-    else:
-        # Nothing to tear down. Everything below — soft-delete, queue cancel,
-        # Redis keyspace clearing, name reservation — keys off the agent NAME,
-        # so the delete completes normally without a container (#1747).
-        logger.info(
-            f"Deleting {agent_name} with no container present (#1747) — "
-            "proceeding with the ownership-row delete"
-        )
+        if container:
+            # #5118: the container is about to go, and it may be the only place
+            # that says which runtime this agent runs on.
+            await asyncio.to_thread(
+                agent_runtime_record.record_from_container, agent_name, container, db_ops=db)
+            try:
+                await container_stop(container)
+                await container_remove(container)
+            except Exception as e:
+                logger.warning(f"Error stopping/removing container: {e}")
+        else:
+            # Nothing to tear down. Everything below — soft-delete, queue cancel,
+            # Redis keyspace clearing, name reservation — keys off the agent NAME,
+            # so the delete completes normally without a container (#1747).
+            logger.info(
+                f"Deleting {agent_name} with no container present (#1747) — "
+                "proceeding with the ownership-row delete"
+            )
 
     # BACKLOG-001: in-flight queued tasks can't be recovered (the
     # container is gone), so cancel them now rather than waiting for
@@ -1001,7 +1017,7 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             await filtered_manager.broadcast_filtered(event)
 
         return {
-            "message": f"Agent {agent_name} started",
+            "message": result.get("message") or f"Agent {agent_name} started",
             "credentials_injection": credentials_status,
             "credentials_result": credentials_result,
             # #2991: skill delivery, mirroring the credentials pair. Dropping it
@@ -1021,6 +1037,9 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             # whitelist, NOT start_agent_internal's return value, so a field
             # added there does not reach the API unless it is also added here.
             "recreate_deferred": result.get("recreate_deferred"),
+            # #5118: True when this start rebuilt a lost container and nothing
+            # said which runtime it had; `message` says so in words.
+            "runtime_assumed": result.get("runtime_assumed") is True,
         }
     except HTTPException:
         raise
@@ -1049,48 +1068,53 @@ async def stop_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reques
     # trinity-enterprise#69 Part 2: agent-scoped callers manage only agents
     # they spawned (interim until #948 capability tokens).
     enforce_agent_spawn_scope(current_user, agent_name)
-    container = get_agent_container(agent_name)
-    if not container:
-        raise HTTPException(status_code=404, detail="Agent not found")
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until the stop ends, so a platform
+    # rebuild never undoes it.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container:
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    try:
-        await container_stop(container)
-        invalidate_context_stats_cache()  # PERF-269
+        try:
+            await container_stop(container)
+            invalidate_context_stats_cache()  # PERF-269
 
-        # SEC-001: audit after container_stop returns cleanly.
-        await platform_audit_service.log(
-            event_type=AuditEventType.AGENT_LIFECYCLE,
-            event_action="stop",
-            source="api",
-            actor_user=current_user,
-            actor_ip=request.client.host if request.client else None,
-            target_type="agent",
-            target_id=agent_name,
-            endpoint=request.scope["path"],
-        )
+            # SEC-001: audit after container_stop returns cleanly.
+            await platform_audit_service.log(
+                event_type=AuditEventType.AGENT_LIFECYCLE,
+                event_action="stop",
+                source="api",
+                actor_user=current_user,
+                actor_ip=request.client.host if request.client else None,
+                target_type="agent",
+                target_id=agent_name,
+                endpoint=request.scope["path"],
+            )
 
-        event = {
-            "event": "agent_stopped",
-            "type": "agent_stopped",  # Normalized type field for filtering
-            "name": agent_name,
-            "data": {"name": agent_name}
-        }
-        if manager:
-            await manager.broadcast(json.dumps(event))
-        # Also broadcast to filtered manager (Trinity Connect /ws/events)
-        if filtered_manager:
-            await filtered_manager.broadcast_filtered(event)
+            event = {
+                "event": "agent_stopped",
+                "type": "agent_stopped",  # Normalized type field for filtering
+                "name": agent_name,
+                "data": {"name": agent_name}
+            }
+            if manager:
+                await manager.broadcast(json.dumps(event))
+            # Also broadcast to filtered manager (Trinity Connect /ws/events)
+            if filtered_manager:
+                await filtered_manager.broadcast_filtered(event)
 
-        return {"message": f"Agent {agent_name} stopped"}
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            # py/stack-trace-exposure (#1917, the PR #1912 pattern).
-            detail=(
-                f"Failed to stop agent "
-                f"({e.__class__.__name__} — details in backend logs)"
-            ),
-        )
+            return {"message": f"Agent {agent_name} stopped"}
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                # py/stack-trace-exposure (#1917, the PR #1912 pattern).
+                detail=(
+                    f"Failed to stop agent "
+                    f"({e.__class__.__name__} — details in backend logs)"
+                ),
+            )
 
 
 # ============================================================================
@@ -1907,7 +1931,8 @@ async def agent_execution_turn_tier(agent_name: str, execution_id: str, request:
     res = db.validate_mcp_api_key(auth_header[7:], track_usage=False)
     if not heartbeat_service.authorize_heartbeat(res, agent_name):
         raise HTTPException(status_code=403, detail="Turn tier requires the agent's own MCP key")
-    answer = turn_tier_service.turn_tier_answer(db, agent_name, execution_id)
+    # Every Claude turn asks once (abilityai/trinity-enterprise#1916): off the loop.
+    answer = await asyncio.to_thread(turn_tier_service.turn_tier_answer, db, agent_name, execution_id)
     if answer is None:
         raise HTTPException(status_code=404, detail="Execution not found")
     return answer

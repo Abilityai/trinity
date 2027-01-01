@@ -174,10 +174,11 @@ def _sid():
 async def test_headless_never_passes_flags_the_pinned_cli_rejects(runtime, monkeypatch):
     fake = _install(monkeypatch, [(_sid(), 0, "")])
 
+    # A run with an allow list is refused before the CLI (trinity-enterprise#1396).
     await runtime.execute_headless(
         prompt="do the task",
         model="gemini-3-flash",
-        allowed_tools=["read_file"],
+        allowed_tools=None,
         system_prompt="PLATFORM INSTRUCTIONS",
         max_turns=7,
         execution_id="exec-h1",
@@ -568,5 +569,9 @@ async def test_4847_chat_session_totals(chat_runtime_4847, isolated, monkeypatch
     assert metadata["output_tokens"] == 40
     expected_cost = 2.0 if isolated else 2.0 + metadata["cost_usd"]
     expected_tokens = 100 if isolated else 140
-    assert reply["session"]["total_cost_usd"] == pytest.approx(expected_cost)
+    assert agent_state.session_total_cost == pytest.approx(expected_cost)
     assert agent_state.session_total_output_tokens == expected_tokens
+    # trinity-enterprise#1837: the answer of a turn outside the agent's own
+    # conversation carries that turn's own numbers, not the agent's totals.
+    assert reply["session"]["total_cost_usd"] == pytest.approx(
+        metadata["cost_usd"] if isolated else expected_cost)

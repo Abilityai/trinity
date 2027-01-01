@@ -82,6 +82,11 @@ REFUSED = (
     "This agent cannot limit what this turn may do right now, because its guardrails are not "
     "running. Only the agent's owner can use it until that is fixed."
 )
+REFUSED_DENIED_ACCESS = (
+    "The owner of this agent has kept some of its files or tools for themselves, and this agent "
+    "cannot keep a turn away from them right now, because its guardrails are not running. Only the "
+    "agent's owner can use it until that is fixed."
+)
 REFUSED_SCHEDULE = (
     "This run is {name}, not a chat. {runs_as}, and this agent's guardrails are not running "
     "right now, so it did not run. It will run again once the guardrails are running."
@@ -214,6 +219,19 @@ def schedule_refusal(detail: dict) -> str:
     name = f"the scheduled task '{detail['schedule']}'" if detail["schedule"] else "a scheduled task"
     return REFUSED_SCHEDULE.format(name=name,
                                    runs_as=turn_scope.schedule_runs_as(detail["cause"], detail["creator"]))
+
+
+async def turn_start(execution_id: Optional[str]) -> turn_scope.TurnStart:
+    """`turn_scope.turn_start`, refused while Claude Code skips the hooks and the
+    owner keeps something from this turn (trinity-enterprise#1636): the shell
+    and the owner's MCP servers are held by a hook alone. A seated person's
+    turn holds the shell, so `require_hooks_or_owner` lets it pass."""
+    start = await turn_scope.turn_start(execution_id)
+    if start.denied is not None and state() == SKIPPED:
+        logger.info(f"event=managed_hooks_turn_refused execution_id={execution_id} reason=denied_access")
+        raise HTTPException(status_code=403, detail={"message": REFUSED_DENIED_ACCESS,
+                                                     "error_code": turn_scope.ERROR_CODE})
+    return start
 
 
 async def require_hooks_or_owner(execution_id: Optional[str]) -> None:

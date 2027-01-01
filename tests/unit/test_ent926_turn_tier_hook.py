@@ -12,8 +12,10 @@ from __future__ import annotations
 import http.server
 import importlib.util
 import json
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -44,12 +46,26 @@ def hook():
         yield _load("_turn_tier_guard", _HOOKS / "turn-tier-guard.py")
 
 
-def run(hook, monkeypatch, tool, tool_input, *, run_id="exec-1", tier="share", shell=None, kind=None):
+@pytest.fixture(autouse=True)
+def _no_restart_wait(hook, tmp_path, monkeypatch):
+    """trinity#5173: a backend that does not answer is asked again for up to a
+    minute, and an owner's answer leaves a note under /logs. Here the waits are
+    short, they count from each test's own start, and notes go to the test's
+    temp dir (test_5173_guard_backend_restart.py drives the waits and notes)."""
+    guard = hook
+    monkeypatch.setattr(guard, "NOTE_DIR", str(tmp_path / "turn-tier"))
+    monkeypatch.setattr(guard, "WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(guard, "WAIT_WITH_NOTE_SECONDS", 0.1)
+    monkeypatch.setattr(guard, "RETRY_PAUSE_SECONDS", 0.05)
+    monkeypatch.setattr(guard, "STARTED_AT", time.monotonic())
+
+
+def run(hook, monkeypatch, tool, tool_input, *, run_id="exec-1", tier="share", shell=None, kind=None, cwd=None):
     """Returns (exit code, asked) where asked says whether the platform was asked.
     `shell` is the platform's shell answer; by default only the owner's turn has it."""
     shell = (tier == "owner") if shell is None else shell
     asked = []
-    monkeypatch.setattr(hook, "read_stdin_json", lambda: {"tool_name": tool, "tool_input": tool_input})
+    monkeypatch.setattr(hook, "read_stdin_json", lambda: {"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
     monkeypatch.setattr(hook, "read_environ", lambda pid: (
         {"TRINITY_EXECUTION_ID": run_id} if run_id else {}) if pid != 1 else
         {"AGENT_NAME": "agent-a", "TRINITY_MCP_API_KEY": "k"})
@@ -88,10 +104,25 @@ def test_the_owners_turn_may_edit_them(hook, monkeypatch, path):
     assert code == 0 and len(asked) == 1
 
 
+# trinity-enterprise#1863: the agent's run records and OpenCode's runtime folder.
+RUN_RECORDS_AND_OPENCODE_RUNTIME = [
+    "/home/developer/.trinity/retained-results/run-1.json",
+    "/home/developer/.trinity/pending-results/run-1.json",
+    "/home/developer/.trinity/pending-pull-results/run-1.json",
+    "/home/developer/.tmp/opencode/data/x",
+    "/home/developer/.tmp/opencode/turns/run-1/x",
+]
+
+
 @pytest.mark.parametrize("path", [
+    *RUN_RECORDS_AND_OPENCODE_RUNTIME,
     "/home/developer/.claude/projects/-home-developer/9f2c.jsonl",
     "/home/developer/.claude/history.jsonl",
     "/home/developer/.codex/sessions/2026/10/16/rollout.jsonl",
+    "/home/developer/.codex/history.jsonl",
+    "/home/developer/.codex/auth.json",
+    "/home/developer/.codex/.credentials.json",
+    "/home/developer/.gemini/tmp/developer/tool-outputs/session-1/shell_1.txt",
     "/home/developer/.netrc", "/home/developer/.env"])
 @pytest.mark.parametrize("tool", ["Read", "NotebookRead"])
 def test_a_shared_persons_turn_cannot_read_transcripts_or_credentials(hook, monkeypatch, tool, path):
@@ -99,8 +130,9 @@ def test_a_shared_persons_turn_cannot_read_transcripts_or_credentials(hook, monk
     assert code == 2
 
 
-def test_the_owners_turn_may_read_a_transcript(hook, monkeypatch):
-    code, _ = run(hook, monkeypatch, "Read", {"file_path": "/home/developer/.claude/history.jsonl"}, tier="owner")
+@pytest.mark.parametrize("path", ["/home/developer/.claude/history.jsonl", *RUN_RECORDS_AND_OPENCODE_RUNTIME])
+def test_the_owners_turn_may_read_a_transcript(hook, monkeypatch, path):
+    code, _ = run(hook, monkeypatch, "Read", {"file_path": path}, tier="owner")
     assert code == 0
 
 
@@ -187,6 +219,49 @@ def test_a_search_of_a_folder_with_a_link_out_is_refused(hook, monkeypatch, tmp_
     (home / "workspace" / "out").symlink_to(home)
     code, asked = run(hook, monkeypatch, "Grep", {"pattern": "SECRET", "path": str(home / "workspace")})
     assert code == 2 and asked
+
+
+@pytest.mark.parametrize("edge", [" ", "\t", "\u00a0", "\ufeff"], ids=["one", "two", "three", "four"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_a_search_root_is_judged_as_the_cli_reads_it(hook, monkeypatch, tmp_path, tool, edge):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    for path in (f"{edge}{home}", f"{home}{edge}", edge):       # blank: no path at all
+        call = {"pattern": "x", "path": path}
+        assert run(hook, monkeypatch, tool, call)[0] == 2, ascii(path)
+        assert run(hook, monkeypatch, tool, call, tier="owner")[0] == 0, ascii(path)
+    code, asked = run(hook, monkeypatch, tool, {"pattern": "x", "path": f"{edge}{home}/workspace"})
+    assert (code, asked) == (0, [])
+
+
+_TRIMMED = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, *range(0x2000, 0x200B),
+            0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF]
+
+
+@pytest.mark.parametrize("code", _TRIMMED, ids=lambda code: "character")
+def test_every_character_the_cli_trims_is_trimmed_from_a_search_root(hook, monkeypatch, tmp_path, code):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    edge = f"\ufeff{chr(code)}\ufeff"           # Python's own strip() stops at the outer two
+    for path in (f"{edge}{home}", f"{home}{edge}", edge):
+        assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": path})[0] == 2, ascii(path)
+
+
+def test_a_relative_search_root_is_judged_where_the_session_works(hook, monkeypatch, tmp_path):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    (home / "workspace" / "src" / ".env").write_text("SECRET=1")
+    (home / "workspace" / "docs").mkdir()
+    cwd = str(home / "workspace")
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "src"}, cwd=cwd)[0] == 2
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": ".."}, cwd=cwd)[0] == 2
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "docs"}, cwd=cwd) == (0, [])
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "docs", "glob": "../.env"}, cwd=cwd)[0] == 2
+
+
+def test_a_path_is_judged_in_its_composed_form_too(hook):
+    """Compared as text: a Mac's file system treats both forms as one."""
+    composed = os.path.realpath("/home/developer/caf\u00e9")
+    assert composed in hook.spellings("/home/developer/cafe\u0301")
+    long = "/home/developer/" + "x" * hook.PATH_MAX + "/cafe"
+    assert not any("\u00e9" in path for path in hook.spellings(long + "\u0301"))
 
 
 def test_a_search_too_large_to_check_is_refused_not_waved_through(hook, monkeypatch, tmp_path):

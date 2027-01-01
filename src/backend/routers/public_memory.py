@@ -154,9 +154,11 @@ async def write_user_memory(
 
     # #4121: no other live turn on this agent may resolve to a different scope;
     # while one does, nothing tells the two turns apart, so the door fails closed.
-    # A scope, not a person: `scope_for` folds the owner into the agent scope a
-    # headless run also resolves to, so those two do not refuse each other.
-    scope = await asyncio.to_thread(memory_service.scope_for, agent_name, user_email)
+    # A scope, not a person: the owner's own turns share the agent scope a
+    # headless run of the owner's also uses, so those two do not refuse each
+    # other. This turn and its neighbours are judged by the same rule
+    # (`turn_scope`), whichever of them names itself here.
+    scope = await asyncio.to_thread(memory_service.turn_scope, execution, subject)
     if await asyncio.to_thread(memory_service.another_live_scope, agent_name, execution.id, scope):
         logger.info(f"[UserMemory] Refused write on {agent_name} (memory_turn_ambiguous, execution={body.execution_id})")
         raise HTTPException(status_code=422, detail={

@@ -40,7 +40,7 @@ class _Provider:
     def is_managed(self, agent_name):
         return agent_name == AGENT
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         self.asked.append((requested, stored))
         raise InvalidModelError(SENTENCE)
 

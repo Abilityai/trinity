@@ -59,7 +59,11 @@
           role="status"
           data-testid="opencode-provider-readiness"
         >
-          <template v-if="provider.ready">
+          <template v-if="provider.ready && !provider.effective_model">
+            A new OpenCode agent runs on the models included with this instance, so nothing is
+            needed here. These settings are for an agent created with its own model.
+          </template>
+          <template v-else-if="provider.ready">
             A new OpenCode agent would run
             <code class="font-mono">{{ provider.effective_model }}</code>, and this instance has
             what that model's provider needs.

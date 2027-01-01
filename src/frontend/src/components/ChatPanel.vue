@@ -176,7 +176,9 @@ import ModelSelector from './ModelSelector.vue'
 import { apiErrorMessage } from '../utils/apiError'
 import { isGateRefusal, pendingApprovalMessage, storedChatMessage } from '../utils/skillGate'
 import { mergeSessionMessages, panelMessage } from '../utils/chatSessionMerge'
+import { failureTextForPerson } from '../utils/executionFailure'
 import { getStatusFromStreamEvent, MIN_LABEL_DISPLAY_MS, HEARTBEAT_TIMEOUT_MS } from '../utils/execution-status'
+import { track } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -633,6 +635,7 @@ const sendMessage = async (userMessage, files = []) => {
     // trinity#3274: the request names a gated skill — nothing ran and there is
     // nothing to poll. The server's own message is the answer.
     const held = pendingApprovalMessage(submitResponse)
+    if (!held) track('chat_sent', { surface: 'agent' })  // trinity-enterprise#1872: the task was accepted
     if (held) {
       userEntry.held = true
       messages.value.push({ role: 'system', content: held, held: true, timestamp: new Date().toISOString() })
@@ -670,7 +673,7 @@ const sendMessage = async (userMessage, files = []) => {
           timestamp: new Date().toISOString()
         })
       } else if (execution.status === 'failed') {
-        error.value = execution.error || 'Task execution failed'
+        error.value = failureTextForPerson(execution.error) || 'Task execution failed'
       } else if (execution.status === 'cancelled') {
         error.value = 'Task was cancelled'
       }

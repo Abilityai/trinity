@@ -45,6 +45,8 @@ _STUBBED_MODULE_NAMES = [
 
 @pytest.fixture(autouse=True)
 def _restore_sys_modules():
+    from services import settings_service  # noqa: F401
+
     saved = {n: sys.modules.get(n) for n in _STUBBED_MODULE_NAMES}
     # `_install_db_stub()` mutates `database.db` ON the already-imported real
     # `database` module object. Restoring the `sys.modules["database"]` *entry*

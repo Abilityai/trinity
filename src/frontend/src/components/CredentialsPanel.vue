@@ -1,7 +1,7 @@
 <template>
   <!-- `embedded` (trinity-enterprise#888, #951): the Settings › Credentials
        pane, whose column already supplies the gutter. -->
-  <div class="space-y-6" :class="{ 'p-6': !embedded }">
+  <div data-analytics-block class="space-y-6" :class="{ 'p-6': !embedded }">
     <!-- Loading State -->
     <div v-if="loading" class="text-center py-8">
       <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-action-primary-500 mx-auto"></div>
@@ -340,6 +340,7 @@ import InlineError from './InlineError.vue'
 import LoadFailed from './LoadFailed.vue'
 import BaseButton from './base/BaseButton.vue'
 import { formatEnvLine, unquoteEnvValue } from '../utils/envFile'
+import { track } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -584,6 +585,7 @@ const saveChecklistCredentials = async (credentials) => {
     await agentsStore.injectCredentials(props.agentName, {
       '.env': formatEnvContent(merged),
     })
+    track('credential_added')  // trinity-enterprise#1872: saved; never which one
     checklistResult.value = {
       success: true,
       message: `Saved ${names.length} credential${names.length === 1 ? '' : 's'}.`,

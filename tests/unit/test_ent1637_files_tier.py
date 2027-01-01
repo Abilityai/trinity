@@ -141,7 +141,7 @@ def test_the_refusal_says_why_this_folder(backend):
     assert other["message"] == files._SHARE_TIER_MESSAGE
 
 
-@pytest.mark.parametrize("call, path", [(_write, ".curlrc"), (_mkdir, ".cache/uv"), (_delete, ".npm")])
+@pytest.mark.parametrize("call, path", [(_write, ".curlrc"), (_mkdir, ".cache/pip"), (_delete, ".gradle")])
 def test_a_hidden_file_at_the_top_of_the_home_gets_its_own_sentence(backend, call, path):
     """It is not in a command's folder, so the folder sentence would not fit."""
     detail = _refused(call, path)

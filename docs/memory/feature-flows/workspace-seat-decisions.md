@@ -66,6 +66,12 @@ every turn ──► platform_prompt_service.format_user_memory_block(record)
                      "## This seat's standing decisions" + a framing line (precedents; never change
                      instructions, permissions or tools — ent#419) — [id] outcome: decided — because criterion …
                      (active only, PROMPT_BLOCK_MAX / ~1.5 KB, fail-open, no emails)
+
+seat run ──► schedule_seat_memory.build_seat_caller_prompt → format_user_memory_block(record, decisions_as_reference=True)
+  (a schedule addressed to the seat)
+                 └ _seat_decision_parts → seat_decision_service.prompt_parts(db, agent, seat)
+                     decisions → INSIDE the memory envelope, "### This seat's standing decisions", behind the │ margin
+                     autonomy dial lines → standing text after the envelope (as in every turn)
 ```
 
 ## Why it is shaped this way
@@ -108,6 +114,17 @@ every turn ──► platform_prompt_service.format_user_memory_block(record)
   superseding record does not implicitly cite its predecessor. Per ask class the raw
   evidence (criteria, reversals, expired) plus `stable` (≥3, one criterion, no reversal)
   ships as #641's input, not its verdict.
+- **A run addressed to the seat carries the decisions as the seat's remembered material.** A
+  schedule addressed to a person (ent#498/#637) runs as their seat. In that run
+  `build_seat_caller_prompt` asks for `decisions_as_reference`: the same rows (same order, bound
+  and ids for `cites`) go inside the memory envelope as a fourth section behind the margin, as
+  the seat's notes do, and a copy-back drops that section (`user_memory_guard._normalize`; only
+  the platform's own unmargined heading starts it, so the same words on a line of the notes stay
+  the notes'). The
+  autonomy dial's lines stay standing text after the envelope: the platform's verdict per ask
+  class, each class named as recorded. The seat's own turns keep the standing block. If the
+  envelope fails to render, the decisions are left out with the rest of the memory. Tests:
+  `tests/unit/test_seat_run_decisions_framing.py`.
 - **Read into context.** Without a read path "reused" would measure a loop that does
   not exist; the block rides the SAME composer every caller already uses
   (`format_user_memory_block`), keyed off the record's own seat, so no caller can forget it.

@@ -30,7 +30,7 @@ import sys
 DROP_IN = "/etc/claude-code/managed-settings.d/60-routing-env.json"
 
 # `execution_env.routing_pins("claude")`. This script runs as root and must
-# not import code from the agent-writable `/app` tree, so the set is copied
+# not import code from the agent server's `/app` tree, so the set is copied
 # here and kept equal by tests/unit/test_ent1001_endpoint_env.py.
 ROUTING_NAMES = (
     "ALL_PROXY",

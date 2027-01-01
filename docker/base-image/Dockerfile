@@ -202,15 +202,17 @@ RUN git config --system gc.auto 0 && \
 # Pinned, never `@latest` (#3012). Docker caches a RUN layer by its text, so
 # `@latest` is resolved once and then reused by every rebuild: an instance
 # rebuilt on 2026-09-24 still shipped 2.1.278, and `claude-opus-5-5` needs
-# >= 2.1.280 (`claude-fable-5-2` needs >= 2.1.321, #4528). The ARG value is
+# >= 2.1.280 (`claude-fable-5-2` needs >= 2.1.321, #4528; `claude-opus-5-6` and
+# `claude-sonnet-5-6` need >= 2.1.354, #5403). The ARG value is
 # part of the layer's cache key, so bumping it is
 # what actually upgrades the CLI. `MODEL_CATALOG[*].min_claude_code`
 # (src/backend/services/model_catalog.py) must not exceed this value;
 # tests/unit/test_3012_claude_code_pin.py fails the build when it does.
-# Moving it also fails three tests that record the release the hook and
-# telemetry facts were checked on (ent#752, ent#787, ent#1093): re-check, then
-# move those markers in the same change.
-ARG CLAUDE_CODE_VERSION=2.1.322
+# Moving it also fails five tests that record the release the hook, output
+# scanner, telemetry and skill-shell facts were checked on (ent#752, ent#165,
+# ent#787, ent#1093, ent#1492): re-check, then move those markers in the same
+# change.
+ARG CLAUDE_CODE_VERSION=2.1.355
 RUN set -eu; \
     npm install -g --include=optional --no-ignore-scripts --foreground-scripts \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
@@ -324,16 +326,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
 # so no turn ever resolves from the
 # network. Root-owned and read-only to the agent by construction.
 #
+# `@opencode-ai/plugin` is in the tree, at the OPENCODE_VERSION pin, because OpenCode
+# otherwise installs it from the registry as every turn starts, and a turn whose
+# model is still answering when that install ends hangs (trinity-enterprise#1387).
+#
 # Installed with `npm ci` from the tracked lockfile in ./opencode-providers
 # (#4435): lockfile-exact, fails on drift, so a rebuild never resolves a
 # provider package to whatever the registry published last. To move a version,
 # edit opencode-providers/package.json and regenerate the lockfile with
-# `npm install --package-lock-only` in that directory.
+# `npm install --package-lock-only` in that directory. `--ignore-scripts`:
+# this runs as root, and nothing in the tree needs a lifecycle script (the guard
+# plugin imports no package; the one script, msgpackr-extract's optional native
+# build, has a prebuilt binary and a JS fallback, trinity-enterprise#1382).
 COPY --chown=root:root ./opencode-providers/package.json ./opencode-providers/package-lock.json /opt/trinity/opencode/
 RUN set -eu; \
     cd /opt/trinity/opencode; \
-    npm ci --omit=dev --no-audit --no-fund; \
+    npm ci --omit=dev --no-audit --no-fund --ignore-scripts; \
     test -d node_modules/@ai-sdk/openai-compatible; \
+    test -d node_modules/@opencode-ai/plugin; \
     chmod -R a+rX /opt/trinity/opencode
 
 # trinity-enterprise#1168: `developer` has NO password (`passwd -l`, a `!`-locked
@@ -399,6 +409,9 @@ COPY ./hooks/file_path_policy.py /opt/trinity/hooks/file_path_policy.py
 # trinity-enterprise#1637: what one allowed command line must look like, and the
 # command the backend runs as root to put the owner's list in place.
 COPY ./hooks/command_allow_list.py /opt/trinity/hooks/command_allow_list.py
+# trinity-enterprise#1636: the same for the files and tools an owner keeps for
+# themselves.
+COPY ./hooks/denied_access.py /opt/trinity/hooks/denied_access.py
 # trinity-enterprise#752: the gated-skill hook (bootstrap + decision).
 COPY ./hooks/skill-gate.py /opt/trinity/hooks/skill-gate.py
 COPY ./hooks/_skill_gate.py /opt/trinity/hooks/_skill_gate.py
@@ -409,7 +422,14 @@ COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
 # abilityai/trinity-enterprise#1494: build-time smoke for skill and command shell lines.
 COPY ./hooks/skill-shell-smoke.py /opt/trinity/hooks/skill-shell-smoke.py
+# abilityai/trinity-enterprise#1916: build-time smoke for file mentions.
+COPY ./hooks/file-mentions-smoke.py /opt/trinity/hooks/file-mentions-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
+# trinity-enterprise#1382: the OpenCode guard — the plugin OpenCode loads and
+# the bridge it spawns, which runs the hooks above. Root-owned and read-only,
+# inside path_deny's /opt/trinity/*.
+COPY ./hooks/opencode-bridge.py /opt/trinity/hooks/opencode-bridge.py
+COPY ./opencode-guard/index.js /opt/trinity/opencode-guard/index.js
 # The cgroup orphan sweep runs only where this file exists
 # (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
 # copy of the agent server outside this image can never SIGKILL a host's or a
@@ -418,6 +438,8 @@ RUN printf 'Trinity agent container: the orphan sweep runs only where this file 
     chmod 0444 /opt/trinity/agent-container && \
     chmod 0555 /opt/trinity/hooks/*.py && \
     chmod 0444 /opt/trinity/guardrails-baseline.json && \
+    chmod 0444 /opt/trinity/opencode-guard/index.js && \
+    chmod 0555 /opt/trinity/opencode-guard && \
     chown -R root:root /opt/trinity
 
 # ent#345 — the hook REGISTRATION goes where the agent cannot reach it.
@@ -484,7 +506,7 @@ RUN chown -R root:root /etc/claude-code/managed-settings.d && \
 # commands are exempt. Its own drop-in, so a key a later CLI rejects voids only
 # this file and never the hooks. The CLI reads the policy value first and only
 # `true` counts, so `false` in an agent-writable settings file cannot turn it
-# back on (checked on 2.1.322 with no network: tests/unit/test_ent1492_skill_shell_off.py).
+# back on (checked on 2.1.355 with no network: tests/unit/test_ent1492_skill_shell_off.py).
 # When Claude Code holds a server-managed settings payload the managed files are
 # skipped (trinity-enterprise#1176), so the agent server also passes the same
 # key with `--settings` on every turn (SKILL_SHELL_OFF_ARGS).
@@ -575,20 +597,39 @@ RUN if [ "$TRINITY_PREINSTALL_PLUGINS" = "1" ]; then \
 
 # Copy agent server code to /app (outside persistent volume)
 # This ensures code updates reach agents without volume conflicts
+#
+# #5416: root-owned and not writable by `developer`. The agent server builds
+# each turn's command line, the OpenCode turn configuration and the /health
+# guardrail fields, and every turn runs as `developer`; owned by that user, a
+# turn could rewrite this code and the change would run again after a restart.
+# Bytecode is compiled here, so nothing needs to write under /app at run time
+# (a Python that cannot write `__pycache__` skips it silently). This stops a
+# turn's own file tools and shell from changing the server; it is not a
+# boundary against root, and `developer` holds passwordless sudo.
 USER root
-RUN mkdir -p /app && chown -R developer:developer /app
+COPY --chown=root:root ./agent-server.py /app/agent-server.py
+COPY --chown=root:root ./agent_server /app/agent_server
+COPY --chown=root:root ./startup.sh /app/startup.sh
+# trinity-enterprise#1350: the agent server above can run OpenCode on a managed
+# model source. The backend reads this label: a version cannot tell two builds
+# of one release apart, and a stopped agent has no agent server to ask.
+LABEL trinity.opencode-model-source="1"
+RUN chown -R root:root /app && \
+    chmod -R u=rwX,go=rX /app && \
+    chmod 0755 /app/startup.sh /app/agent-server.py && \
+    python3 -m compileall -q /app/agent_server
 USER developer
-
-COPY --chown=developer:developer ./agent-server.py /app/agent-server.py
-COPY --chown=developer:developer ./agent_server /app/agent_server
-COPY --chown=developer:developer ./startup.sh /app/startup.sh
-RUN chmod +x /app/startup.sh /app/agent-server.py
 # #2971: fail the build if the pinned gemini-cli rejects any argv the runtime builds.
 RUN python3 /app/agent_server/services/gemini_cli_args.py --smoke
 # trinity-enterprise#752: fail the build unless the skill-gate hook imports and
 # decides under the exact interpreter and flags it is registered with — a hook
 # that cannot run lets every gated skill through.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-gate.py --self-test
+# trinity-enterprise#1382: fail the build unless the OpenCode guard bridge
+# imports and decides under its registered flags, and the plugin loads as the
+# ES module with a named function export the pinned OpenCode requires.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/opencode-bridge.py --self-test && \
+    node -e "import('/opt/trinity/opencode-guard/index.js').then((m) => { if (typeof m.TrinityGuard !== 'function') process.exit(1) }).catch(() => process.exit(1))"
 
 # Add /app to Python path so agent_server module can be imported.
 # No trailing separator (trinity-enterprise#1637): an empty entry is the folder
@@ -618,6 +659,14 @@ RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-shell-smoke.py && \
     rm -f /opt/trinity/hooks/skill-shell-smoke.py && \
     test "$(stat -c '%U:%G %a' /etc/claude-code/managed-settings.d/55-skill-shell.json)" = "root:root 444"
+
+# abilityai/trinity-enterprise#1916: fail the build unless the pinned CLI opens no
+# file a message mentions under the runtime's `--settings` argument for a turn
+# that may not use mentions (turn_settings_args), and opens it in a control with
+# the argument of a turn that may. Reads the CLI's own transcript: no model, no
+# network, and each run stops at the login check. A run that proves nothing fails.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/file-mentions-smoke.py && \
+    rm -f /opt/trinity/hooks/file-mentions-smoke.py
 
 RUN mkdir -p /workspace /data /logs && \
     chown -R developer:developer /workspace /data /logs && \
@@ -666,6 +715,14 @@ COPY --chown=root:root ./git-credential-trinity.sh /usr/local/bin/git-credential
 COPY --chown=root:root ./gh-trinity.sh /usr/local/bin/gh
 RUN chmod 0755 /usr/local/bin/git-credential-trinity /usr/local/bin/gh && \
     git config --system --replace-all credential.helper trinity
+
+# #5416: fail the build unless /app is root-owned and not writable by
+# `developer`, its bytecode is current, and the agent server starts from it and
+# answers /health, leaving no file behind. Last, so it sees the final image; run
+# as `developer`, and removed in the same step.
+COPY --chown=root:root ./agent-server-selftest.sh /opt/trinity/agent-server-selftest.sh
+RUN runuser -u developer -- /bin/bash /opt/trinity/agent-server-selftest.sh && \
+    rm -f /opt/trinity/agent-server-selftest.sh
 
 USER developer
 

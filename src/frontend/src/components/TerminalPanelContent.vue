@@ -1,5 +1,5 @@
 <template>
-  <div
+  <div data-analytics-block
     :class="[
       'bg-gray-900 overflow-hidden flex flex-col',
       isFullscreen ? 'h-full' : 'rounded-b-lg'

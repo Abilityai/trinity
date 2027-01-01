@@ -35,6 +35,8 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db.schedules.executions import ExecutionRequester  # noqa: E402
+
 pytestmark = pytest.mark.unit
 
 AGENT = "agent-1512-controls"
@@ -91,7 +93,7 @@ def world(monkeypatch, svc):
 
     def get_execution_requester(execution_id):
         w._maybe("requester")
-        return w.requester
+        return ExecutionRequester(*w.requester) if w.requester else None
 
     def granted_peer_skills(caller, target):
         w._maybe("grants")

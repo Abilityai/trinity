@@ -9,8 +9,8 @@ Ruled 2026-10-15: the owner stands in on the MESSAGE surface only. Pinned here,
 beyond the stand-in itself (`test_ent606_role_addressing`):
 
 * the resolver is unchanged — asks still fall back to the operators;
-* a gated skill whose approver is `primary` still refuses — the stand-in must
-  never make the owner an approver nobody assigned (an authorization);
+* a gated skill whose approver is `primary` asks the owner too since
+  abilityai/trinity-enterprise#1630, and never about their own request;
 * an owner with no email is refused with the remedy named, not the old advice
   to raise an alert (the Operating Room reaches no person);
 * the MCP tool text no longer names an alert as the way to reach a person.
@@ -33,14 +33,18 @@ def test_the_resolver_still_says_nobody_fills_primary(ra):
     assert (r.people, r.single, r.resolved) == ([], None, False)
 
 
-def test_a_gated_skill_approved_by_primary_still_refuses(ra):
-    from services import skill_gate_service
+def test_a_gated_skill_asks_the_owner_but_never_about_their_own_request(ra, monkeypatch):
+    """abilityai/trinity-enterprise#1630: the owner stands in at a gate too, and
+    never approves what they asked for themselves."""
+    from services import skill_gate_service as sgs
 
-    _provide({"primary": []})
-    with pytest.raises(skill_gate_service.SkillGateRefused) as exc:
-        skill_gate_service._approvers(AGENT, "primary")
+    monkeypatch.setattr(sgs, "_can_open", lambda agent, email: True)
+    _provide({"primary": [], "approver": []})
+    assert sgs._approvers(AGENT, "primary") == [OWNER]
+    mine = sgs.Requester(kind="person", key="person:o", email=OWNER, is_person=True)
+    with pytest.raises(sgs.SkillGateRefused) as exc:
+        sgs._approvers(AGENT, "primary", mine)
     assert exc.value.code == "role_unassigned"
-    assert skill_gate_service.approver_people(AGENT, "primary") == []
 
 
 def test_an_owner_with_no_email_is_refused_with_the_remedy(ra, monkeypatch):

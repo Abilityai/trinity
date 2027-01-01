@@ -2,7 +2,8 @@
  * ent#1101 — every off-box request is refused while external MCP access is off.
  *
  * `classifyPeer` is the peer rule (loopback and the agent network minus its
- * gateway are on-box; everything else is off-box). `ExternalAccessGate` reads
+ * gateway are on-box; everything else is off-box). `edgeHeader` names the
+ * Cloudflare request header that makes an on-box peer off-box. `ExternalAccessGate` reads
  * the backend's verdict with a TTL and keeps serving the last one through a
  * backend blip; with no verdict obtainable it answers "unverified".
  */
@@ -10,7 +11,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
 
-import { AGENT_NETWORK_SUBNET, classifyPeer, ExternalAccessGate } from "./external-access.js";
+import { AGENT_NETWORK_SUBNET, classifyPeer, EDGE_HEADERS, edgeHeader, ExternalAccessGate } from "./external-access.js";
 
 describe("ent#1101 classifyPeer", () => {
   const table: Array<[string | undefined, "on-box" | "off-box"]> = [
@@ -42,6 +43,42 @@ describe("ent#1101 classifyPeer", () => {
     const m = /subnet:\s*([0-9./]+)/.exec(block);
     assert.ok(m, "docker-compose.yml declares the agent network subnet");
     assert.equal(AGENT_NETWORK_SUBNET, m![1]);
+  });
+});
+
+/**
+ * A request that came through Cloudflare carries headers Cloudflare adds on the
+ * way to an origin. `edgeHeader` names the first one present. It reads no
+ * value: session-front.ts uses the answer only to turn an inside caller into
+ * an outside one.
+ */
+describe("edgeHeader: the Cloudflare request headers, by presence alone", () => {
+  it("the set is exactly these three names, lower case as node reports them", () => {
+    assert.deepEqual([...EDGE_HEADERS], ["cf-connecting-ip", "cf-ray", "cdn-loop"]);
+  });
+
+  for (const name of ["cf-connecting-ip", "cf-ray", "cdn-loop"]) {
+    it(`${name} alone is enough`, () => assert.equal(edgeHeader({ host: "h", [name]: "anything" }), name));
+  }
+
+  it("a header with an empty value is still present", () => {
+    assert.equal(edgeHeader({ "cf-ray": "" }), "cf-ray");
+    assert.equal(edgeHeader({ "cdn-loop": "" }), "cdn-loop");
+  });
+
+  it("a repeated header (node joins or lists it) is still present", () => {
+    assert.equal(edgeHeader({ "cdn-loop": ["cloudflare", "other"] }), "cdn-loop");
+  });
+
+  it("no value is read: one that names another CDN, or an address, changes nothing", () => {
+    assert.equal(edgeHeader({ "cdn-loop": "not-cloudflare" }), "cdn-loop");
+    assert.equal(edgeHeader({ "cf-connecting-ip": "127.0.0.1" }), "cf-connecting-ip");
+  });
+
+  it("other headers are not the signal", () => {
+    assert.equal(edgeHeader({}), undefined);
+    assert.equal(edgeHeader({ host: "h", authorization: "Bearer k", "x-forwarded-for": "203.0.113.9", "x-real-ip": "203.0.113.9", "cf-visitor": "{}", "cf-ipcountry": "XX" }), undefined);
+    assert.equal(edgeHeader({ "cf-ray": undefined }), undefined);
   });
 });
 
@@ -132,5 +169,49 @@ describe("ent#1101 ExternalAccessGate", () => {
     const fetch = fakeFetch([{ status: 200, body: { nope: 1 } }]);
     const gate = new ExternalAccessGate({ trinityApiUrl: "http://b", internalSecret: "s", fetch, now: () => 0 });
     assert.equal((await gate.verdict()).kind, "unverified");
+  });
+
+  describe("where a person may sign in (trinity-enterprise#1752)", () => {
+    const at = (host: string, metadata_url = `https://${host}/.well-known/oauth-protected-resource/mcp`) =>
+      ({ host, resource: `https://${host}/mcp`, metadata_url });
+    const said = (sign_in: unknown) => ({ status: 200, body: { enabled: true, source: "settings", sign_in } });
+    const make = (answers: any[], now: () => number = () => 0) =>
+      new ExternalAccessGate({ trinityApiUrl: "http://b", internalSecret: "s", fetch: fakeFetch(answers), now, ttlMs: 10, log: () => {} });
+
+    it("the Host header only chooses from the offer, whatever its port or case", async () => {
+      const gate = make([said([at("a.example.com"), at("::1", "https://[::1]/meta")])]);
+      await gate.verdict();
+      for (const host of ["a.example.com", "A.Example.com:8080"]) {
+        assert.equal(gate.signInAt(host), "https://a.example.com/.well-known/oauth-protected-resource/mcp", host);
+      }
+      assert.equal(gate.signInAt("[::1]:8080"), "https://[::1]/meta");
+      for (const host of [undefined, "", "b.example.com", "a.example.com.evil.com", "x@a.example.com", "a.example.com/..", "::"]) {
+        assert.equal(gate.signInAt(host), undefined, String(host));
+      }
+    });
+
+    it("tells not offered from not known", async () => {
+      for (const none of [[], undefined]) {
+        const gate = make([said(none)]);
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com"), undefined);
+      }
+      for (const unknown of [null, "x", [{ host: "a.example.com" }], [at("a.example.com", 'https://a.example.com/"x')], [at("a.example.com", "nope")]]) {
+        const gate = make([said(unknown)]);
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com"), "unknown", JSON.stringify(unknown));
+      }
+      assert.equal(make([said([])]).signInAt("a.example.com"), "unknown", "the backend was never asked");
+    });
+
+    it("keeps the last known offer through a fault", async () => {
+      let t = 0;
+      const gate = make([said([at("a.example.com")]), said(null), new Error("socket hang up"), said([])], () => t);
+      for (const want of [true, true, true, false]) {
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com") !== undefined && gate.signInAt("a.example.com") !== "unknown", want, `at ${t}`);
+        t += 11;
+      }
+    });
   });
 });

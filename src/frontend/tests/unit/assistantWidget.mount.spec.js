@@ -32,6 +32,7 @@ let agentsList = null    // what /api/agents answers when set (ent#1355: an inst
 let credentialAnswer     // what POST /credential answers (ent#1355: the instance's save, count and check)
 let agentsWait = null    // when set, /api/agents answers only once this settles (a slow agent list)
 let externalAccess       // what GET /api/settings/mcp-external-access answers (ent#1353); a `fails` key throws
+let confirmAnswer        // what POST /tools/confirm answers (ent#1760)
 
 vi.mock('@/api', () => {
   const respond = (method, url, body) => {
@@ -44,7 +45,7 @@ vi.mock('@/api', () => {
       if (url.endsWith('/subscription/code') || url.endsWith('/subscription/code/resend')) {
         return { email: 'a•••@example.com', expires_in: 900, terms: { version: codeVersion === undefined ? subTerms.version : codeVersion, url: subTerms.url } }
       }
-      if (url.endsWith('/subscription/confirm')) return { plan: 'pro', billing: 'unbilled', checkout_url: null, email: confirmEmail }
+      if (url.endsWith('/subscription/confirm')) return { plan: 'grow', billing: 'unbilled', checkout_url: null, email: confirmEmail }
     }
     if (url === '/api/enterprise/assistant/status') {
       // trinity-enterprise#1663: these fixtures are an instance whose gateway offers
@@ -53,7 +54,7 @@ vi.mock('@/api', () => {
       const src = statusReads.length ? statusReads.shift() : status
       const read = src.omitSubscribing
         ? Object.fromEntries(Object.entries(src).filter(([k]) => k !== 'omitSubscribing' && k !== 'subscribing'))
-        : { subscribing: true, ...src }
+        : { subscribing: true, plan_offered: 'grow', ...src }
       if (read.fails) throw { response: { status: 500, data: { detail: 'The assistant is not answering.' } } }
       return read
     }
@@ -65,7 +66,7 @@ vi.mock('@/api', () => {
     }
     if (url === `/api/enterprise/assistant/jobs/${DESIGN_ID}`) return jobs.shift() || { status: 'running', steps_done: 0, steps: 3, doing: 'Working' }
     if (url === '/api/enterprise/assistant/runs/issue-digest/exec-12345') return runs.shift() || { status: 'running', ended: false, ok: false, error: '' }
-    if (url === '/api/enterprise/assistant/tools/confirm') return { ok: true, content: 'Agent scout deleted.' }
+    if (url === '/api/enterprise/assistant/tools/confirm') return confirmAnswer
     if (url === '/api/enterprise/assistant/terms/trial') return { version: 't0', url: '', text: '# Trial terms\n\nYour messages are sent to Ability AI.' }
     if (url === '/api/enterprise/assistant/terms/subscription') return { version: 't1', url: '', text: '# Terms\n\nUsage sharing is turned on.' }
     if (url === '/api/enterprise/assistant/terms/accept') {
@@ -90,7 +91,7 @@ vi.mock('@/api', () => {
       status = { ...status, terms_accepted: 't0', terms: { version: 't1', url: '' } }
       throw { response: { status: 409, data: { detail: { code: 'sign_in_first', message: 'Accept the current terms first.' } } } }
     }
-    if (url === '/api/enterprise/assistant/subscription/start') return { plan: 'pro', billing: 'unbilled', checkout_url: null, email: 'ada@example.com' }
+    if (url === '/api/enterprise/assistant/subscription/start') return { plan: 'grow', billing: 'unbilled', checkout_url: null, email: 'ada@example.com' }
     if (url === '/api/settings/mcp-external-access') {
       if (externalAccess?.fails) throw { response: { status: 500, data: { detail: 'unreadable' } } }
       return externalAccess
@@ -158,6 +159,7 @@ describe('assistant panel', () => {
     credentialAnswer = { provided: true, agent: null, name: 'ANTHROPIC_API_KEY', replaced: false, connected_agents: 2, working: true }
     agentsWait = null
     externalAccess = { enabled: false, source: 'default', advertised_url: 'https://trinity.example/mcp' }
+    confirmAnswer = { ok: true, content: 'Agent scout deleted.' }
     pushed.length = 0
     subTerms = { version: 's1', title: 'Subscription terms', url: '', text: '# Subscription terms\n\nYou pay monthly.' }
     status = { available: true, contacted: true, reachable: true, plan: 'free', email: null, allowance: null, trial_terms: { version: 't0', url: '', accepted: 't0' }, profile_known: true }
@@ -994,6 +996,69 @@ describe('assistant panel', () => {
     expect(sent(TURN)[1].body.message).toBe('Done: Delete agent: scout. Agent scout deleted.')
   })
 
+  // ent#1760: the instance's answer for a refused change, and for one where only some of the changes landed.
+  it('closes a refused change as not done, in the refusal\'s own words, and tells the assistant so', async () => {
+    confirmAnswer = { ok: false, content: 'Event subscription not found.' }
+    turns = [final('This deletes the subscription.', [{ action: 'tool', tool: 'delete_event_subscription', args: { subscription_id: 'sub_gone' } }]), final('Ok.')]
+    await openPanel()
+    await say('delete that subscription')
+    await button('Delete event subscription').trigger('click')
+    await flushPromises()
+    const card = wrapper.get('[data-testid="assistant-card"]').text()
+    expect(card).toContain("That didn't work.")
+    expect(card).toContain('Event subscription not found.')
+    expect(card).not.toContain('Done.')
+    expect(sent(TURN)[1].body.message).toBe("That didn't work: Delete event subscription: sub_gone. Event subscription not found.")
+  })
+
+  it('says what landed and what did not when only some of the changes were made, never "didn\'t work" alone', async () => {
+    const said = 'Not done: remove member cy@example.com (Not a member of this project). Done: add member ada@example.com, add member bo@example.com. 1 of 3 not applied; see results.'
+    confirmAnswer = { ok: false, unsure: true, content: said }
+    turns = [final('This changes who is on the project.', [{ action: 'tool', tool: 'manage_project_members', args: { project_id: 'p1' } }]), final('Ok.')]
+    await openPanel()
+    await say('fix the project members')
+    const press = wrapper.get('[data-testid="assistant-card"]').findAll('button').find((b) => !/^(Details|Not now)$/.test(b.text()))
+    await press.trigger('click')
+    await flushPromises()
+    const card = wrapper.get('[data-testid="assistant-card"]').text()
+    expect(card).toContain('Not sure it all worked.')
+    expect(card).not.toContain("That didn't work.")
+    expect(card).toContain('Done: add member ada@example.com, add member bo@example.com.')
+    expect(sent(TURN)[1].body.message).toMatch(/^Not sure it worked: [^.]+\. Not done: remove member cy@example\.com \(Not a member of this project\)\. Done: add member ada@example\.com, add member bo@example\.com\./)
+  })
+
+  it('an answer too long for the card is cut with a mark, and what did not land is still there', async () => {
+    const said = `Not done: remove member cy@example.com (Not a member of this project). Done: ${Array.from({ length: 40 }, (_, i) => `add member m${i}@example.com`).join(', ')}.`
+    confirmAnswer = { ok: false, unsure: true, content: said }
+    turns = [final('This changes who is on the project.', [{ action: 'tool', tool: 'manage_project_members', args: { project_id: 'p1' } }]), final('Ok.')]
+    await openPanel()
+    await say('fix the project members')
+    const press = wrapper.get('[data-testid="assistant-card"]').findAll('button').find((b) => !/^(Details|Not now)$/.test(b.text()))
+    await press.trigger('click')
+    await flushPromises()
+    const card = wrapper.get('[data-testid="assistant-card"]').text()
+    expect(card).toContain('Not done: remove member cy@example.com (Not a member of this project).')
+    expect(card).not.toContain('m39@example.com')
+    const told = sent(TURN)[1].body.message
+    expect(told).toContain('Not done: remove member cy@example.com')
+    expect(told.endsWith('…')).toBe(true)
+  })
+
+  it('a change waiting for an approval is not shown or told as done', async () => {
+    confirmAnswer = { ok: false, unsure: true, content: 'Needs approval. The outcome will be sent to you.' }
+    turns = [final('This asks scout to run.', [{ action: 'tool', tool: 'chat_with_agent', args: { agent_name: 'scout', message: 'm' } }]), final('Ok.')]
+    await openPanel()
+    await say('ask scout')
+    const press = wrapper.get('[data-testid="assistant-card"]').findAll('button').find((b) => !/^(Details|Not now)$/.test(b.text()))
+    await press.trigger('click')
+    await flushPromises()
+    const card = wrapper.get('[data-testid="assistant-card"]').text()
+    expect(card).toContain('Not sure it all worked.')
+    expect(card).toContain('Needs approval. The outcome will be sent to you.')
+    expect(card).not.toContain('Done.')
+    expect(sent(TURN)[1].body.message).toMatch(/^Not sure it worked: .*Needs approval\. The outcome will be sent to you\.$/)
+  })
+
   it('follows a build in the making and turns it into its Build card when it is done', async () => {
     vi.useFakeTimers()
     const design = { title: 'Review summary', summary: 'Summarises reviews.', to_do_after: [],
@@ -1227,16 +1292,16 @@ describe('assistant panel', () => {
     await flushPromises()
     expect(sent('/api/enterprise/assistant/account/verify')[0].body).toEqual({ email: 'ada@example.com', code: '424242', accept_terms: true, terms_version: 't1' })
 
-    turns = [final('You are on Trinity Pro now.', [], { ...ALLOWANCE, plan: 'pro', messages_left: 600 })]
+    turns = [final('You are on Grow now.', [], { ...ALLOWANCE, plan: 'grow', messages_left: 600 })]
     await wrapper.get('[data-testid="assistant-subscribe"]').trigger('click')
     await flushPromises()
     expect(sent('/api/enterprise/assistant/subscription/start')).toHaveLength(1)
     // What the limit stopped is asked again, so subscribing answers their question and not just itself.
     expect(sent(TURN)[1].body).toMatchObject({ counted: false })
-    expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Trinity Pro. Now answer what they asked just before, which the limit stopped: "one more thing"')
+    expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Grow. Now answer what they asked just before, which the limit stopped: "one more thing"')
     expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Trinity Pro')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Grow')
   })
 
   it('says so when the code is wrong and stays on the code step', async () => {
@@ -1295,7 +1360,7 @@ describe('assistant panel', () => {
       await say('one more thing')
       const limit = wrapper.get('[data-testid="assistant-limit"]').text()
       expect(limit).toContain('Your 7-day free trial has ended.')
-      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(limit).not.toMatch(/subscribe|\bpro\b/i)
       expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
     })
 
@@ -1307,7 +1372,7 @@ describe('assistant panel', () => {
       await say('one more thing')
       const limit = wrapper.get('[data-testid="assistant-limit"]').text()
       expect(limit).toContain('in about 5 hours')
-      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(limit).not.toMatch(/subscribe|\bpro\b/i)
       expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
     })
 
@@ -1316,7 +1381,7 @@ describe('assistant panel', () => {
       turns = [final('Subscribe?', [{ action: 'upgrade' }])]
       await openPanel()
       await say('I want more')
-      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).not.toContain('Subscribe to a plan')
       expect(button('Continue')).toBeUndefined()
     })
 
@@ -1324,10 +1389,10 @@ describe('assistant panel', () => {
       turns = [final('Subscribe?', [{ action: 'upgrade' }])]
       await openPanel()
       await say('I want more')
-      expect(wrapper.text()).toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).toContain('Subscribe to a plan')
       await offerOff()
       await flushPromises()
-      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).not.toContain('Subscribe to a plan')
       const { useAssistantStore } = await import('@/stores/assistant')
       const store = useAssistantStore()
       const m = store.messages.find((x) => x.cards?.some((c) => c.card.action === 'upgrade'))
@@ -1513,14 +1578,14 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-sent"]').text()).toContain('a•••@example.com')
       expect(wrapper.get('[data-testid="assistant-sub-sent"]').text()).toContain('15 minutes')
 
-      turns = [final('You are on Trinity Pro now.', [], { ...ALLOWANCE, plan: 'pro', messages_left: 600 })]
+      turns = [final('You are on Grow now.', [], { ...ALLOWANCE, plan: 'grow', messages_left: 600 })]
       await confirmWith(' 424242 ')
-      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: 's1' }])
+      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: 's1', plan: 'grow' }])
       expect(sent(`${BYCODE}/start`)).toHaveLength(0)
       expect(sent('/api/enterprise/assistant/account/start')).toHaveLength(0)
-      expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Trinity Pro. Now answer what they asked just before, which the limit stopped: "one more thing"')
+      expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Grow. Now answer what they asked just before, which the limit stopped: "one more thing"')
       expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
-      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Trinity Pro')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Grow')
     })
 
     it('says the address is the admin one on record when none is known here', async () => {
@@ -1574,7 +1639,7 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-terms-tick"]').element.checked).toBe(false)
       await tickAndSend()
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's9' })
+      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's9', plan: 'grow' })
     })
 
     it.each([
@@ -1653,7 +1718,7 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-terms-tick"]').element.checked).toBe(false)
       await tickAndSend()
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's7' })
+      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's7', plan: 'grow' })
     })
 
     it('confirms terms that name no version with an empty version', async () => {
@@ -1663,7 +1728,7 @@ describe('assistant panel', () => {
       await tickAndSend()
       expect(wrapper.find('[data-testid="assistant-sub-code"]').exists()).toBe(true)
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: '' }])
+      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: '', plan: 'grow' }])
     })
 
     it.each([

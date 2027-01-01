@@ -1,0 +1,124 @@
+name: OpenCode managed turn (real binary)
+
+# trinity-enterprise#1350: `test_ent1350_opencode_real_binary.py` skips wherever
+# the pinned OpenCode binary is absent, which is every other lane. This one
+# installs the version the agent base image pins and fails when it is missing,
+# so the config the agent server writes is read by the real binary on Linux.
+#
+# Runs on pull requests only, with a read-only token, no secret and no cache.
+
+on:
+  pull_request:
+    paths:
+      - 'docker/base-image/agent_server/**'
+      # Holds the OpenCode and Node versions this job installs.
+      - 'docker/base-image/Dockerfile'
+      # The provider seed, the guard plugin and the hooks this job installs.
+      - 'docker/base-image/opencode-providers/**'
+      - 'docker/base-image/opencode-guard/**'
+      - 'docker/base-image/hooks/**'
+      - 'tests/unit/test_ent1350_opencode_real_binary.py'
+      - 'tests/unit/_ent1350_agent.py'
+      - 'tests/unit/conftest.py'
+      - 'tests/requirements-test.txt'
+      - '.github/workflows/opencode-managed-real-binary.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-managed-real-binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-binary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_MAJOR: '24'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the base image's pins
+        id: pins
+        run: |
+          set -euo pipefail
+          file=docker/base-image/Dockerfile
+          opencode="$(sed -nE 's/^ARG OPENCODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$file")"
+          node="$(sed -nE 's/.*nodesource\.com\/setup_([0-9]+)\.x.*/\1/p' "$file")"
+          if [ -z "$opencode" ]; then
+            echo "::error file=$file::no OPENCODE_VERSION pin found"; exit 1
+          fi
+          if [ "$node" != "$NODE_MAJOR" ]; then
+            echo "::error file=$file::the image installs Node '$node', this workflow '$NODE_MAJOR'"; exit 1
+          fi
+          echo "opencode=$opencode" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install OpenCode as the base image does
+        env:
+          OPENCODE_VERSION: ${{ steps.pins.outputs.opencode }}
+        run: |
+          set -euo pipefail
+          npm install -g --no-ignore-scripts \
+            "opencode-ai@${OPENCODE_VERSION}" "opencode-linux-x64@${OPENCODE_VERSION}"
+          test "$(opencode --version | tr -d '\r' | tail -n1)" = "$OPENCODE_VERSION"
+
+      - name: Install the image's OpenCode provider seed
+        # At the path the image uses, from the same lockfile: without it every
+        # turn installs OpenCode's plugin package from the registry, and a turn
+        # whose guard plugin waits on that install stalls.
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/trinity/opencode
+          sudo chown "$USER" /opt/trinity/opencode
+          cp docker/base-image/opencode-providers/package.json docker/base-image/opencode-providers/package-lock.json /opt/trinity/opencode/
+          npm ci --prefix /opt/trinity/opencode --omit=dev --no-audit --no-fund --ignore-scripts
+
+      - name: Install the image's OpenCode guard and hooks, root-owned
+        # abilityai/trinity-enterprise#1382: an OpenCode turn is offered tools
+        # only when the guard plugin and the bridge it starts are where the image
+        # puts them, owned by root and not writable by the agent; otherwise it
+        # fails with "guardrails did not load". These are the Dockerfile's own
+        # COPY lines under /opt/trinity, with its modes, so the turns here load
+        # the guard the image ships rather than a stub. The plugin starts the
+        # bridge with the image's interpreter path, /usr/local/bin/python3.
+        run: |
+          set -euo pipefail
+          dockerfile=docker/base-image/Dockerfile
+          copies="$(grep -E '^COPY \./(hooks|opencode-guard)/[^ ]+ /opt/trinity/[^ ]+$' "$dockerfile")"
+          test -n "$copies" || { echo "::error file=$dockerfile::no guard COPY lines found"; exit 1; }
+          while read -r _copy src dest; do
+            sudo install -D -m 0644 "docker/base-image/${src#./}" "$dest"
+          done <<< "$copies"
+          sudo chmod 0555 /opt/trinity/hooks/*.py /opt/trinity/opencode-guard
+          sudo chmod 0444 /opt/trinity/guardrails-baseline.json /opt/trinity/opencode-guard/index.js
+          sudo chown -R root:root /opt/trinity/hooks /opt/trinity/opencode-guard /opt/trinity/guardrails-baseline.json
+          sudo ln -sf "$(command -v python3)" /usr/local/bin/python3
+          # The image's build checks, on the files as installed here.
+          /usr/local/bin/python3 -I -S /opt/trinity/hooks/opencode-bridge.py --self-test
+          node -e "import('/opt/trinity/opencode-guard/index.js').then((m) => { if (typeof m.TrinityGuard !== 'function') process.exit(1) }).catch(() => process.exit(1))"
+
+      - name: Install test dependencies
+        run: pip install -r tests/requirements-test.txt
+
+      - name: Run the managed-turn tests on the real binary
+        env:
+          TRINITY_REQUIRE_OPENCODE_BIN: '1'
+          REDIS_URL: redis://backend:ci-not-a-real-password@localhost:6379/0
+          SECRET_KEY: ci-not-a-real-secret
+        run: |
+          set -euo pipefail
+          export CREDENTIAL_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          cd tests
+          python -m pytest unit/test_ent1350_opencode_real_binary.py -v --timeout=180

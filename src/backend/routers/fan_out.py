@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 
 from dependencies import get_current_user, get_authorized_agent, resolve_source_agent, viewer_row_scope
 from dependencies import acting_turn_reach  # #4173
+from dependencies import own_dispatch_reach  # trinity-enterprise#1844
 from dependencies import check_requested_project  # ent#1105
 from database import db
 from services import turn_tier_service  # ent#926: a dispatched turn is no higher than its parent
@@ -44,6 +45,7 @@ from services import execution_attribution  # ent#1105
 from services.chat_execution_service import ERROR_CODE_HEADER
 from services.chat_signals import InterAgentDepthExceeded
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils import request_memo
 
 logger = logging.getLogger(__name__)
 
@@ -285,19 +287,28 @@ async def get_fan_out_status(
 
     # trinity-enterprise#875: a share holder reads back only the batch rows they
     # dispatched (filtered in SQL); a batch with none of theirs is the uniform 404.
-    scope = viewer_row_scope(current_user, name)
-    # #4173: an agent key acting in a shared person's or a visitor's turn also
-    # reads the legs that turn started (the caller and the link every leg
-    # records at dispatch), in the same WHERE. The keyword is passed only when
-    # there is a reach: every other caller's query is the old one.
-    reach = acting_turn_reach(current_user, scope)
+    with request_memo.scope():  # one memo for the decision: the running turns are read once
+        scope = viewer_row_scope(current_user, name)
+        # #4173: an agent key acting in a shared person's or a visitor's turn also
+        # reads the legs that turn started (the caller and the link every leg
+        # records at dispatch), in the same WHERE. The keyword is passed only when
+        # there is a reach: every other caller's query is the old one.
+        reach = acting_turn_reach(current_user, scope)
+        # trinity-enterprise#1844: an agent's key narrowed by the tier rule also
+        # reads the legs its own agent dispatched with this key, in the same WHERE.
+        own = own_dispatch_reach(current_user, name, scope)
     if scope is None:
         rows = db.get_fan_out_executions(name, fan_out_id)
     else:
         narrowed = {"source_user_id": scope}
         if reach is not None:
             narrowed["started_by"] = (reach[0], reach[2])
+        if own is not None:
+            narrowed["dispatched_with"] = (own.agent, own.key_id)
         rows = db.get_fan_out_executions(name, fan_out_id, **narrowed)
+        if own is not None and rows:
+            logger.debug("[ent#1844] fan-out batch read with the agent's own-dispatch reach: "
+                         "agent=%s batch=%s on=%s", own.agent, fan_out_id, name)
     if not rows:
         raise HTTPException(status_code=404, detail="Fan-out not found")
 

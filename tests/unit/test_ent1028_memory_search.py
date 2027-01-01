@@ -92,11 +92,13 @@ def own(agent):
     return person(agent, mcp_scope="agent", agent_name=agent.name)
 
 
-def execution(agent_name, *, triggered_by, source_user_email=None, message="hello", finished=False):
+def execution(agent_name, *, triggered_by, source_user_email=None, message="hello", finished=False,
+              source_channel=None):
     """A run of ``agent_name``. Live (``running``) by default — the agent door
     serves the turn the agent is in; ``finished=True`` is the row it refuses."""
     ex = db.create_task_execution(agent_name, message, triggered_by,
-                                  fields=TaskExecutionFields(source_user_email=source_user_email))
+                                  fields=TaskExecutionFields(source_user_email=source_user_email,
+                                                             source_channel=source_channel))
     if finished:
         db.update_execution_status(ex.id, "success", ExecutionResult(response="done"))
     return ex.id
@@ -311,7 +313,7 @@ class TestAgentSearchRoute:
         assert [h.text for h in out.hits] == ["Prefers invoices as PDF"]
         db.update_execution_status(ann, "success", ExecutionResult(response="done"))
         first = execution(agent.name, triggered_by="schedule")
-        execution(agent.name, triggered_by="mcp")
+        execution(agent.name, triggered_by="webhook")
         out = self._call(agent, MemorySearchRequest(execution_id=first, query="invoices PDF"), own(agent))
         assert out.scope == "agent" and [h.text for h in out.hits] == ["Invoices as PDF are archived yearly"]
 
@@ -319,7 +321,8 @@ class TestAgentSearchRoute:
         """`scope_for` folds the owner's turns into the agent scope; the answer
         says which scope answered, so it says `agent`, not `person`."""
         seed(agent, "Invoices as PDF are archived yearly")
-        mine = execution(agent.name, triggered_by="public", source_user_email=agent.owner_email)
+        mine = execution(agent.name, triggered_by="public", source_user_email=agent.owner_email,
+                         source_channel="portal")
         out = self._call(agent, MemorySearchRequest(execution_id=mine, query="invoices PDF"), own(agent))
         assert out.scope == "agent" and len(out.hits) == 1
 

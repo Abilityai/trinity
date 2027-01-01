@@ -1,0 +1,36 @@
+{
+ "version": "1.2.3",
+ "date": "2026-12-17",
+ "mode": "diff",
+ "scope": "diff",
+ "counts_as_full_run": false,
+ "issue": "abilityai/trinity#5173",
+ "phases_run": [0, 1, 2, 5, 7, 8, 9, 10, 12, 13, 14],
+ "stack_cve_quicklist": "no row overlaps the diff (one stdlib-only hook, one hook registration, tests, docs); rows not re-checked in diff mode",
+ "attack_surface": {
+  "new_routes": 0,
+  "new_ingress_into_agent_context": 0,
+  "changed_guard": "docker/base-image/hooks/turn-tier-guard.py (PreToolUse turn-tier hook)",
+  "new_on_disk_state": "/logs/turn-tier/<sha256(agent, run)>.json in the agent container"
+ },
+ "findings": [],
+ "hypotheses": [],
+ "coverage_gaps": [
+  "no docker pass (rule 8): the image is rebuilt and an agent recreated in the eyeball, outside this run",
+  "phase 3 scanners not run: the diff adds no dependency (stdlib only)",
+  "phases 4, 6 and 11 not run: no workflow, integration or data-store change in the diff"
+ ],
+ "challenged_controls": [
+  "a shared person's Write, Edit, MultiEdit and NotebookEdit on a note path are refused by the real hook (owner_only_path); the shared policy refuses write and delete under /logs, also through a dotdot path",
+  "an owner-tier turn's file tools may write a note; every owner-tier answer carries the shell, and the agent user has passwordless sudo, so a note adds nothing that turn could not already do (stated limit)",
+  "a note for another run or agent, from the future, broken, oversized, with two names, a link, or in a folder reached through a link counts as no note (mutation-tested)",
+  "every failure path of the new code fails closed: a note that cannot be read or written is no note, a worker exception is a refusal, and the hook leaves through os._exit with exactly 0 or 2",
+  "the only widening is the owner's tier for the same run, at most 15 minutes after a real owner answer, and only after 10 s of the backend not answering; any later answer that is not the owner's removes it",
+  "the note holds the agent name, run id and two times; no key; the reuse log line carries an age only and is never forwarded",
+  "invisible or bidi Unicode in changed files: one pre-existing deliberate test input (test_ent926_turn_tier_hook.py:700, not in this diff)"
+ ],
+ "supply_chain_summary": {"scanner": "none (no dependency change)", "new_dependencies": []},
+ "filter_stats": {"candidates": 3, "reported": 0, "dropped": ["note forged by an owner-tier turn (no capability beyond the shell it holds)", "drop of the note failing after a permission change (needs owner tier or sudo first)", "TLS certificate failure read as no answer (http inside the agent network by default; bounded like an outage)"]},
+ "totals": {"critical": 0, "high": 0, "medium": 0, "low": 0},
+ "delta": [{"commit": "10e44a048", "surface": "turn-tier hook: wait out no answer, reuse a recent owner answer for the same run", "findings": []}]
+}

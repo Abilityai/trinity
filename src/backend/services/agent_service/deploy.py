@@ -1371,14 +1371,19 @@ async def deploy_local_agent_logic(
         if previous_version and previous_version.status == "running":
             # Stop the previous version
             try:
-                container = get_agent_container(previous_version.name)
-                if container:
-                    await container_stop(container)
-                    previous_stopped = True
-                    # #2060 S6: remembered for compensation — a failed deploy
-                    # restarts what it stopped.
-                    previous_stopped_name = previous_version.name
-                    logger.info(f"Stopped previous version: {previous_version.name}")
+                # core-agent.md §9.3 FR-4: the shared-folder sweep is held off
+                # this agent until the stop ends, so a platform rebuild never
+                # undoes it.
+                from services.shared_folder_mount_sweep import hold_for_person_action
+                async with hold_for_person_action(previous_version.name):
+                    container = get_agent_container(previous_version.name)
+                    if container:
+                        await container_stop(container)
+                        previous_stopped = True
+                        # #2060 S6: remembered for compensation — a failed deploy
+                        # restarts what it stopped.
+                        previous_stopped_name = previous_version.name
+                        logger.info(f"Stopped previous version: {previous_version.name}")
             except Exception as e:
                 logger.warning(f"Failed to stop previous version {previous_version.name}: {e}")
 

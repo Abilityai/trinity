@@ -305,7 +305,7 @@ async def get_public_feature_flags(
         # trinity-enterprise#1388: what new agents can think with — "claude",
         # "openrouter", "local", or null. First-run setup is blocked only on
         # null. A name, never a key or an address.
-        "model_source": runtime_catalog.model_source(),
+        "model_source": await asyncio.to_thread(runtime_catalog.model_source),
         # #847 Phase 0 — enterprise entitlements. Empty list means OSS
         # build (or TRINITY_OSS_ONLY=1). UI uses this to hide
         # enterprise-only tabs cleanly without server-side conditional

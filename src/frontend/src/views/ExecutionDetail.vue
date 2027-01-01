@@ -202,11 +202,11 @@
               {{ agentsStore.displayNameForSlug(execution.source_agent_name) }}
             </router-link>
           </div>
-          <!-- MCP Key (for MCP calls) -->
-          <div v-if="execution.source_mcp_key_name">
-            <span class="text-gray-500 dark:text-gray-400">MCP Key:</span>
+          <!-- MCP calls: the key's name, or where the person signed in -->
+          <div v-if="execution.source_mcp_key_name" data-testid="execution-credential">
+            <span class="text-gray-500 dark:text-gray-400">{{ isSignIn ? 'Signed in from:' : 'MCP Key:' }}</span>
             <span class="ml-2 text-gray-900 dark:text-white font-medium">{{ execution.source_mcp_key_name }}</span>
-            <span v-if="execution.source_mcp_key_id" class="ml-1 text-xs text-gray-500 dark:text-gray-400 font-mono">({{ execution.source_mcp_key_id.substring(0, 8) }}...)</span>
+            <span v-if="execution.source_mcp_key_id && !isSignIn" class="ml-1 text-xs text-gray-500 dark:text-gray-400 font-mono">({{ execution.source_mcp_key_id.substring(0, 8) }}...)</span>
           </div>
           <!-- AAuth peer caller (ent#862) -->
           <div v-if="execution.a2a_caller_identity" class="md:col-span-full">
@@ -275,7 +275,7 @@
           <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Response Summary</h2>
         </div>
         <div class="p-4">
-          <div class="prose prose-sm dark:prose-invert max-w-none" v-html="renderedResponse"></div>
+          <div data-analytics-block class="prose prose-sm dark:prose-invert max-w-none" v-html="renderedResponse"></div>
         </div>
       </div>
 
@@ -296,7 +296,7 @@
       </div>
 
       <!-- Execution Log -->
-      <div class="bg-white dark:bg-gray-800 rounded-lg shadow">
+      <div data-analytics-block class="bg-white dark:bg-gray-800 rounded-lg shadow">
         <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
           <div class="flex items-center space-x-3">
             <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Execution Transcript</h2>
@@ -488,6 +488,9 @@ const triggerIconColor = computed(() => {
   if (trigger === 'public') return 'text-teal-600 dark:text-teal-400'
   return 'text-cyan-600 dark:text-cyan-400'
 })
+
+// A run over an MCP sign-in carries a grant, not a key's id (backend utils/sign_in_token.py).
+const isSignIn = computed(() => (execution.value?.source_mcp_key_id || '').startsWith('signin:'))
 
 // Check if execution has origin tracking info (AUDIT-001)
 const hasOriginInfo = computed(() => {

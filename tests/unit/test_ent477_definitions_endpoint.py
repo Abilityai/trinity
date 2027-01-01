@@ -158,9 +158,9 @@ def test_an_agent_whose_every_metric_retired_is_not_declared(db_backend):
 
 def test_a_refused_type_change_is_visible_on_the_read(db_backend):
     """D-009 is a pure static check with no DB read, so it CANNOT name a type
-    conflict. The definitions read and the refresh summary are the only two
-    places an author can learn the platform is refusing their declaration —
-    honest status (Bar 4)."""
+    conflict. The platform's own surfaces must: this read, the refresh response,
+    the declarations read, the form's write response and the metric tile
+    (#4585) — honest status (Bar 4)."""
     _declare()
     _declare(source="pull",
              block=[{"name": "cycles", "type": "gauge", "label": "Cycles"}])
@@ -418,3 +418,21 @@ def test_the_router_header_names_the_covering_mcp_tool():
     assert header.startswith("# mcp:")
     assert "metrics/definitions" in header
     assert "ent#479" in header
+
+
+def test_refresh_names_a_refused_type_change_in_message(db_backend, monkeypatch):
+    """#4585 — refresh is the agent's own remedy after editing its template, so
+    a refusal comes back in words, not only in the structured list."""
+    _declare()                                   # cycles stored as counter
+    monkeypatch.setattr(metric_registry, "_read_template_from_container",
+                        _async_return(_TEMPLATE.replace("type: counter", "type: gauge")))
+    body = _refresh()
+    assert body["type_change_refused"] == [{"name": "cycles", "from": "counter", "to": "gauge"}]
+    message = body.get("message") or ""
+    assert "cycles" in message and "counter" in message and "gauge" in message
+
+    monkeypatch.setattr(metric_registry, "_read_template_from_container",
+                        _async_return(_TEMPLATE))
+    clean = _refresh()
+    assert clean["type_change_refused"] == []
+    assert "message" in clean and clean["message"] is None

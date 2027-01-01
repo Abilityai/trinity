@@ -104,13 +104,50 @@ async def _audit_git(
     )
 
 
+def _kept_paths(current_user: User, agent_name: str) -> tuple:
+    """The paths the owner keeps from this caller; none for the owner or an admin."""
+    from services import denied_access_service
+    from services.agent_service.files import _passes_owner_tier
+    if _passes_owner_tier(current_user, agent_name):
+        return ()
+    return denied_access_service.agent_list(db, agent_name).paths
+
+
+def _leave_out(status: Dict, kept: tuple) -> None:
+    """Take the kept paths out of a git answer, in place. `sync_status` stays
+    as the agent said it: it names no file."""
+    from services import denied_access
+    if isinstance(status.get("changes"), list):
+        status["changes"] = [
+            change for change in status["changes"]
+            if not isinstance(change, dict) or not any(
+                denied_access.named(kept, str(change[key])) for key in ("path", "orig_path") if change.get(key))]
+        status["changes_count"] = len(status["changes"])
+    for key in ("incoming_files", "incoming_overlap", "kept_local_files"):
+        if isinstance(status.get(key), list):
+            status[key] = [path for path in status[key] if not denied_access.named(kept, str(path))]
+    if isinstance(status.get("sync_state"), dict):
+        status["sync_state"] = without_git_text(status["sync_state"])
+
+
+_FOR_THE_OWNER = "Only the agent's owner sees the details."
+
+
+def without_git_text(state: Dict) -> Dict:
+    """A sync state without git's own words, which can name any file."""
+    return {key: _FOR_THE_OWNER if value and key in ("last_error_summary", "last_pull_error") else value
+            for key, value in state.items()}
+
+
 @router.get("/{agent_name}/git/status")
 async def get_git_status(
     agent_name: AuthorizedAgentByName,
-    request: Request
+    request: Request,
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Get git status for an agent.
+    Get git status for an agent. Below the owner, without the files the owner
+    keeps for themselves (trinity-enterprise#1636).
 
     Returns:
     - git_enabled: Whether git sync is enabled
@@ -144,6 +181,10 @@ async def get_git_status(
             "git_enabled": False,
             "message": "Git sync not enabled for this agent"
         }
+
+    kept = await asyncio.to_thread(_kept_paths, current_user, agent_name)
+    if kept:
+        _leave_out(status, kept)
 
     # Merge with database info
     if git_config:
@@ -397,6 +438,12 @@ async def pull_from_github(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     result = await git_service.pull_from_github(agent_name, strategy=body.strategy)
+    # trinity-enterprise#1636: git's own words can name a file the owner keeps.
+    kept = await asyncio.to_thread(_kept_paths, current_user, agent_name)
+    if kept:
+        _leave_out(result, kept)
+        result.pop("output", None)
+        result["message"] = "Pulled." if result.get("success") else f"The pull failed. {_FOR_THE_OWNER}"
 
     if not result.get("success"):
         # Return 409 for conflicts, 400 for other failures
@@ -512,7 +559,7 @@ async def initialize_github_sync(
       is INTERACTIVE (`bind-to-own-repo`).
     """
     from services.docker_service import get_agent_container
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubService, GitHubError, github_error_words
 
     # Check if agent exists and is running
     container = get_agent_container(agent_name)
@@ -540,6 +587,28 @@ async def initialize_github_sync(
     # Get GitHub PAT: per-agent PAT first, then platform PAT (DB then env var)
     github_pat = get_github_pat_for_agent(agent_name)
     if not github_pat:
+        from services import github_token_provider
+
+        if github_token_provider.is_configured():
+            # trinity-enterprise#1279: this flow seeds a long-lived token into
+            # the container and may create the repository. A GitHub App
+            # cannot create a repository in a personal account, and its
+            # one-hour tokens are not seeded into containers.
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": (
+                        "Initializing GitHub sync needs a GitHub personal "
+                        "access token. The GitHub App configured on this "
+                        "platform is not used here: it cannot create "
+                        "repositories, and its tokens expire within the hour. "
+                        "Set a per-agent token or the platform token in "
+                        "Settings, or create the agent from a repository the "
+                        "app is installed on."
+                    ),
+                    "code": "GITHUB_PAT_REQUIRED",
+                },
+            )
         raise HTTPException(
             status_code=400,
             detail="GitHub Personal Access Token not configured. Set a per-agent PAT or configure the platform PAT in Settings."
@@ -661,7 +730,16 @@ async def initialize_github_sync(
     except HTTPException:
         raise
     except GitHubError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        # The error's text stays in the log, masked: a network error's text is
+        # httpx's, which can quote the token (abilityai/trinity-enterprise#1149).
+        logger.warning(
+            "GitHub sync initialize for %s failed: %s",
+            agent_name, masked_traceback(e, github_pat),
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to initialize GitHub sync ({github_error_words(type(e), getattr(e, 'status', None))})",
+        )
     except Exception as e:
         _log_redacted_failure("GitHub sync initialize", agent_name, e, github_pat)
         raise HTTPException(status_code=500, detail=f"Failed to initialize GitHub sync ({e.__class__.__name__} — details in backend logs)")
@@ -1291,8 +1369,16 @@ async def get_git_token(agent_name: str, current_user: User = Depends(get_curren
     repo = getattr(config, "github_repo", None) if config else None
     if f"{github_token_provider.BROKER_ENV}=1" not in env or not repo:
         return Response(status_code=204)
+    # trinity-enterprise#1279: a pull-only agent gets a read-only token. A
+    # working-branch agent pushes; a fork-to-own agent carries its own PAT and
+    # is never in broker mode.
+    permissions = (
+        {"contents": "read", "metadata": "read"}
+        if getattr(config, "source_mode", True) else None
+    )
     try:
-        token, tier, expires_at = await resolve_github_token(repo, agent_name=agent_name)
+        token, tier, expires_at = await resolve_github_token(
+            repo, agent_name=agent_name, permissions=permissions)
     except github_token_provider.GithubTokenUnavailable:
         raise HTTPException(status_code=503, detail="GitHub token unavailable")
     if tier != "app":
@@ -1392,7 +1478,7 @@ async def set_freeze_schedules_config(
 
 
 @router.get("/{agent_name}/git/sync-state")
-async def get_agent_sync_state(agent_name: AuthorizedAgentByName):
+async def get_agent_sync_state(agent_name: AuthorizedAgentByName, current_user: User = Depends(get_current_user)):
     """Return the persisted sync-state row for this agent (#389).
 
     trinity-enterprise#706: plus the backend's verdict (`state`, `reason`,
@@ -1410,4 +1496,6 @@ async def get_agent_sync_state(agent_name: AuthorizedAgentByName):
             "consecutive_failures": 0,
             **view,
         }
+    if await asyncio.to_thread(_kept_paths, current_user, agent_name):
+        row = without_git_text(row)
     return {**row, **view}

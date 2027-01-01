@@ -112,6 +112,23 @@ class ReconcileSummary:
         }
 
 
+def type_refusal_message(type_change_refused: List[Dict[str, str]]) -> Optional[str]:
+    """One plain sentence per refused type change, or None when there is none (#4585).
+
+    The structured `type_change_refused` list says what happened; this says it in
+    words, with the remedy, for every response a person or an agent reads. The
+    one place this sentence exists: the declaration form's writes and the refresh
+    route both use it, and `ReconcileSummary.to_dict()` keeps its key set.
+    """
+    sentences = [
+        f"Type change refused for {r['name']}: it stays {r['from']}, because points are "
+        f"stored under its name (template.yaml declares {r['to']}). Change template.yaml "
+        f"back to {r['from']}, or use a new metric name for {r['to']}."
+        for r in type_change_refused or []
+    ]
+    return " ".join(sentences) or None
+
+
 def reconcile_metric_definitions(
     agent_name: str,
     template_data: Any,

@@ -95,7 +95,7 @@ def quiet_room(monkeypatch):
     from shared_sessions import service
     woke = []
 
-    async def _wake(current_user, room_id, agent_name, chain_depth):
+    async def _wake(current_user, room_id, agent_name, chain_depth, **_k):
         woke.append(agent_name)
 
     monkeypatch.setattr(service, "_broadcast", lambda *a, **k: None)

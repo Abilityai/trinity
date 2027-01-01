@@ -452,7 +452,7 @@ class IngestMixin:
             # the depth and rate caps, and not counted for the flood alert.
             credential = None
             if filechannel.is_credential_entry(req):
-                credential, hold = credentials.judge(req)
+                credential, hold = await credentials.judge(req)
                 if hold:
                     if hold in filechannel.CREDENTIAL_HOLDS:
                         credentials.held[hold].append(req_id)
@@ -586,15 +586,13 @@ class IngestMixin:
         if new_items and _oq._websocket_manager:
             for item in new_items:
                 try:
+                    # A trigger, as the ask path's (trinity-enterprise#1856): the
+                    # listener refetches the row over HTTP.
                     await _oq._websocket_manager.broadcast(json.dumps({
                         "type": "operator_queue_new",
                         "data": {
                             "id": item.get("id", ""),
                             "agent_name": agent_name,
-                            "type": item.get("type", "question"),
-                            "priority": item.get("priority", "medium"),
-                            "title": item.get("title", ""),
-                            "created_at": item.get("created_at", ""),
                         }
                     }))
                 except Exception as e:

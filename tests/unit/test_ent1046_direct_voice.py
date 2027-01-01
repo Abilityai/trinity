@@ -891,7 +891,8 @@ def _stream_route(monkeypatch, voice_call_id, *, is_platform=True, joins=True):
     monkeypatch.setattr(idempotency_service, "complete", lambda *a, **k: None)
     monkeypatch.setattr(idempotency_service, "fail", lambda *a, **k: None)
     monkeypatch.setattr(dvs, "turn_may_join_call", lambda *a, **k: joins)
-    principal = SimpleNamespace(email="alice@example.com", is_platform=is_platform, self_approves=True, credential=None)
+    principal = SimpleNamespace(email="alice@example.com", is_platform=is_platform, self_approves=True, credential=None,
+                                username="alice" if is_platform else None)
     body = PortalChatRequest(message="hi", session_id="thread", voice_call_id=voice_call_id)
     request = SimpleNamespace(headers={})
     asyncio.run(r.portal_chat_stream("scribe", body, request, principal))

@@ -272,7 +272,10 @@ def _claim_overrides(meta):
 def test_push_wire_and_pull_envelope_apply_the_same_per_task_settings(key, chat_layer, monkeypatch):
     """Derived from the claim's own key list, so the next per-task setting the
     pull envelope learns is wire-checked on the push side automatically — the
-    structural guard #2317 needed and stopped one hop short of."""
+    structural guard #2317 needed and stopped one hop short of. The allow list
+    travels only while the instance applies it (trinity-enterprise#1396), so it
+    is on here; `test_switched_off_neither_door_sends_the_allow_list` is off."""
+    monkeypatch.setattr("services.allowed_tools_policy.enforcement_on", lambda: True)
     meta = _enqueue(monkeypatch, _request(
         model="opus", allowed_tools=["Read", "mcp__trinity__report"],
         system_prompt=CALLER_PROMPT, timeout_seconds=90, max_turns=7,
@@ -288,6 +291,28 @@ def test_push_wire_and_pull_envelope_apply_the_same_per_task_settings(key, chat_
     else:
         assert meta[key] is not None, f"the fixture left {key} unset — the case proves nothing"
         assert push == pull == meta[key]
+
+
+def test_switched_off_neither_door_sends_the_allow_list(chat_layer, monkeypatch):
+    """trinity-enterprise#1396: with no `allowed_tools_enforcement` row (the
+    default), neither the push wire nor the pull envelope carries the list,
+    which is what ran before the list was applied; the rest still travels."""
+    import database
+
+    monkeypatch.setattr(database.db, "get_setting_value", lambda key, default=None: default,
+                        raising=False)
+    meta = _enqueue(monkeypatch, _request(
+        model="opus", allowed_tools=["Read", "mcp__trinity__report"],
+        system_prompt=CALLER_PROMPT, timeout_seconds=90, max_turns=7,
+    ))
+    with _wire(chat_layer) as payloads:
+        _drain(meta)
+    assert meta["allowed_tools"] == ["Read", "mcp__trinity__report"]
+    assert payloads[0]["allowed_tools"] is None
+    assert payloads[0]["max_turns"] == 7
+    pull = _claim_overrides(meta)
+    assert "allowed_tools" not in pull
+    assert pull["max_turns"] == 7
 
 
 # ---------------------------------------------------------------------------

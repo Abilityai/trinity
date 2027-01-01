@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -379,7 +380,11 @@ async def _remove_volume_named(vol_name: str) -> None:
 # removing (Docker would recreate them empty and unlabelled). It fails CLOSED:
 # moving another agent's data without exclusion is the one thing this path
 # must never do, and Redis is mandatory on every install.
-_NAME_LOCK_TTL_S = 3600
+# The lease is short and renewed in the background for as long as the holder
+# runs (#4919): one `cp -a` can outlast any fixed TTL, and a crashed holder's
+# lease must clear in minutes, not an hour.
+_NAME_LOCK_TTL_S = 120
+_NAME_LOCK_RENEW_S = _NAME_LOCK_TTL_S / 3
 
 
 def _name_lock_client():
@@ -412,14 +417,21 @@ async def free_deleted_name(claim: NameClaim, user: User) -> Optional[str]:
     was held (another request moved the deleted agent first)."""
     if not claim.reusable:
         raise claim.http_error()
+    from services.system_service import ApplyLeaseKeeper
+
+    issued_at = time.monotonic()
     lock = _acquire_name_lock(claim.name)
+    lease = ApplyLeaseKeeper(lock, _NAME_LOCK_RENEW_S, ttl=_NAME_LOCK_TTL_S,
+                             issued_at=issued_at)
+    lease.start()
     try:
-        return await _free_deleted_name_locked(claim, user)
+        return await _free_deleted_name_locked(claim, user, lease)
     finally:
+        await lease.stop()
         lock.release_if_owned()
 
 
-async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[str]:
+async def _free_deleted_name_locked(claim: NameClaim, user: User, lease) -> Optional[str]:
     """Move the deleted agent holding `claim.name` to an archive name, so the
     name can be used again (#4889 ruling 1). Returns the archive name.
 
@@ -429,6 +441,10 @@ async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[st
       2. one transaction: the deleted row and every agent-keyed table move to
          the archive name (`move_deleted_agent_to`);
       3. remove the original volumes through the name+label+instance guard.
+
+    `lease` renews the per-name lock; it is confirmed right before the move,
+    so a holder that lost the lock during the copy removes its copies and
+    stops: it never moves the row nor removes the originals (#4919).
     """
     if not claim.reusable:
         raise claim.http_error()
@@ -445,6 +461,8 @@ async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[st
         raise HTTPException(status_code=409, detail=(
             f"The name '{name}' is also the former name of another agent that keeps "
             "its data volumes under it. Pick a different name."))
+
+    from redis_breaker_util import LeaseState
 
     from services.docker_utils import volume_get
 
@@ -490,6 +508,17 @@ async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[st
             "Could not copy the deleted agent's data volumes; nothing was "
             "changed. Retry, or pick a different name."))
 
+    if lease.confirm() is not LeaseState.OWNED:
+        for dst in made:
+            try:
+                await _remove_volume_named(dst)
+            except Exception as rm_e:  # noqa: BLE001
+                logger.warning("[#4919] could not remove copy %s: %s", dst, rm_e)
+        logger.warning("[#4919] lost the name lock on %s during the copy", name)
+        raise HTTPException(status_code=503, detail=(
+            f"The lock on the name '{name}' was lost while its data was being "
+            "copied; nothing was changed. Retry in a moment."))
+
     if not await asyncio.to_thread(db.move_deleted_agent_to, name, archive):
         for dst in made:
             try:
@@ -505,8 +534,16 @@ async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[st
     # none is mounted (probed). Removed by name, so a pre-label volume is not
     # left behind for the new agent to adopt.
     removed, left = 0, []
+    # Lost the lock after the move: another request may be copying these
+    # originals right now. Leave them; the refusal below says to retry.
+    keep = lease.confirm() is not LeaseState.OWNED
+    if keep:
+        logger.warning("[#4919] lost the name lock on %s before removing its volumes", name)
     for suffix, _vol in originals:
         vol_name = f"agent-{name}-{suffix}"
+        if keep:
+            left.append(vol_name)
+            continue
         try:
             await _remove_volume_named(vol_name)
             removed += 1

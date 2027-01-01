@@ -15,6 +15,7 @@
 import { z } from "zod";
 import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { toolFailed } from "../audit.js";
 
 /** ent#530: a skill SET wherever a skill name is accepted — `:` never occurs in a skill name. */
 const SET_PREFIX = "set:";
@@ -597,9 +598,12 @@ export function createSkillsTools(
         "you omit keeps its value. Any well-formed skill name may be gated — one the agent does not " +
         "have gates nothing until it does. Refused by name: `invalid_skill_name`, " +
         "`invalid_approver`, `approver_unavailable`, `unknown_role` (no one on this agent's roster " +
-        "has that role), `invalid_deadline`, `ephemeral_agent`. " +
-        "`warnings` may say `approver_unassigned` (nobody fills that approver yet) or " +
-        "`approver_not_shared` (the people who fill it can't open this agent: share it with them). " +
+        "has that role), `invalid_deadline`, `ephemeral_agent`; and, for a new gate or a new approver, " +
+        "`approver_unassigned` (nobody could approve: a person must be assigned in the agent's Access " +
+        "tab), `approver_not_shared` (the people who fill it can't open this agent: share it with " +
+        "them) or `gate_unavailable` (could not check: try again later). With `primary` and nobody in " +
+        "that seat, the agent's owner approves, else its approvers, and never their own request. " +
+        "`warnings` names the same two problems on a gate that was kept. " +
         "Needs the agent's owner or an admin; with an agent key, the skill-management permission, " +
         "only on an agent its owner owns, and never on the calling agent itself.",
       parameters: z.object({
@@ -685,18 +689,18 @@ export function createSkillsTools(
         try {
           const runnable = await apiClient.getRunnableSkills();
           if (!runnable.enabled) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "skill_runner_disabled",
               message: "Skill execution is not enabled on this platform.",
-            }, null, 2);
+            });
           }
           available = runnable.skills.map((s) => s.name);
           if (!available.includes(skill_name)) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "skill_not_permitted",
               message: `You are not permitted to run "${skill_name}".`,
               available,
-            }, null, 2);
+            });
           }
         } catch {
           // Availability lookup failed (feature absent in an OSS build, network
@@ -709,11 +713,11 @@ export function createSkillsTools(
           const result = await apiClient.runSkill(skill_name, input);
           return JSON.stringify(result, null, 2);
         } catch (e) {
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "skill_run_failed",
             message: e instanceof Error ? e.message : String(e),
             ...(available.length ? { available } : {}),
-          }, null, 2);
+          });
         }
       },
     },

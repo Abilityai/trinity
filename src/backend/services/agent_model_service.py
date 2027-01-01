@@ -124,6 +124,13 @@ def resolve_default_model(agent_name: str, *, runtime: Optional[str] = None,
 
     runtime = runtime or _runtime_of(agent_name)
     if runtime == "opencode":
+        # trinity-enterprise#1350: an OpenCode agent on the managed model source
+        # runs at the level its provider answers. None → as today.
+        from services import model_source_provider
+
+        managed = model_source_provider.managed_default_model(agent_name, runtime, None)
+        if managed is not None:
+            return ResolvedModel(managed, SOURCE_AGENT, None, None)
         # #2981: OpenCode has its own platform default (a ``provider/model`` id);
         # unset → None, and the agent's own configured model decides.
         return ResolvedModel(settings.get_platform_default_model(runtime=runtime),

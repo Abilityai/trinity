@@ -164,6 +164,19 @@ async def set_agent_read_only_status(
 # Tool access (GUARD-008, trinity-enterprise#341)
 # ============================================================================
 
+@router.delete("/{agent_name}/denied-access")
+async def clear_agent_denied_access(
+    agent_name: OwnedAgentByName,
+    request: Request,
+    current_user: User = Depends(require_interactive),
+):
+    """Remove the files and tools the owner keeps for themselves
+    (trinity-enterprise#1636). A signed-in owner or admin; always there, since a
+    stored list always binds."""
+    from services import denied_access_settings
+    return await denied_access_settings.clear(agent_name, current_user, request)
+
+
 @router.get("/{agent_name}/tool-access")
 async def get_agent_tool_access(agent_name: OwnedAgentByName):
     """The agent's tool-access profile, the five cards with their per-runtime
@@ -770,8 +783,10 @@ def _validate_guardrails_payload(body: dict) -> dict:
     # trinity-enterprise#1637: the allowed commands have their own writer, with
     # its own rules. A body that names them here is refused, not ignored, so a
     # caller is never left believing it changed them.
-    if "allowed_commands" in body:
-        raise HTTPException(status_code=400, detail="allowed_commands cannot be changed through this route")
+    # trinity-enterprise#1636: the same for what the owner keeps for themselves.
+    for key in ("allowed_commands", "denied_access"):
+        if key in body:
+            raise HTTPException(status_code=400, detail=f"{key} cannot be changed through this route")
 
     cleaned: dict = {}
     for field, (lo, hi) in _GUARDRAILS_NUMBER_BOUNDS.items():
@@ -892,10 +907,18 @@ async def set_agent_guardrails(
         agent_name, cleaned,
         before_write=lambda row: _require_session_to_change_seat_reach(row, cleaned, current_user))
 
+    # trinity-enterprise#1623: the switch decides how every seated creator's
+    # schedules run, so their alerts are decided again now that it committed:
+    # raised the moment it goes off, ended when it is back on. Off the loop;
+    # never raises.
+    if "primary_reach" in cleaned:
+        from services import schedule_tier_alerts
+        await asyncio.to_thread(schedule_tier_alerts.sync_agent, agent_name)
+
     return {
         "message": "Guardrails updated (restart agent to apply)",
         "agent_name": agent_name,
-        "guardrails": {k: v for k, v in stored.items() if k != "allowed_commands"},
+        "guardrails": {k: v for k, v in stored.items() if k not in ("allowed_commands", "denied_access")},
     }
 
 

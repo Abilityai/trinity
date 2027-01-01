@@ -13,6 +13,12 @@ on:
       # The link-address rule shared with the agent server's dashboard validator
       # (vitest twin of test_dashboard_link_widget_address.py).
       - 'tests/fixtures/link_addresses.json'
+      # trinity-enterprise#1729: the in-app report workflow's script, tested by
+      # tests/unit/inAppReportNotice1729.spec.js.
+      - 'scripts/ci/in-app-report-notice.js'
+      # trinity-enterprise#1936: the dev image's install steps, run by
+      # tests/unit/depsFollowLockfile.spec.js.
+      - 'docker/frontend/Dockerfile'
       - '.github/workflows/frontend-build.yml'
   push:
     branches: [main, dev]
@@ -27,6 +33,12 @@ on:
       # The link-address rule shared with the agent server's dashboard validator
       # (vitest twin of test_dashboard_link_widget_address.py).
       - 'tests/fixtures/link_addresses.json'
+      # trinity-enterprise#1729: the in-app report workflow's script, tested by
+      # tests/unit/inAppReportNotice1729.spec.js.
+      - 'scripts/ci/in-app-report-notice.js'
+      # trinity-enterprise#1936: the dev image's install steps, run by
+      # tests/unit/depsFollowLockfile.spec.js.
+      - 'docker/frontend/Dockerfile'
       - '.github/workflows/frontend-build.yml'
 
 # CSO M9: least-privilege token — this workflow only reads the checkout.
@@ -40,9 +52,9 @@ jobs:
       run:
         working-directory: src/frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           # The frontend image's major (docker/frontend/Dockerfile.prod). Bump
           # both together: tests/unit/test_2363_node_version_parity.py fails on

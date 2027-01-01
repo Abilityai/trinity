@@ -488,6 +488,9 @@ class _Req:
     def __init__(self, method, template):
         self.method = method
         self.scope = {"path": _concrete(template), "route": SimpleNamespace(path=template)}
+        # What routing fills in: the agent the path names (trinity-enterprise#1623
+        # admits a seated turn's schedule on the key's own agent only).
+        self.path_params = {k: A for k in re.findall(r"\{(agent_name|name)\}", template)}
 
 
 @pytest.fixture
@@ -534,10 +537,18 @@ class TestFence:
     @pytest.mark.parametrize("key", STANDING_ROWS)
     def test_no_standing_work(self, world, key):
         """Gate item 1: a schedule the key creates is recorded as the owner's,
-        so its runs would be the owner's own, outliving the seat."""
+        so its runs would be the owner's own, outliving the seat. The schedule
+        create alone takes the seated turn, named by its header, as that
+        person's (trinity-enterprise#1623): it is recorded as theirs, never the
+        owner's. Without the header, or from any other turn, it is refused."""
         row = _TABLE[key]
         _running(world, "e-seat")
         for run in ("e-seat", None, "manual", "e-owner"):       # by header, then by ledger
+            if run == "e-seat" and row.get("seat_turn_records_person") is True:
+                principal = _key(run)
+                dep._enforce_standing_work_fence(_Req(row["method"], row["path"]), principal)
+                assert principal._seat_turn_person == SEATED[2], key
+                continue
             with pytest.raises(dep.HTTPException) as exc:
                 dep._enforce_standing_work_fence(_Req(row["method"], row["path"]), _key(run))
             assert exc.value.status_code == 403, (key, run)
@@ -1067,8 +1078,9 @@ class TestScheduleReads:
         direct = tts.schedule_run_tier(db, A, schedule)
         through = tts.schedule_run_tier(tts.RunTierLookups(db), A, schedule)
         assert (direct.tier, direct.kind) == (through.tier, through.kind) == (tts.OWNER, tts.SEAT)
+        # trinity-enterprise#1623: a seated creator's runs read `seat`, not `owner`.
         assert tts.schedule_read_fields(tts.RunTierLookups(db), A, schedule,
-                                        show_creator=False, viewer_id=MATE)["runs_as"] == "owner"
+                                        show_creator=False, viewer_id=MATE)["runs_as"] == "seat"
 
     def test_a_list_asks_about_each_creator_once(self):
         db = _Db()

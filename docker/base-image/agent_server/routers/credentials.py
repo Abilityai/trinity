@@ -25,6 +25,7 @@ from ..services.execution_env import (
     SUBSCRIPTION_SHADOW_KEYS,
     env_drift_report,
     parse_env_file,
+    refused_names_truncated,
     set_runtime_override,
     sync_process_env,
 )
@@ -216,7 +217,7 @@ async def get_credentials_status():
             if line and not line.startswith("#") and "=" in line:
                 credential_count += 1
 
-    return {
+    payload = {
         "agent_name": agent_state.agent_name,
         "files": files_status,
         "credential_count": credential_count,
@@ -227,6 +228,13 @@ async def get_credentials_status():
         # one route that shows the divergence.
         "env_drift": env_drift_report(env_file),
     }
+    # trinity-enterprise#1385, OpenCode only: the drift rows also carry the
+    # names a run environment left out; this says whether that list stopped at
+    # its cap. Absent on other runtimes.
+    truncated = refused_names_truncated()
+    if truncated is not None:
+        payload["refused_names_truncated"] = truncated
+    return payload
 
 
 # ============================================================================

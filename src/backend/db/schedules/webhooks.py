@@ -4,7 +4,7 @@ import logging
 import secrets
 from typing import Optional, Dict
 
-from sqlalchemy import select, update, and_
+from sqlalchemy import select, update, and_, case
 
 from ..engine import get_engine
 from ..tables import (
@@ -45,6 +45,13 @@ class ScheduleWebhooksMixin:
         creator rather than as the agent's owner tier: the token is then written
         only while that person is still the creator, so a mint authorized just
         before a take-over cannot land after it (#4281). None = no such bound.
+
+        A rotation replaces the URL; it does not switch the webhook on. A
+        webhook that is off while its token is kept was stopped when someone
+        other than its creator switched the schedule off (trinity-enterprise#1627,
+        the only writer of that state), and it stays off until the schedule is
+        switched on again: otherwise a new URL would start runs of a schedule
+        the list shows as off. A first URL, or one after a revoke, starts on.
         """
         token = secrets.token_urlsafe(32)
         now = utc_now_iso()
@@ -60,7 +67,10 @@ class ScheduleWebhooksMixin:
                 # the new token. The caller re-enables signing explicitly.
                 .values(
                     webhook_token=token,
-                    webhook_enabled=1,
+                    webhook_enabled=case(
+                        (and_(agent_schedules.c.webhook_token.isnot(None),
+                              agent_schedules.c.webhook_enabled == 0), 0),
+                        else_=1),
                     webhook_secret_encrypted=None,
                     webhook_auth_enabled=0,
                     updated_at=now,

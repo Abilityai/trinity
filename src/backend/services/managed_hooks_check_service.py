@@ -138,6 +138,29 @@ async def _read_registration(agent_name: str) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+async def restricted_turn_runs(agent_name: str) -> Optional[bool]:
+    """Does this agent start a turn that may not hold the shell? The backend's
+    reading of the two checks the agent server makes before the CLI starts
+    (trinity-enterprise#1621): `turn_scope.require_owner_tier` refuses it on
+    every runtime without the hooks, and `managed_hooks.require_hooks_or_owner`
+    on Claude Code while it skips them. None when the runtime or the hooks'
+    state cannot be read. For showing; the agent server decides. Never raises."""
+    from services.agent_service.helpers import KNOWN_RUNTIME_NAMES, is_claude_runtime
+    from services.docker_utils import read_agent_runtime_async
+    try:
+        runtime = await read_agent_runtime_async(agent_name)
+        if not isinstance(runtime, str) or runtime.lower() not in KNOWN_RUNTIME_NAMES:
+            return None
+        if not is_claude_runtime(runtime):
+            return False
+        # "missing" and the like say a file is wrong, not whether hooks are skipped.
+        return {"ok": True, SKIPPED: False}.get(await _read_registration(agent_name))
+    except Exception:  # noqa: BLE001 - unreadable makes no claim
+        logger.warning("[managed-hooks] could not tell whether a restricted turn runs on %s",
+                       agent_name, exc_info=True)
+        return None
+
+
 def _named_from(row: Any) -> Tuple[Set[str], bool]:
     """`(names, complete)` of the alert's pending row. No row: nobody is named,
     and that is the whole answer. A row without a list in `context.agents` is

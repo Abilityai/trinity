@@ -12,6 +12,7 @@ Usage:
 """
 
 import asyncio
+import dataclasses
 import logging
 import signal
 import sys
@@ -24,6 +25,7 @@ from aiohttp import web
 from .config import config
 from .models import ExecutionOrigin
 from .service import SchedulerService, frame_webhook_context
+from .utils import parse_scheduler_ts
 
 
 def _redact_redis_url(url: str) -> str:
@@ -47,6 +49,18 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S"
 )
 logger = logging.getLogger(__name__)
+
+
+def _reviewed_version(value) -> datetime:
+    """The schedule version a Run now names (`expected_updated_at`: the
+    `updated_at` of the read the person reviewed, or of the read the backend
+    decided the run's access on), as naive UTC, the form
+    `Schedule.updated_at` has. Raises ValueError for anything that is not a
+    readable timestamp: a version that cannot be read is refused, never taken
+    as "no version"."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("expected_updated_at must be an ISO 8601 timestamp")
+    return parse_scheduler_ts(value.strip())
 
 
 class SchedulerApp:
@@ -162,8 +176,19 @@ class SchedulerApp:
         Optional JSON body: {
             "triggered_by": "manual" | "webhook",
             "source_user_id", "source_user_email", "source_agent_name",
-            "source_mcp_key_id", "source_mcp_key_name"   # #1970, all optional
+            "source_mcp_key_id", "source_mcp_key_name",  # #1970, all optional
+            "expected_updated_at",  # manual only: the version the run was decided on
+            "reviewed_by_user_id"   # manual only: the person, when they reviewed it
         }
+
+        With `expected_updated_at`, the run is built and dispatched from that
+        version of the schedule or not at all: a schedule whose `updated_at` is
+        another instant answers 409 `schedule_changed_since_review` and creates
+        no row; one edited after the row is created fails that row before
+        anything is sent (`_execute_schedule_with_lock`). `reviewed_by_user_id`
+        becomes the run's person only once that version is confirmed, so a
+        scheduler that does not compare versions never records the person as
+        the run's. The answer then says `reviewed_version: true`.
 
         Triggers a schedule execution with the same flow as cron triggers,
         including activity tracking and WebSocket broadcasts.
@@ -197,6 +222,8 @@ class SchedulerApp:
         triggered_by = "manual"
         origin = ExecutionOrigin()
         context = None
+        reviewed = None
+        reviewer = None
         try:
             if request.content_type == "application/json" and request.content_length:
                 body = await request.json()
@@ -208,8 +235,41 @@ class SchedulerApp:
                 # honoured on webhook triggers only.
                 if triggered_by == "webhook" and isinstance(body.get("context"), str):
                     context = body["context"]
+                if triggered_by == "manual":
+                    reviewed = body.get("expected_updated_at")
+                    reviewer = ExecutionOrigin.from_payload(
+                        {"source_user_id": body.get("reviewed_by_user_id")}).user_id
         except Exception:
             pass  # malformed body — default to "manual"
+
+        # The version the run was decided on (the one the person reviewed, or
+        # the one the backend rated), compared as an instant with the schedule
+        # this row is built from. Checked before the lock: a refusal
+        # holds nothing. The run is handed the version, so the dispatch is
+        # checked against it too.
+        schedule_version = None
+        if reviewed is not None:
+            try:
+                expected = _reviewed_version(reviewed)
+            except (TypeError, ValueError):
+                return web.json_response({
+                    "code": "invalid_expected_updated_at",
+                    "message": "The reviewed version of this schedule could not be read, so no run was started.",
+                }, status=400)
+            if expected != schedule.updated_at:
+                logger.info(
+                    f"Trigger for {schedule_id}: the version this run was decided on is not "
+                    "the schedule's current one; no run started"
+                )
+                return web.json_response({
+                    "code": "schedule_changed_since_review",
+                    "message": ("This schedule changed after this run was requested, so no run was "
+                                "started. Check the current version and run it again."),
+                }, status=409)
+            schedule_version = schedule.updated_at
+            # The person who reviewed this version is the run's person.
+            if reviewer is not None and origin.user_id is None:
+                origin = dataclasses.replace(origin, user_id=reviewer)
 
         logger.info(
             f"Trigger received for schedule {schedule_id} ({schedule.name}) "
@@ -324,6 +384,9 @@ class SchedulerApp:
         # whose id the caller already holds and pins the schedule's lock until
         # its TTL. Same `_inflight` shape the #1083 result-callback path uses
         # (`agent_server/services/result_callback.py`).
+        # Only a run that names a reviewed version is handed it, so the
+        # signature stays unchanged for every other caller (as `context`).
+        pinned = {"schedule_version": schedule_version} if schedule_version is not None else {}
         task = asyncio.create_task(
             self._execute_manual_trigger(
                 schedule_id,
@@ -332,6 +395,7 @@ class SchedulerApp:
                 lock=lock,
                 execution=execution,
                 context=context,
+                **pinned,
             )
         )
         self._inflight_triggers.add(task)
@@ -344,7 +408,8 @@ class SchedulerApp:
             "schedule_name": schedule.name,
             "agent_name": schedule.agent_name,
             "triggered_by": triggered_by,
-            "message": "Execution started in background"
+            "message": "Execution started in background",
+            **({"reviewed_version": True} if schedule_version is not None else {}),
         })
 
     async def _execute_manual_trigger(
@@ -355,6 +420,7 @@ class SchedulerApp:
         lock=None,
         execution=None,
         context: Optional[str] = None,
+        schedule_version: Optional[datetime] = None,
     ):
         """Execute a manually or webhook-triggered schedule.
 
@@ -392,6 +458,8 @@ class SchedulerApp:
         # #4369: pass the webhook context only when there is one, so the
         # signature stays unchanged for every other caller.
         extra = {"context": context} if context else {}
+        if schedule_version is not None:
+            extra["schedule_version"] = schedule_version
         try:
             await self.scheduler_service._execute_schedule_with_lock(
                 schedule_id,

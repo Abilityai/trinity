@@ -48,6 +48,15 @@ export const OVERVIEW_SOURCES = [
 // window switch only.
 const LIVE_SOURCES = ['live', 'recent', 'notifications', 'asks']
 
+// The week of hourly health buckets is read on open, not every tick: it is
+// re-read on a live tick only once it was last asked for this long ago, so an
+// open panel's "Now" stays current without a week-long scan every 30 s (#4686).
+// Counted from the request, whatever its outcome: a failed re-read waits as long
+// as a good one, or a struggling backend gets this read every tick (#5429).
+// Aged by the browser's own clock, never against the server's `window_end`: a
+// browser clock minutes ahead would re-read on every tick.
+const HISTORY_STALE_MS = 10 * 60000
+
 // `hours` for the run routes: 0 is all time. Left out, they answer the last 24 hours.
 const ALL_TIME = 0
 
@@ -59,9 +68,13 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
   const window = ref('7d')
   const sources = reactive(Object.fromEntries(OVERVIEW_SOURCES.map((k) => [k, blank()])))
 
+  // When the health week was last asked for, by this browser's clock.
+  let historyAskedAt = 0
+
   function reset(name) {
     agent.value = name
     for (const key of OVERVIEW_SOURCES) sources[key] = blank()
+    historyAskedAt = 0
   }
 
   const path = (name, rest) => `/api/agents/${encodeURIComponent(name)}${rest}`
@@ -75,9 +88,11 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     notifications: (name) => api.get(path(name, '/notifications/count')).then((r) => r.data?.pending_count || 0),
     sync: (name) => api.get(path(name, '/git/sync-state')).then((r) => r.data || null),
     health: (name) => api.get(`/api/monitoring/agents/${encodeURIComponent(name)}`).then((r) => r.data),
+    // #4686: the hourly aggregate over the whole week. The row read is capped
+    // at its newest checks, about 8 hours at the default cadence.
     history: (name) => api
-      .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history`, { params: { check_type: 'network', hours: 168, limit: 1000 } })
-      .then((r) => r.data?.checks || []),
+      .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history/buckets`, { params: { hours: 168 } })
+      .then((r) => r.data || null),
     metrics: (name) => useAgentsStore().getAgentMetrics(name).then((d) => d?.metrics || []),
   }
 
@@ -121,6 +136,7 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
 
   async function read(name, key) {
     if (key === 'asks') return readAsks(name)
+    if (key === 'history') historyAskedAt = Date.now()
     const seq = begin(key)
     const win = WINDOWED.has(key) ? window.value : null
     try {
@@ -155,11 +171,17 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     }
   }
 
+  function historyAged() {
+    return !!sources.history.data && Date.now() - historyAskedAt > HISTORY_STALE_MS
+  }
+
   /** The cheap, frequent refresh while the tab is on screen. */
   async function refreshLive() {
     const name = agent.value
     if (!name) return
-    await Promise.all(LIVE_SOURCES.map((key) => read(name, key)))
+    // An aged health week is re-read in place: the strip stays up meanwhile.
+    const keys = historyAged() ? [...LIVE_SOURCES, 'history'] : LIVE_SOURCES
+    await Promise.all(keys.map((key) => read(name, key)))
   }
 
   /** Retry one failed section. */

@@ -187,7 +187,7 @@ class SessionOperations:
 
             # total_context_used reflects the most recent assistant turn's
             # cache size, capped at total_context_max. Claude Code's auto-
-            # compact (~85% of the model window) silently resets the cache
+            # compact (well before the end of a 1M window) silently resets the cache
             # mid-turn, so a watermark would asymptote near the compact
             # threshold and stop conveying anything useful — the value
             # users care about is "what did the last turn cost," which

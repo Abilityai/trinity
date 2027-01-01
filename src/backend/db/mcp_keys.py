@@ -22,6 +22,7 @@ from .engine import get_engine
 from .tables import mcp_api_keys, users, agent_ownership
 from db_models import McpApiKey, McpApiKeyCreate, McpApiKeyWithSecret
 from utils.helpers import utc_now_iso, iso_cutoff
+from utils.sign_in_token import is_sign_in_grant
 
 # #4259: a just-minted agent key has no ownership row yet (crud mints it before
 # the container, registers the owner after). Keys younger than this are never
@@ -292,7 +293,11 @@ class McpKeyOperations:
         """The agent an AGENT-scoped key belongs to, else None (a user, system,
         connector or portal key; an unknown id). Active or not: a key rotated
         or deactivated after it made a request still names who made it
-        (abilityai/trinity-enterprise#925 — the peer a run is for)."""
+        (abilityai/trinity-enterprise#925 — the peer a run is for). Never an
+        agent for a sign-in grant, which is not a key's id
+        (`utils/sign_in_token.py`)."""
+        if is_sign_in_grant(key_id):
+            return None
         stmt = select(mcp_api_keys.c.agent_name).where(
             mcp_api_keys.c.id == key_id,
             mcp_api_keys.c.scope == "agent",
@@ -300,6 +305,17 @@ class McpKeyOperations:
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         return (row.agent_name or None) if row else None
+
+    def get_mcp_key_scope(self, key_id: str) -> Optional[str]:
+        """The scope of the key with this id, active or not, else None (no such
+        key; a sign-in grant, which is not a key's id). A row written before
+        scopes existed is a `user` key, as everywhere else."""
+        if is_sign_in_grant(key_id):
+            return None
+        stmt = select(mcp_api_keys.c.scope).where(mcp_api_keys.c.id == key_id)
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).first()
+        return (row.scope or "user") if row else None
 
     def get_keys_active(self, key_ids) -> Set[str]:
         """The ids among ``key_ids`` whose key exists and is active, in one
