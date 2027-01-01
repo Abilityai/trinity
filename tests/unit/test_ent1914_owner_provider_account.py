@@ -156,6 +156,16 @@ def test_a_gitlab_address_is_checked_as_an_address(api, value):  # noqa: F811
     assert _refused(api, {"id": "gitlab", "settings": {"instance_url": value}})["field"] == "instance_url"
 
 
+@pytest.mark.parametrize("field, example", [
+    ("instance_url", "https://gitlab.example.com"), ("ai_gateway_url", "https://gateway.example.com"),
+])
+@pytest.mark.parametrize("value", ["gitlab.example.com", "https://u:p@gitlab.example.com"])
+def test_a_refused_address_gives_that_fields_own_example(api, field, example, value):  # noqa: F811
+    settings = {"instance_url": "https://gitlab.example.com", field: value}
+    message = _refused(api, {"id": "gitlab", "settings": settings})["message"]
+    assert message.endswith(f"for example {example}.")
+
+
 @pytest.mark.parametrize("body, field", [
     ({"id": "mylab", "settings": {"region": "x"}}, "id"),
     ({"id": "infomaniak", "settings": {"product": "x"}}, "id"),

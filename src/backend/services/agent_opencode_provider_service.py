@@ -167,11 +167,14 @@ def builtin_providers() -> list[dict[str, Any]]:
     ]
 
 
-def _address(value: object, field: str) -> str:
+def _address(value: object, field: str, example: str | None = None) -> str:
     """An address checked for shape. Not contacted. A ``${NAME}`` in it is
-    refused: OpenCode would fill it from the agent's environment."""
+    refused: OpenCode would fill it from the agent's environment. ``example`` is
+    the address a refusal shows, when the field has its own."""
     try:
-        root: str = model_source_service.endpoint_root(value if isinstance(value, str) else "")
+        text = value if isinstance(value, str) else ""
+        root: str = (model_source_service.endpoint_root(text, example) if example
+                     else model_source_service.endpoint_root(text))
     except model_source_service.ModelSourceRefused as exc:
         raise OpenCodeProviderRefused(field, exc.message) from exc
     if "${" in root:
@@ -195,7 +198,7 @@ def _validate_account(pid: str, settings: Mapping[str, str]) -> dict[str, Any]:
         if not value and not field.required:
             continue
         if field.is_address:
-            checked[field.name] = _address(value, field.name)
+            checked[field.name] = _address(value, field.name, field.placeholder)
         elif _ACCOUNT_VALUE_RE.fullmatch(value):
             checked[field.name] = value
         else:
