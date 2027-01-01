@@ -23,10 +23,12 @@ name: dev-ci-status
 # runner minutes, which are free on a public repo.
 #
 # Superseded SHAs get NO verdict. A burst of merges cancels the intermediate
-# SHAs' Tier 2 runs (each Tier 2 workflow keys its concurrency on the ref), and
-# this workflow is cancelled the same way. A cancelled sibling run is therefore
-# "superseded", never "red" — the burst's tail SHA carries the verdict for all
-# of them, which is exactly what `dev-green` should point at.
+# SHAs' Tier 2 runs (some Tier 2 workflows key their concurrency on the ref), and
+# this workflow is cancelled the same way. A cancelled sibling run on a SHA that
+# is no longer the dev tip is therefore "superseded", never "red" — the burst's
+# tail SHA carries the verdict for all of them, which is exactly what `dev-green`
+# should point at. On the dev tip itself a cancelled run that had started is a
+# timeout (`timeout-minutes` ends a job `cancelled`, #5467) and is reported.
 
 on:
   push:
@@ -54,7 +56,9 @@ jobs:
     runs-on: ubuntu-latest
     # Deploy to Dev alone is a 5-minute settle window plus up to 25 minutes of
     # SSH; the unit suite is ~10-20; e2e and journey-smoke ~8 each, in parallel.
-    timeout-minutes: 75
+    # Suites can also wait an hour for a runner (#5554), so the poll cap in the
+    # wait step is 120 min and this leaves the verdict steps room to run.
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -77,36 +81,84 @@ jobs:
           # OPTIONAL: path-filtered — a run may legitimately not exist for this
           # SHA; when one exists it must be green like any other.
           OPTIONAL="backend-image-smoke.yml pg-migrations.yml frontend-build.yml schema-parity.yml container-security.yml build-without-submodule.yml mcp-server-test.yml helper-mcp-test.yml enterprise-docs-guard.yml requirements-structure-guard.yml"
-          deadline=$(( $(date +%s) + 65 * 60 ))
+          # A suite's budget starts when its first job reaches a runner: time
+          # spent queued for one is not a hang (#5554, #5556 — a unit run that
+          # waited an hour, ran 36 min and passed was reported as a timeout, and
+          # the status stayed `error` until someone re-ran this workflow).
+          RUN_BUDGET_MIN=65
+          # This poller's own ceiling. Past it with suites still queued or inside
+          # their budget, the verdict is `unfinished` (a pending status, no
+          # issue). Kept under the job's timeout-minutes so the verdict steps run.
+          POLL_CAP_MIN=120
+          poll_deadline=$(( $(date +%s) + POLL_CAP_MIN * 60 ))
+          dev_tip() { gh api "repos/$REPO/git/ref/heads/dev" --jq '.object.sha'; }
+          # When the run's first job reached a runner (ISO time), or empty.
+          first_start() {
+            gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+              --jq '[.jobs[] | select((.runner_name // "") != "") | .started_at | select(. != null)] | min // empty'
+          }
+          # A workflow whose newest run has completed is settled and not asked
+          # about again: with a two-hour cap, re-polling all sixteen every minute
+          # would pass GITHUB_TOKEN's 1,000 requests an hour.
+          settled=" "; failed=""; timedout=""
           while :; do
-            pending=""; failed=""
+            pending=""; overrun=""
             for wf in $REQUIRED $OPTIONAL; do
+              case "$settled" in *" $wf "*) continue;; esac
               runs=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$SHA&per_page=5" \
-                --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")] | map({status, conclusion})')
+                --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")] | map({id, status, conclusion})')
               if [ "$(jq 'length' <<<"$runs")" = "0" ]; then
                 case " $REQUIRED " in *" $wf "*) pending="$pending $wf(not started)";; esac
                 continue
               fi
               # Newest run first — a re-run supersedes its predecessor's verdict.
+              id=$(jq -r '.[0].id' <<<"$runs")
               st=$(jq -r '.[0].status' <<<"$runs")
               c=$(jq -r '.[0].conclusion // ""' <<<"$runs")
-              if [ "$st" != "completed" ]; then pending="$pending $wf($st)"; continue; fi
+              if [ "$st" != "completed" ]; then
+                started=$(first_start "$id")
+                if [ -z "$started" ]; then pending="$pending $wf(queued)"; continue; fi
+                ran=$(( $(date +%s) - $(date -d "$started" +%s) ))
+                [ "$ran" -lt $(( RUN_BUDGET_MIN * 60 )) ] || overrun="$overrun $wf(running $(( ran / 60 )) min)"
+                pending="$pending $wf($st)"
+                continue
+              fi
+              settled="$settled$wf "
               case "$c" in
                 success|skipped|neutral) ;;
                 cancelled)
-                  # Superseded by a later push in the burst. No verdict for this
-                  # SHA; the tail SHA's run carries it.
-                  echo "verdict=superseded" >> "$GITHUB_OUTPUT"
-                  echo "::notice::$wf was cancelled for ${SHA:0:8} — superseded by a later push; no verdict written"
-                  exit 0 ;;
+                  # A push burst cancels the older SHAs' runs: superseded, and
+                  # the tail SHA carries the verdict. But `timeout-minutes` ends
+                  # a hung job `cancelled` too (#5467 review), so a cancelled
+                  # run is superseded only once dev has moved past this SHA.
+                  if [ "$(dev_tip)" != "$SHA" ]; then
+                    echo "verdict=superseded" >> "$GITHUB_OUTPUT"
+                    echo "::notice::$wf was cancelled for ${SHA:0:8} — superseded by a later push; no verdict written"
+                    exit 0
+                  fi
+                  if [ -z "$(first_start "$id")" ]; then
+                    # Cancelled before it reached a runner: a newer run in its
+                    # concurrency group took its place (deploy-dev's nightly). It
+                    # never ran, so it never hung — no verdict for this SHA.
+                    echo "verdict=superseded" >> "$GITHUB_OUTPUT"
+                    echo "::notice::$wf was cancelled for ${SHA:0:8} before it started — replaced in its concurrency group; no verdict written"
+                    exit 0
+                  fi
+                  timedout="$timedout $wf(cancelled on the dev tip: timed out, or cancelled by hand)" ;;
                 *) failed="$failed $wf($c)";;
               esac
             done
-            [ -z "$pending" ] && break
-            if [ "$(date +%s)" -ge "$deadline" ]; then
+            if [ -n "$overrun" ]; then
               echo "verdict=timeout" >> "$GITHUB_OUTPUT"
-              echo "detail=still pending after 65 min:$pending" >> "$GITHUB_OUTPUT"
-              echo "::error::Tier 2 did not complete for ${SHA:0:8} — pending:$pending"
+              echo "detail=running past ${RUN_BUDGET_MIN} min:$overrun${failed:+; red:$failed}${timedout:+;$timedout}" >> "$GITHUB_OUTPUT"
+              echo "::error::Tier 2 hung on ${SHA:0:8}:$overrun"
+              exit 0
+            fi
+            [ -z "$pending" ] && break
+            if [ "$(date +%s)" -ge "$poll_deadline" ]; then
+              echo "verdict=unfinished" >> "$GITHUB_OUTPUT"
+              echo "detail=no verdict after ${POLL_CAP_MIN} min, still queued or running:$pending" >> "$GITHUB_OUTPUT"
+              echo "::warning::Tier 2 unfinished for ${SHA:0:8} — pending:$pending"
               exit 0
             fi
             echo "waiting on:$pending"
@@ -114,8 +166,12 @@ jobs:
           done
           if [ -n "$failed" ]; then
             echo "verdict=failure" >> "$GITHUB_OUTPUT"
-            echo "detail=red:$failed" >> "$GITHUB_OUTPUT"
-            echo "::error::Tier 2 red on ${SHA:0:8}:$failed"
+            echo "detail=red:$failed$timedout" >> "$GITHUB_OUTPUT"
+            echo "::error::Tier 2 red on ${SHA:0:8}:$failed$timedout"
+          elif [ -n "$timedout" ]; then
+            echo "verdict=timeout" >> "$GITHUB_OUTPUT"
+            echo "detail=$timedout" >> "$GITHUB_OUTPUT"
+            echo "::error::Tier 2 cancelled on the dev tip ${SHA:0:8}:$timedout"
           else
             echo "verdict=success" >> "$GITHUB_OUTPUT"
             echo "detail=all Tier 2 workflows green" >> "$GITHUB_OUTPUT"
@@ -123,7 +179,7 @@ jobs:
           fi
 
       - name: Publish verdict as the dev-ci commit status
-        if: steps.wait.outputs.verdict == 'success' || steps.wait.outputs.verdict == 'failure' || steps.wait.outputs.verdict == 'timeout'
+        if: steps.wait.outputs.verdict == 'success' || steps.wait.outputs.verdict == 'failure' || steps.wait.outputs.verdict == 'timeout' || steps.wait.outputs.verdict == 'unfinished'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -136,6 +192,8 @@ jobs:
           case "$VERDICT" in
             success) state=success ;;
             failure) state=failure ;;
+            # Still queued or running at the poll cap: not red, not green (#5556).
+            unfinished) state=pending ;;
             *)       state=error ;;
           esac
           gh api -X POST "repos/$REPO/statuses/$SHA" \
