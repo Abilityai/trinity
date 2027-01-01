@@ -88,7 +88,7 @@ def db(tmp_path) -> SchedulerDatabase:
             source_mcp_key_id TEXT, source_mcp_key_name TEXT, model_used TEXT,
             skip_reason TEXT, attempt_number INTEGER DEFAULT 1,
             retry_of_execution_id TEXT, retry_scheduled_at TEXT, claim_token TEXT,
-            chain_depth INTEGER, subscription_id TEXT,
+            chain_depth INTEGER, run_context TEXT, subscription_id TEXT,
             business_status TEXT, validated_at TEXT, validation_execution_id TEXT
         );
         CREATE TABLE agent_ownership (

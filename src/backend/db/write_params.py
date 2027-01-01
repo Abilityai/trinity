@@ -52,6 +52,7 @@ class TaskExecutionFields(ExecutionSource):
     a2a_caller_identity: Optional[str] = None
     continues_execution_id: Optional[str] = None
     source_matched_user_id: Optional[int] = None
+    run_context: Optional[str] = None
 
 
 @dataclass(frozen=True, kw_only=True)

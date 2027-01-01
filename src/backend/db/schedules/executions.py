@@ -182,6 +182,8 @@ class ScheduleExecutionsMixin:
             # The account a door verified and matched at dispatch (abilityai/trinity-enterprise#1625).
             source_matched_user_id=row["source_matched_user_id"]
                 if "source_matched_user_id" in row_keys else None,
+            # What admission noted about the starting call (trinity-enterprise#1987).
+            run_context=row["run_context"] if "run_context" in row_keys else None,
         )
 
     # =========================================================================
@@ -231,6 +233,8 @@ class ScheduleExecutionsMixin:
             chain_depth: Agent-to-agent hops from a non-agent root (#2806).
                 Set only on the child row of an agent-principal call; None
                 (read as 0) on every root.
+            run_context: What the run-context admitter noted about the agent call
+                that started this row; opaque (trinity-enterprise#1987).
         """
         f = asdict(fields or TaskExecutionFields())
         # trinity-enterprise#751: a caller may pass the id it already wrote

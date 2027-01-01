@@ -115,7 +115,7 @@ def _seed(db_path: Path) -> None:
             source_agent_name TEXT,
             source_mcp_key_id TEXT,
             source_mcp_key_name TEXT,
-            chain_depth INTEGER,
+            chain_depth INTEGER, run_context TEXT,
             subscription_id TEXT  -- #4085: snapshotted on every insert
         )
         """
