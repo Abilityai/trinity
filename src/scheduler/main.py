@@ -356,6 +356,7 @@ class SchedulerApp:
                 source_mcp_key_id=origin.mcp_key_id,
                 source_mcp_key_name=origin.mcp_key_name,
                 chain_depth=origin.chain_depth,
+                run_context=origin.run_context,
             )
         except Exception as exc:
             lock.release()

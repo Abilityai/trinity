@@ -308,11 +308,15 @@ def test_stale_id_clears_cache_and_retry_keeps_depth(turn_env):
         return _result(eid="e-retry", session_id=UUID2)
 
     env.dispatch.side_effect = _dispatch
-    body = env.run()
+    user = _user()
+    user._run_context = "note-1"       # what admission noted about this call
+    body = env.run(user=user)
 
     assert seen["cache_at_retry"] is None
     assert "execution_id" not in seen["retry_kwargs"]
     assert seen["retry_kwargs"]["chain_depth"] == 2
+    # abilityai/trinity-enterprise#1987: the retry makes a row of its own.
+    assert seen["retry_kwargs"]["run_context"] == "note-1"
     assert env.db.get_chat_session_claude_id(env.session.id) == UUID2
     assert body["execution"]["task_execution_id"] == "e-retry"
     env.idem.complete.assert_called_once_with("IDEM", "e-retry", body)

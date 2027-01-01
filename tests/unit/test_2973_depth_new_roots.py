@@ -529,7 +529,7 @@ def test_2973_scheduler_manual_trigger_stamps_the_depth(tmp_path):
         "status TEXT, started_at TEXT, message TEXT, triggered_by TEXT, model_used TEXT, "
         "attempt_number INTEGER, retry_of_execution_id TEXT, source_user_id INTEGER, "
         "source_user_email TEXT, source_agent_name TEXT, source_mcp_key_id TEXT, "
-        "source_mcp_key_name TEXT, chain_depth INTEGER, subscription_id TEXT)"
+        "source_mcp_key_name TEXT, chain_depth INTEGER, run_context TEXT, subscription_id TEXT)"
     )
     # #4085: create_execution snapshots the agent's subscription from here.
     conn.execute(
@@ -561,7 +561,7 @@ def test_2973_scheduler_retry_keeps_the_originals_depth():
         status="pending_retry",  # ent#1480: the failed row is re-read at fire time
         triggered_by="schedule",
         source_user_id=None, source_user_email=None, source_agent_name=A,
-        source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=4,
+        source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=4, run_context=None,
     )
     svc.db.sync_freeze_reason.return_value = None  # #3363: the retry asks the fire's gates
     svc.db.create_execution.return_value = None  # stop right after the insert

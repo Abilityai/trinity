@@ -89,6 +89,7 @@ class ScheduleExecution:
     source_mcp_key_id: Optional[str] = None
     source_mcp_key_name: Optional[str] = None
     chain_depth: Optional[int] = None  # #2806/#2973 — agent-to-agent hops from a root
+    run_context: Optional[str] = None  # trinity-enterprise#1987 — the backend's note, opaque here
     # Retry tracking (RETRY-001)
     attempt_number: int = 1  # Which attempt this is (1 = first try)
     retry_of_execution_id: Optional[str] = None  # Links retry to original execution
@@ -122,6 +123,17 @@ def _chain_depth(value: object) -> Optional[int]:
     return value if 1 <= value <= 1000 else None
 
 
+_RUN_CONTEXT_MAX_CHARS = 16_384  # dispatch_admission_service.RUN_CONTEXT_MAX_CHARS
+
+
+def _run_context(value: object) -> Optional[str]:
+    """trinity-enterprise#1987: the text the backend sent, whole or not at all: it
+    is opaque here, so a cut one would be a different one."""
+    if isinstance(value, str) and 0 < len(value) <= _RUN_CONTEXT_MAX_CHARS:
+        return value
+    return None
+
+
 @dataclass
 class ExecutionOrigin:
     """Who initiated an execution (AUDIT-001, #1970).
@@ -143,6 +155,9 @@ class ExecutionOrigin:
     # agent-triggered run. Not attribution: the guard reads it back to refuse
     # the next hop, so it is excluded from `is_empty`.
     chain_depth: Optional[int] = None
+    # trinity-enterprise#1987: what the backend's admission noted about the call.
+    # Not attribution either; kept on the row for the backend to read.
+    run_context: Optional[str] = None
 
     def is_empty(self) -> bool:
         # Compared against None, NOT truthiness. `user_id=0` is a populated
@@ -201,6 +216,7 @@ class ExecutionOrigin:
             mcp_key_id=_str("source_mcp_key_id"),
             mcp_key_name=_str("source_mcp_key_name"),
             chain_depth=_chain_depth(body.get("chain_depth")),
+            run_context=_run_context(body.get("run_context")),
         )
 
 

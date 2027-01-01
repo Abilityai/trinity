@@ -325,6 +325,8 @@ class FanOutService:
         project_id: Optional[str] = None,
         # ent#1225: the caller's running turn, recorded on every subtask row.
         continues_execution_id: Optional[str] = None,
+        # ent#1987: what admission noted about the call, likewise.
+        run_context: Optional[str] = None,
     ) -> FanOutResult:
         """Dispatch tasks in parallel and (unless *async_mode*) collect results.
 
@@ -392,6 +394,7 @@ class FanOutService:
             chain_depth=chain_depth,
             project_id=project_id,
             continues_execution_id=continues_execution_id,
+            run_context=run_context,
         ))
 
         if async_mode:
@@ -490,6 +493,7 @@ class FanOutService:
         project_id: Optional[str] = None,
         attribution_failed: Optional[List[str]] = None,
         continues_execution_id: Optional[str] = None,
+        run_context: Optional[str] = None,
     ) -> None:
         """Dispatch every subtask, paced by the semaphore. The batch's outcome
         is read from the rows, not from here — this only records the
@@ -524,6 +528,7 @@ class FanOutService:
                         subscription_id=subscription_id,
                         chain_depth=chain_depth,
                         continues_execution_id=continues_execution_id,
+                        run_context=run_context,
                     ),
                 )
                 # ent#1105: the request-time project, carried to the child.

@@ -1763,6 +1763,9 @@ DISPATCH_FIELDS: Dict[str, str] = {
     # abilityai/trinity-enterprise#1625: the account the request's door matched. The
     # approved run is rated as that account, as the request would have been.
     "source_matched_user_id": FREEZE,
+    # trinity-enterprise#1987: what the run-context admitter noted about the
+    # held call. The approved run is what that call started.
+    "run_context": FREEZE,
     # trinity#3653: set on a requester's wake-up only; an approved run is the
     # requester's own request and never carries a binding agent of its own.
     "source_channel_agent": DROP,
@@ -2246,7 +2249,10 @@ def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]):
 # (email, key, calling agent, chat, the continued turn).
 # The stated form (#1512) is kept too: it only ever refuses, so a lifted
 # approval never runs a script where a model turn was approved, or the reverse.
-_LIFTED_KEEPS = (REPLAY_MESSAGE, FROZEN_PROJECT, FROZEN_PROJECT_REQUESTED, "expected_form")
+# And what admission noted about the call (trinity-enterprise#1987): an approval
+# of a skill is not an approval to leave what the call was admitted under.
+_LIFTED_KEEPS = (REPLAY_MESSAGE, FROZEN_PROJECT, FROZEN_PROJECT_REQUESTED, "expected_form",
+                 "run_context")
 
 
 def _lifted(frozen: Mapping[str, Any], approver: int) -> Dict[str, Any]:
@@ -2366,6 +2372,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             source_channel_client=frozen.get("source_channel_client"),
             continues_execution_id=frozen.get("continues_execution_id"),
             source_matched_user_id=frozen.get("source_matched_user_id"),
+            run_context=frozen.get("run_context"),
         ),
         execution_id=execution_id,
         schedule_id=frozen.get(FROZEN_SCHEDULE),

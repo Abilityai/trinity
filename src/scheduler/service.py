@@ -1010,6 +1010,7 @@ class SchedulerService:
                 source_mcp_key_id=origin.mcp_key_id,
                 source_mcp_key_name=origin.mcp_key_name,
                 chain_depth=origin.chain_depth,
+                run_context=origin.run_context,
             )
 
             if not execution:
@@ -1970,6 +1971,7 @@ class SchedulerService:
                     mcp_key_name=original.source_mcp_key_name,
                     # #2973: a retry is the same hop, so it keeps the depth.
                     chain_depth=original.chain_depth,
+                    run_context=original.run_context,
                 )
         except Exception as exc:
             logger.warning(
@@ -2025,6 +2027,7 @@ class SchedulerService:
             source_mcp_key_id=origin.mcp_key_id,
             source_mcp_key_name=origin.mcp_key_name,
             chain_depth=origin.chain_depth,
+            run_context=origin.run_context,
         )
 
         if not retry_execution:

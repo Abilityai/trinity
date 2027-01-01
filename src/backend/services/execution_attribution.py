@@ -84,6 +84,7 @@ class ExecutionCreated:
     acting_execution_id: Optional[str] = None   # the caller's platform-stamped turn
     requested_project_id: Optional[str] = None  # named on the request (checked first)
     inherited_project_id: Optional[str] = None  # resolved at request time and carried
+    run_context: Optional[str] = None           # what the run-context admitter noted, off the row
     principal: Any = field(default=None, compare=False, repr=False)
 
 
@@ -210,6 +211,7 @@ def created_from_row(row: Any, *, principal: Any = None,
         acting_execution_id=acting,
         requested_project_id=requested_project_id,
         inherited_project_id=inherited_project_id,
+        run_context=getattr(row, "run_context", None),
         principal=principal,
     )
 

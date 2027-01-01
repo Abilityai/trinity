@@ -156,7 +156,7 @@ def _first_run(status):
                            attempt_number=1, retry_scheduled_at=datetime.utcnow() - timedelta(seconds=5),
                            triggered_by="manual", source_user_id=OWNER_ID,
                            source_user_email="olga@example.com", source_agent_name=None,
-                           source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None,
+                           source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None, run_context=None,
                            message=FIRST)
 
 

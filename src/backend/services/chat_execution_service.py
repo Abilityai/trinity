@@ -251,6 +251,7 @@ async def prepare_chat_execution(
             subscription_id=_exec_subscription_id,
             # #2806: from admission — None for a non-agent principal (a root).
             chain_depth=chain_depth,
+            run_context=dispatch_admission_service.run_context_of(current_user),
             # ent#1225: the caller's running turn, which this run's wake continues.
             continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
         ),
@@ -1869,6 +1870,8 @@ async def run_pulled_chat_turn(
                 model=request.model,
                 subscription_id=_chat_subscription_id,
                 chain_depth=chain_depth,
+                # ent#1987: for the row a cold retry makes; the first attempt has its own.
+                run_context=dispatch_admission_service.run_context_of(current_user),
                 collaboration_activity_id=collaboration_activity_id,
             )
         except session_turn_service.ResumeLockBusy as busy:
@@ -2656,6 +2659,7 @@ async def create_task_execution_and_activities(
             source_channel_client=src_channel_client,
             # #2806: stamped once here; a backlog-queued row keeps it when drained.
             chain_depth=chain_depth,
+            run_context=dispatch_admission_service.run_context_of(current_user),
             # ent#1225: the caller's running turn, which this run's wake continues.
             continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
         ),
@@ -3633,6 +3637,7 @@ async def dispatch_parallel_task(
                     source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                     source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
                     chain_depth=chain_depth,
+                    run_context=dispatch_admission_service.run_context_of(current_user),
                     max_turns=request.max_turns,
                     continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
                 ),

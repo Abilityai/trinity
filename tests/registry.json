@@ -13874,6 +13874,18 @@
         "unit"
       ],
       "description": "A chat, a person's chat and a task continue a conversation on another subscription, on the platform API key and back, against a stand-in claude that stops the way Claude Code's changelog describes unless --allow-account-switch is passed; only a resume carries the flag, a control run without it stops, and the image pins a release that knows the flag."
+    },
+    {
+      "file": "unit/test_ent1987_run_context_on_started_work.py",
+      "feature": "abilityai/trinity-enterprise#1987",
+      "added": "2027-01-01",
+      "categories": [
+        "backend",
+        "execution",
+        "scheduler",
+        "unit"
+      ],
+      "description": "What the run-context admitter notes about an admitted agent call is on every execution the call starts, through the real routes with a real agent key and a stand-in admitter: chat, task, fan-out, loop (a later iteration too), session turn (its cold retry too), a schedule's manual trigger through the scheduler's own handler (its retry too), and a request a skill approval held, replayed as asked or as the approver's own turn. With no admitter nothing is written. No request sets the note and no read serves it; a note that cannot be kept refuses the call; the scheduler keeps a whole note or none. A guard fails a creator that passes the chain depth and drops the note. Both migration tracks add the same two columns."
     }
   ]
 }

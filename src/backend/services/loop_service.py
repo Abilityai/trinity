@@ -302,6 +302,7 @@ class LoopService:
         source_mcp_key_id: Optional[str] = None,
         source_mcp_key_name: Optional[str] = None,
         chain_depth: Optional[int] = None,
+        run_context: Optional[str] = None,
     ) -> dict:
         """Create the loop row and dispatch its first iteration.
 
@@ -329,6 +330,7 @@ class LoopService:
             source_mcp_key_id=source_mcp_key_id,
             source_mcp_key_name=source_mcp_key_name,
             chain_depth=chain_depth,
+            run_context=run_context,
         )
         loop_id = loop_row["id"]
         db.mark_loop_running(loop_id)
@@ -878,6 +880,8 @@ class LoopService:
                 loop_id=loop_id,
                 # #2973: the starter's inherited depth, captured at loop start.
                 chain_depth=loop.get("chain_depth"),
+                # ent#1987: what admission noted about the starting call, likewise.
+                run_context=loop.get("run_context"),
             ),
         )
         if execution is None:

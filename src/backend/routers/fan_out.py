@@ -199,6 +199,7 @@ async def fan_out(
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             chain_depth=chain_depth,
+            run_context=dispatch_admission_service.run_context_of(current_user),
             project_id=project_id,
             # ent#1225: the caller's running turn, which each subtask's wake continues.
             continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),

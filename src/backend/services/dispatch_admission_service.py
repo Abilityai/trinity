@@ -26,7 +26,8 @@ so the three paths cannot drift. It runs ahead of every claim, slot and row.
 """
 import logging
 import uuid as _uuid
-from typing import Callable, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple, Union
 
 from models import User, ChatMessageRequest, ExecutionSource
 from database import db
@@ -194,16 +195,39 @@ def _exhausted_by(caller: Optional[str], from_rows: int, claimed: Optional[int])
 # turn is not inside such work, and handle its own faults there (an ordinary
 # call must never break). A provider that RAISES is treated as a refusal: the
 # seam fails closed, because the provider exists to keep a door shut.
+#
+# A provider that needs to know later WHAT it admitted answers
+# ``RunContextAdmitted(context)`` (trinity-enterprise#1987). The platform does
+# not read ``context``: it writes it, in the same insert, on every execution the
+# admitted call starts (``schedule_executions.run_context``), however late and in
+# whichever process the row is made: a chat or task, each fan-out child, each
+# loop iteration, a session turn, a manually triggered schedule run and its
+# retries, a request replayed after an approval. It restricts or describes; it
+# grants nothing, and no request can set it.
 
-RunContextAdmitter = Callable[..., Optional[Tuple[str, str]]]
+RUN_CONTEXT_MAX_CHARS = 16_384
+
+
+@dataclass(frozen=True)
+class RunContextAdmitted:
+    """Admitted, with a note to keep on everything the call starts."""
+    context: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.context, str) or not 0 < len(self.context) <= RUN_CONTEXT_MAX_CHARS:
+            raise ValueError(f"run context must be 1 to {RUN_CONTEXT_MAX_CHARS} characters of text")
+
+
+RunContextAdmitter = Callable[..., Union[None, Tuple[str, str], RunContextAdmitted]]
 
 _run_context_admitter: Optional[RunContextAdmitter] = None
 
 
 def register_run_context_admitter(admitter: RunContextAdmitter) -> None:
     """Register the edition's admitter:
-    ``admitter(caller_agent=, acting_execution_id=, target=) -> (code, message) | None``.
-    The last registration wins."""
+    ``admitter(caller_agent=, acting_execution_id=, target=)`` answers None
+    (admitted), ``RunContextAdmitted(context)`` (admitted, keep this note) or
+    ``(code, message)`` (refused). The last registration wins."""
     global _run_context_admitter
     _run_context_admitter = admitter
     logger.info("[dispatch_admission] run-context admitter registered")
@@ -219,14 +243,19 @@ def admit_run_context(*, current_user, target: str, caller: Optional[str]) -> No
     """Refuse an agent-to-agent call the registered admitter refuses.
 
     No admitter, or no calling agent → nothing to check. Raises
-    ``DelegationRefused`` (a named 403) on a refusal or a provider fault.
+    ``DelegationRefused`` (a named 403) on a refusal or a provider fault. A note
+    the provider hands back is kept on the principal (``run_context_of``).
     """
     admitter = _run_context_admitter
     if admitter is None or not caller:
         return
+    current_user._run_context = None  # this call's note, never an earlier one's
     acting = getattr(current_user, "_acting_execution_id", None)
     try:
         refusal = admitter(caller_agent=caller, acting_execution_id=acting, target=target)
+        if isinstance(refusal, RunContextAdmitted):
+            current_user._run_context = refusal.context
+            return
     except Exception:  # noqa: BLE001 — fail closed: the slot exists to keep a door shut
         logger.exception("[dispatch_admission] run-context admitter failed; refusing %s -> %s",
                          caller, target)
@@ -237,6 +266,13 @@ def admit_run_context(*, current_user, target: str, caller: Optional[str]) -> No
         code, message = refusal
         logger.warning("[dispatch_admission] refused %s -> %s: %s", caller, target, code)
         raise DelegationRefused(caller, target, code, message)
+
+
+def run_context_of(current_user) -> Optional[str]:
+    """What the admitter noted about this request's admitted call, to stamp on
+    every execution it starts (``TaskExecutionFields.run_context``); else None."""
+    context = getattr(current_user, "_run_context", None)
+    return context if isinstance(context, str) else None
 
 
 async def enforce_inter_agent_depth(
@@ -454,6 +490,7 @@ async def admit_chat_request(
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
                 chain_depth=chain_depth,
+                run_context=run_context_of(current_user),
                 continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
             ),
             **skill_gate_service.frozen_wake(request),
