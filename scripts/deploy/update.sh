@@ -896,11 +896,9 @@ refuse_code_only_rollback() {
         printf '   2. Restore the copy (in a one-off backend container with the same /data mount):\n'
         case "$b" in
             *.dump)
-                # Empty the schema first: --clean drops only what the dump holds, so tables from
-                # the newer migrations would survive while alembic_version goes back, and the next
-                # update's CREATE TABLE crash-loops the backend. Enterprise tables live here too.
-                printf '        %s run --rm --no-deps --entrypoint sh backend -c \\\n' "$dcmd"
-                printf "          'U=\"\$(echo \"\$DATABASE_URL\" | sed -E \"s#^postgresql[+][a-z0-9]+://#postgresql://#\")\" && psql -X -v ON_ERROR_STOP=1 -d \"\$U\" -c \"DROP SCHEMA public CASCADE; CREATE SCHEMA public;\" && pg_restore --no-owner --dbname \"\$U\" %s'\n" "$b"
+                # update-db.py empties the schema, restores, and exits 0 only when that is complete.
+                printf '        %s run --rm --no-deps -T --entrypoint python backend \\\n' "$dcmd"
+                printf '          - restore %s < scripts/deploy/update-db.py\n' "$b"
                 printf '      (keep your own pg_dump of the current database first if you may need it)\n'
                 ;;
             *)
