@@ -435,6 +435,25 @@ _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL = {
 }
 
 
+#: Keys of model providers built into OpenCode that the image or the backend
+#: names, each with where. Which of these an ask may name is the open catalog
+#: decision (`_OPENCODE_SOURCE_NAMES`, `credential_ask_policy.RUNTIME_SERVICE_PREFIXES`),
+#: so they are listed here one by one rather than reserved.
+_BUILTIN_PROVIDER_KEYS = {
+    "AZURE_API_KEY": "the key the image calls an Azure turn with; shown on the settings page",
+    "AZURE_COGNITIVE_SERVICES_API_KEY": "the same, for Azure Cognitive Services",
+    "SNOWFLAKE_CORTEX_PAT": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
+    "CLOUDFLARE_API_TOKEN": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
+    "GITLAB_TOKEN": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
+    "GOOGLE_VERTEX_API_KEY": "a name the image leaves out of a Vertex turn; not shown",
+}
+
+
+#: Shown there too, and an ordinary third-party secret on every runtime
+#: (`test_an_ordinary_third_party_secret_stays_askable_on_every_runtime`).
+_ORDINARY_CREDENTIALS_SHOWN = {"AWS_SECRET_ACCESS_KEY"}
+
+
 def _image_names():
     names = set()
     for path in _IMAGE.rglob("*"):
@@ -453,7 +472,7 @@ def test_every_secret_name_the_image_reads_is_reserved_or_named_as_not_its_own()
     names = _image_names()
     open_names = sorted(
         n for n in names
-        if n not in _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL
+        if n not in _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL and n not in _BUILTIN_PROVIDER_KEYS
         and policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None)
     assert open_names == []
     # and the list above names nothing the image no longer mentions
@@ -479,7 +498,7 @@ _ENV_WRITER_MODULES = {
     "services/agent_mcp_key_service.py": "scan",
     "services/nevermined_delegation_service.py": "scan",
     "services/model_source_provider.py": "scan",
-    "services/agent_opencode_provider_service.py": "scan",  # writes OPENCODE_PROVIDER_<ID>_BASE_URL, an address (trinity-enterprise#1385)
+    "services/agent_opencode_provider_service.py": "scan",  # writes OPENCODE_PROVIDER_<ID>_BASE_URL or _<FIELD>, never a key (trinity-enterprise#1385, #1914)
     "services/settings_service.py": "its agent names are OPENCODE_PROVIDER_ENV_KEYS, read below",
     "services/template_service.py": "its agent names are _PLATFORM_INJECTED_EXACT, read below",
     "services/agent_env_patch.py": "the `.env` patch library; it writes the names its caller gives",
@@ -510,8 +529,19 @@ def test_every_secret_the_backend_writes_into_an_agent_is_reserved():
             names.update(m.group(1) for m in _QUOTED.finditer((_BACKEND / rel).read_text()))
     secrets = sorted(n for n in names if _SECRET_SHAPED.fullmatch(n))
     assert "GH_TOKEN" in secrets and "TRINITY_MCP_API_KEY" in secrets  # the scan reads
-    assert [n for n in secrets
-            if policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None] == []
+    assert [n for n in secrets if n not in _BUILTIN_PROVIDER_KEYS
+            and policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None] == []
+
+
+def test_the_provider_keys_listed_are_shown_and_never_written_into_an_agent():
+    """The list above excuses a name that is only shown: the setting writes
+    none of them, and names nothing that is no longer mentioned."""
+    from services import agent_opencode_provider_service as owner_provider
+    shown = {name for account in owner_provider.ACCOUNT_PROVIDERS.values()
+             for name in _SECRET_SHAPED.findall(account.credentials)}
+    assert set(_BUILTIN_PROVIDER_KEYS) - {"GOOGLE_VERTEX_API_KEY"} == shown - _ORDINARY_CREDENTIALS_SHOWN
+    assert "GOOGLE_VERTEX_API_KEY" in _image_names()
+    assert not [name for name in shown if owner_provider.is_address_name(name)]
 
 
 # ---------------------------------------------------------------------------

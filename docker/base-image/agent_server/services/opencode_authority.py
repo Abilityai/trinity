@@ -25,7 +25,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   agent-writable source holds what no later layer can take back: an MCP server
   named like Trinity's own (trinity-enterprise#1900), a plugin or a
   custom tool, front matter OpenCode would run, a workspace config setting
-  outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, a
+  outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, an
+  auth entry that names an account for the turn's provider (trinity-enterprise#1914), a
   signed-in console account, a resumed session that stores an allow rule, or,
   on every turn, what a command runs or reads in with no tool call and so no
   guardrail hook (trinity-enterprise#1382): a shell block or a file named with
@@ -98,6 +99,10 @@ re-check each fact on the new version:
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
   ``OPENAI_BASE_URL`` when no ``baseURL`` option is set;
+* an auth entry's ``metadata`` (``AUTH_ACCOUNT_KEYS``) or ``accountId`` can name
+  the account of the Azure, Snowflake and Cloudflare providers, and a key in the
+  ``google-vertex`` entry is used as ``GOOGLE_VERTEX_API_KEY`` is
+  (``placeless_keys``);
 * a new session's first step asks the built-in ``title`` agent for a title
   (``session/prompt.ts``), with a model call of its own, unless a config sets
   that agent's ``disable``, which removes it (``agent/agent.ts``).
@@ -117,10 +122,13 @@ from typing import Dict, Iterable, List, Mapping, Optional
 from ..mcp_validator import RESERVED_SERVER_NAMES
 from ..utils.registered_run import GIT_NO_HOOKS
 from .opencode_provider import (
+    BUILTIN_ACCOUNTS,
     ENV_OPENROUTER_API_KEY,
     OPENROUTER_PROVIDER_ID,
     OpenCodeProviderConfigError,
+    account_step,
     model_provider,
+    placeless_key_step,
     provider_env_name,
 )
 
@@ -172,14 +180,16 @@ PROGRAM_STARTS: Mapping[str, str] = {
     "skill/discovery.ts": "refused: a workspace skills setting that is not empty",
     "models-dev.ts": "off: the catalog is the built-in one and is not fetched",
     "installation/index.ts": "off: auto-update is disabled",
-    "plugin/azure.ts": "only for the Azure provider, which Trinity does not enable",
+    "plugin/azure.ts": "off: OpenCode's default plugins are switched off",
     "ide/index.ts": "not reached by a run",
     "pty.ts": "not reached by a run",
     "util/archive.ts": "only for downloads that are off",
-    "plugin/provider/amazon-bedrock.ts": "held while Bedrock is not an enabled provider; its credential chain "
-                                         "is not held",
-    "plugin/provider/google-vertex.ts": "held while Vertex is not an enabled provider",
-    "plugin/provider/sap-ai-core.ts": "held while SAP AI Core is not an enabled provider",
+    "plugin/provider/amazon-bedrock.ts": "only on a turn whose model is on Bedrock; its region is held "
+                                         "(BUILTIN_ACCOUNTS), its credential chain is not",
+    "plugin/provider/google-vertex.ts": "only on a turn whose model is on Vertex; its project, location and API "
+                                        "key are held (BUILTIN_ACCOUNTS), its credential chain is not",
+    "plugin/provider/sap-ai-core.ts": "only on a turn whose model is on SAP AI Core; its deployment and resource "
+                                      "group are held (BUILTIN_ACCOUNTS), its service key is not",
     "plugin/provider/dynamic.ts": "held: every driver Trinity lets through is bundled into OpenCode",
     "observability/otlp.ts": "not held: a telemetry endpoint and headers from the agent's .env receive traces",
     "git.ts": "plumbing for the git entries above",
@@ -975,7 +985,12 @@ def _check_home(
                 _check_frontmatter(os.path.join(home, root, relative), f"~/{root}/{relative}")
 
 
-def _check_auth(data_dir: str) -> None:
+#: Keys of an auth entry's ``metadata`` that name an account; ``accountId`` is
+#: also a field of a sign-in entry itself.
+AUTH_ACCOUNT_KEYS = ("resourceName", "account", "accountId", "gatewayId")
+
+
+def _check_auth(data_dir: str, account_provider: Optional[str] = None) -> None:
     path = os.path.join(data_dir, "opencode", "auth.json")
     label = "OpenCode's auth.json"
     try:
@@ -990,6 +1005,28 @@ def _check_auth(data_dir: str) -> None:
     for provider_id, entry in stored.items():
         if isinstance(entry, dict) and entry.get("type") == "wellknown":
             _refuse(label, f"holds a remote ('wellknown') entry for {_shown(str(provider_id))}", _FIX_LOADING)
+    if not account_provider:
+        return
+    entry = stored.get(account_provider)
+    if not isinstance(entry, dict):
+        return
+    if BUILTIN_ACCOUNTS[account_provider].placeless_keys and entry.get("key"):
+        _refuse(
+            label,
+            f"holds a key for the provider {_shown(account_provider)}",
+            f"Remove that entry. {placeless_key_step(account_provider)}",
+        )
+    metadata = entry.get("metadata")
+    named = [entry.get("accountId")]
+    if isinstance(metadata, dict):
+        named += [metadata.get(key) for key in AUTH_ACCOUNT_KEYS]
+    if any(value.strip() if isinstance(value, str) else value for value in named):
+        _refuse(
+            label,
+            f"names an account for the provider {_shown(account_provider)}, and the account of a turn's model "
+            "provider is not taken from the agent's files",
+            f"Remove that entry and keep the provider's key in the agent's .env. {account_step(account_provider)}",
+        )
 
 
 def _query(conn: sqlite3.Connection, sql: str, params=()) -> list:
@@ -1155,6 +1192,7 @@ def check_sources(
     command_template: Optional[str] = None,
     command_args: Optional[str] = None,
     platform_commands: Optional[Mapping[str, object]] = None,
+    account_provider: Optional[str] = None,
 ) -> None:
     """Raise :class:`OpenCodeConfigAuthorityError` when this turn must not run.
 
@@ -1167,6 +1205,10 @@ def check_sources(
     ``{file:…}`` substitution are refused on every turn: OpenCode reads them
     in with no guardrail check (trinity-enterprise#1382).
 
+    ``account_provider``: the turn's provider when it is called at an account of
+    its own (``opencode_provider.uses_builtin_account``); an auth entry that
+    names one is refused (trinity-enterprise#1914).
+
     The command the turn runs is refused on every turn when OpenCode would run
     or read something for it with no tool call, so with no guardrail hook
     (trinity-enterprise#1382): a shell block, a file named with ``@``, or a
@@ -1176,7 +1218,7 @@ def check_sources(
     _check_home(home, commands)
     data_dir = env.get("XDG_DATA_HOME")
     if data_dir:
-        _check_auth(data_dir)
+        _check_auth(data_dir, account_provider)
         _check_database(data_dir, session_id)
     if not command_name:
         return

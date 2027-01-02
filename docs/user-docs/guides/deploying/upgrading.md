@@ -307,6 +307,18 @@ Each agent's SSH port (2222–2262) is now published on `127.0.0.1` by default, 
 
 An OpenCode agent no longer takes a provider's address from its own `.env` (`OPENCODE_PROVIDER_<ID>_BASE_URL`, `OPENCODE_PROVIDER_<ID>_NPM`, `OPENCODE_OLLAMA_BASE_URL`), because the agent can write that file. Nothing moves an existing line into the new per-agent setting, for the same reason. Until the owner sets it, a turn on such a provider is refused with a reason that names the provider and the setting; an Ollama agent falls back to the platform's Ollama address, and an `openrouter/…` turn goes to OpenRouter itself. For each affected agent, its owner checks the address in the agent's `.env`, enters the provider name and that address under the agent's **Settings → General → Your own model provider**, stops and starts the agent, and removes the address line from `.env`. An agent has one provider of its own, so if its `.env` has lines for two, the owner removes all the lines of the other. Steps, the naming rule and what to do about a proxy for Anthropic, OpenAI or OpenRouter: [Agent Runtimes → OpenCode agents](../../agents/agent-runtimes.md#opencode-agents).
 
+## OpenCode agents on Azure, Bedrock, Vertex, Snowflake, Cloudflare or GitLab (one time, after upgrading)
+
+On an OpenCode agent, the account, project, region or instance of the turn's model provider comes from the owner's setting or the agent's container, not from the agent's files ([what this does not cover](../../agents/agent-runtimes.md#opencode-agents)). This needs the new base image and a stop and start of each OpenCode agent. After that, if an agent's model is on one of these providers and its `.env` is the only place that names the account (`AZURE_RESOURCE_NAME`, `AWS_REGION`, `GOOGLE_VERTEX_PROJECT`, `SNOWFLAKE_ACCOUNT`, `CLOUDFLARE_ACCOUNT_ID`, `GITLAB_INSTANCE_URL` and the like), its turns are refused, with the reason, until its owner sets the value. Nothing copies the value from `.env`, because the agent can write that file. The owner checks it, enters it under the agent's **Settings → General → Your own model provider**, and stops and starts the agent. The provider's key stays in `.env`. Agents on other providers are not affected and keep these names for their own tools.
+
+Three more things to check:
+
+- **`google-vertex` with `GOOGLE_VERTEX_API_KEY` in `.env`.** That key is no longer used on these turns. Give the agent a service account (`GOOGLE_APPLICATION_CREDENTIALS`); without one its turns are refused.
+- **Azure.** `ANTHROPIC_API_KEY` is not available during a turn on Azure, to the agent's own tools either.
+- **An address with a `${NAME}` placeholder.** If the owner saved one as their own model provider before this version, every turn of that agent is refused, on other providers too, until the owner enters the whole address again in the same setting and stops and starts the agent.
+
+The fields: [Agent Runtimes → OpenCode agents](../../agents/agent-runtimes.md#opencode-agents).
+
 ---
 
 ## Rollback

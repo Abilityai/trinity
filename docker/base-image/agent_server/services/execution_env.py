@@ -181,6 +181,11 @@ RUNTIME_ENDPOINT_KEYS = {
     # `GOOGLE_GENERATIVE_AI_BASE_URL`, `GROQ_BASE_URL`, `AWS_ENDPOINT_URL` and
     # `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`; `AZURE_OPENAI_ENDPOINT` is not in the
     # binary at all (its Azure SDK builds the address from the resource name).
+    #
+    # A name that picks the account, project, region or instance of a built-in
+    # provider is not here: the agent's own cloud tools read the same names, so
+    # they are held only on a turn that uses the provider (`hold_env_names`,
+    # `opencode_provider.BUILTIN_ACCOUNTS`, trinity-enterprise#1914).
     "opencode": frozenset({
         "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
         "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH", "SSL_CERT_DIR",
@@ -366,15 +371,17 @@ def _refused_by_exact_name(key: str) -> bool:
     )
 
 
-def _note_refused(key: str) -> None:
-    """Record that a run environment left ``key`` out. Name only."""
+def _note_refused(key: str, *, exact: bool = False) -> None:
+    """Record that a run environment left ``key`` out. Name only. ``exact``: a
+    name from a fixed list the caller holds, kept whatever the family names
+    fill."""
     global _REFUSED_FAMILY_COUNT, _REFUSED_TRUNCATED
     if not _reports_refusals():
         return
     shown = display_env_name(key)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     with _REFUSED_LOCK:
-        if shown not in _REFUSED_AT_SPAWN and not _refused_by_exact_name(key):
+        if shown not in _REFUSED_AT_SPAWN and not (exact or _refused_by_exact_name(key)):
             if _REFUSED_FAMILY_COUNT >= REFUSED_FAMILY_NAMES_MAX:
                 _REFUSED_TRUNCATED = True
                 return
@@ -885,6 +892,31 @@ def build_execution_env(
             if key.startswith(_SOURCE_OWN_PREFIXES):
                 env[key] = value
     return env
+
+
+def hold_env_names(
+    env: Dict[str, str], names: Iterable[str], drop: Iterable[str] = ()
+) -> frozenset[str]:
+    """Set each of ``names`` in ``env``, a run environment just built, back to
+    the container's own value, or leave it out when the container has none; and
+    leave every name in ``drop`` out (trinity-enterprise#1914).
+
+    Returns every name `.env` had given a value that this left out, and
+    records it. Read from ``env`` itself, so the file cannot change between
+    the two."""
+    from_file = set()
+    dropped = frozenset(drop)
+    for name in (*names, *dropped):
+        own = INITIAL_ENV.get(name)
+        if name in env and env[name] != own:
+            _note_refused(name, exact=True)
+            if env[name].strip():
+                from_file.add(name)
+        if own is None or name in dropped:
+            env.pop(name, None)
+        else:
+            env[name] = own
+    return frozenset(from_file)
 
 
 # ---------------------------------------------------------------------------
