@@ -90,8 +90,8 @@ export default defineConfig({
       // the SPA route `/api-keys` and forwards it to the backend → 404. Use
       // `/api/` so only proper API paths are proxied.
       //
-      // changeOrigin:false keeps the browser's Host (#4476), as prod nginx does
-      // with `Host $host`. The backend builds the URLs it hands back from that
+      // changeOrigin:false keeps the browser's Host (#4476), as prod nginx does.
+      // The backend builds the URLs it hands back from that
       // Host — the advertised MCP URL, a schedule's webhook URL — so with the
       // Host rewritten they named the container (`http://backend:8080/mcp`).
       // No X-Forwarded-* here: with X-Forwarded-Proto the backend advertises
@@ -111,7 +111,7 @@ export default defineConfig({
       // (mirrors the prod nginx block) so the card URL resolves on the dev origin.
       // changeOrigin:false preserves the browser Host so the backend renders the
       // card's `url` against the real front-door origin (dev has no PUBLIC_CHAT_URL);
-      // prod nginx uses `Host $host` for the same reason.
+      // prod nginx keeps the Host for the same reason.
       '/a2a/': {
         target: `http://${backendHost}:8000`,
         changeOrigin: false,

@@ -210,7 +210,7 @@ def offer() -> List[Address]:
     if not os.getenv("INTERNAL_API_SECRET"):
         _say_once("INTERNAL_API_SECRET is not set, so MCP sign-in is not offered")
         return []
-    # Behind a proxy the Host carries no port, so one host name is one address.
+    # A request is matched by host name alone (`offered_at`), so one host name is one address.
     by_host: dict = {}
     for address in addresses:
         by_host.setdefault(address.host, address)

@@ -13866,6 +13866,28 @@
       "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
     },
     {
+      "file": "unit/test_5546_forwarded_host_port.py",
+      "feature": "abilityai/trinity#5546",
+      "added": "2026-12-31",
+      "categories": [
+        "backend",
+        "infrastructure",
+        "unit"
+      ],
+      "description": "The URLs handed out keep the port an install is opened on. Each case works out the Host the production nginx forwards from the shipped nginx.conf and nginx-server.conf, then sends it to the real routes: opened directly on another port, the advertised MCP address, a schedule's webhook URL and a redirect carry the port (a name, an IPv4 address, an IPv6 literal); with no port, or with 80 or 443 written out, they read as before; a proxy on 8443 keeps its port. A port that is malformed, or that belongs to another host than the request line names, is not added. No nginx process."
+    },
+    {
+      "file": "unit/test_5546_redirect_scheme.py",
+      "feature": "abilityai/trinity#5546",
+      "added": "2026-12-31",
+      "categories": [
+        "backend",
+        "infrastructure",
+        "unit"
+      ],
+      "description": "The backend's trailing-slash redirect carries the scheme the visitor used. Through main.app with its middleware: with X-Forwarded-Proto https the Location is https, with the host, port, IPv6 brackets and query kept; with no header, http or any other value it is as before; a redirect a route chose (the Slack callback, to a configured address on the same host) is untouched. A request that does not say https, a WebSocket and the lifespan pass through with the same scope, receive and send."
+    },
+    {
       "file": "unit/test_5356_resume_account_switch.py",
       "feature": "#5356",
       "added": "2026-12-30",
