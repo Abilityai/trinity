@@ -15,10 +15,18 @@ on:
     # Weekly, Monday 03:27 UTC. Off-the-hour per GitHub scheduling guidance.
     - cron: "27 3 * * 1"
 
+# A new push to a pull request cancels that pull request's older run (#5467).
+# Every other event gets a group of its own run, so a push, a schedule or a
+# dispatch is never cancelled and never waits behind another run.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       security-events: write
       actions: read

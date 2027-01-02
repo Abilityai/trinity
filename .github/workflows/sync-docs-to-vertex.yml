@@ -27,6 +27,7 @@ env:
 jobs:
   sync-docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
