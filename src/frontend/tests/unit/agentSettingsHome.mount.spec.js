@@ -168,6 +168,42 @@ describe('General › Memory and CPU', () => {
   })
 })
 
+describe('General › Runtime', () => {
+  const hintFor = async (runtime) => {
+    wrapper = mount(GeneralPane, {
+      props: { agent: { name: 'atlas', status: 'running', can_share: true, is_system: false, runtime }, resourceLimits: {} },
+      global: { plugins: [pinia], stubs: { InfoPanel: true, ModelSelector: true, TagsEditor: true, OwnProviderRow: true } },
+    })
+    await flushPromises()
+    return wrapper.get('[data-testid="general-runtime"] p').text()
+  }
+
+  it('names OpenCode on an agent that runs on it (#5568)', async () => {
+    expect(await hintFor('opencode')).toBe('Claude Code, Gemini CLI, Codex or OpenCode — chosen when the agent was created.')
+  })
+
+  it('does not name it elsewhere: an instance may not offer it', async () => {
+    expect(await hintFor('claude-code')).toBe('Claude Code, Gemini CLI or Codex — chosen when the agent was created.')
+  })
+})
+
+describe('General › Your own model provider', () => {
+  const agent = { name: 'atlas', status: 'running', can_share: true, is_system: false, runtime: 'opencode' }
+
+  it.each([
+    ['an OpenCode agent', {}, true],
+    ['another runtime', { runtime: 'claude-code' }, false],
+    ['the system agent', { is_system: true }, false],
+  ])('%s: the row is there when the search promises it', async (_who, over, shown) => {
+    wrapper = mount(GeneralPane, {
+      props: { agent: { ...agent, ...over }, resourceLimits: {} },
+      global: { plugins: [pinia], stubs: { InfoPanel: true, ModelSelector: true, TagsEditor: true, OwnProviderRow: true } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'OwnProviderRow' }).exists()).toBe(shown)
+  })
+})
+
 describe('General › Execution timeout (ent#353)', () => {
   const agent = { name: 'atlas', status: 'running', can_share: true, is_system: false, can_delete: true, runtime: 'claude-code' }
 

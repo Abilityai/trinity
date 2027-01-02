@@ -111,7 +111,7 @@
 
     <!-- Model and funding -->
     <SettingsSection title="Model and funding">
-      <SettingRow label="Runtime" hint="Claude Code, Gemini CLI or Codex — chosen when the agent was created.">
+      <SettingRow label="Runtime" :hint="runtimeHint" testid="general-runtime">
         <template #value><RuntimeBadge :runtime="agent.runtime" /></template>
       </SettingRow>
 
@@ -140,7 +140,7 @@
         </template>
       </SettingRow>
 
-      <OwnProviderRow v-if="agent.runtime === 'opencode' && canEdit" :agent-name="agent.name" :notify="notify" />
+      <OwnProviderRow v-if="hasOwnProviderRow(agent)" :agent-name="agent.name" :notify="notify" />
 
       <SettingRow label="Funding" hint="A subscription, or the platform API key. The cost figures on Overview follow this choice." testid="general-funding">
         <template #value>
@@ -346,6 +346,7 @@
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentDisplayName } from '../../utils/agentName'
+import { hasOwnProviderRow } from '../../utils/agentSettings'
 import {
   TIMEOUT_MIN_MINUTES, TIMEOUT_MAX_MINUTES, TIMEOUT_DEFAULT_MINUTES,
   validateTimeoutMinutes, minutesToSeconds, secondsToMinutes, describeTimeoutError,
@@ -396,6 +397,10 @@ const toast = (msg, type = 'success') => props.notify && props.notify(msg, type)
 // Settings is owner-only, so `can_share` is true here; the system agent is the
 // one owner-visible agent whose identity and limits are not the owner's to edit.
 const canEdit = computed(() => !!props.agent.can_share && !props.agent.is_system)
+// An instance may not offer OpenCode, so only an agent that runs on it names it.
+const runtimeHint = computed(() => `${props.agent.runtime === 'opencode'
+  ? 'Claude Code, Gemini CLI, Codex or OpenCode'
+  : 'Claude Code, Gemini CLI or Codex'} — chosen when the agent was created.`)
 // `hasGitSync` is page-level and permissive; the reset needs a repository
 // actually bound, which only the git config answers.
 const gitEnabled = ref(false)

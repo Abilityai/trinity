@@ -9,7 +9,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { buildTabs, TAB_ALIASES } from '../../src/utils/agentTabs'
 import {
-  SETTINGS_SECTIONS, LEGACY_TAB_SECTIONS, settingsSections, resolveSettingsSection, filterSections,
+  SETTINGS_SECTIONS, LEGACY_TAB_SECTIONS, settingsSections, resolveSettingsSection, filterSections, hasOwnProviderRow,
 } from '../../src/utils/agentSettings'
 import { useAgentRestartStore } from '../../src/stores/agentRestart'
 
@@ -109,6 +109,26 @@ describe('"Find a setting" filters the rail', () => {
 
   it('keeps every pane for an empty query', () => {
     expect(ids('')).toHaveLength(SETTINGS_SECTIONS.length)
+  })
+
+  // #5568: the "Your own model provider" row, which only an OpenCode agent has.
+  describe('the own-provider row', () => {
+    const agent = { runtime: 'opencode', can_share: true, is_system: false }
+    const found = (q, over = {}) => filterSections(settingsSections({ ownProvider: hasOwnProviderRow({ ...agent, ...over }) }), q).map((s) => s.id)
+
+    it.each(['provider', 'azure', 'Bedrock', 'Amazon Bedrock', 'google-vertex', 'Snowflake Cortex', 'Cloudflare', 'GitLab'])(
+      'is found by "%s"', (word) => expect(found(word)).toEqual(['general']),
+    )
+
+    it.each([
+      ['another runtime', { runtime: 'claude-code' }],
+      ['a viewer who may not change it', { can_share: false }],
+      ['the system agent', { is_system: true }],
+    ])('is not promised to %s, whose page has no such row', (_who, over) => {
+      expect(found('azure', over)).toEqual([])
+      expect(found('provider', over)).toEqual([])
+      expect(found('timeout', over)).toEqual(['general'])
+    })
   })
 
   it('returns nothing for a word no pane holds', () => {

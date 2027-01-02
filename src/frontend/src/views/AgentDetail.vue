@@ -22,15 +22,17 @@
              where AgentHeader's row-1 right cluster starts (NavBar h-16 + main py-2 +
              inner py-2 = 80px), so the toast covered the Running toggle and Delete.
              `bottom-24` clears the global HelpChatWidget FAB (bottom-6 + h-14 = 80px),
-             which is why this is not the `bottom-4 right-4` used elsewhere. -->
+             which is why this is not the `bottom-4 right-4` used elsewhere.
+             #5568: the ground is opaque in both themes, because the message
+             floats over the page's own text. -->
         <div v-if="notification"
           :role="notification.type === 'error' ? 'alert' : 'status'"
           :class="[
             'fixed bottom-24 right-6 z-50 px-4 py-3 rounded-lg shadow-lg transition-all duration-300',
-            notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900/50 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300'
-              : notification.type === 'info' ? 'bg-status-info-100 dark:bg-status-info-900/50 border border-status-info-400 dark:border-status-info-700 text-status-info-700 dark:text-status-info-300'
-              : notification.type === 'warning' ? 'max-w-md bg-status-warning-100 dark:bg-status-warning-900/50 border border-status-warning-400 dark:border-status-warning-700 text-status-warning-700 dark:text-status-warning-300'
-              : 'bg-status-danger-100 dark:bg-status-danger-900/50 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
+            notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300'
+              : notification.type === 'info' ? 'bg-status-info-100 dark:bg-status-info-900 border border-status-info-400 dark:border-status-info-700 text-status-info-700 dark:text-status-info-300'
+              : notification.type === 'warning' ? 'max-w-md bg-status-warning-100 dark:bg-status-warning-900 border border-status-warning-400 dark:border-status-warning-700 text-status-warning-700 dark:text-status-warning-300'
+              : 'bg-status-danger-100 dark:bg-status-danger-900 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
           ]"
         >
           <span>{{ notification.message }}</span>
@@ -423,7 +425,7 @@ import { useAuthStore } from '../stores/auth'
 import { useSessionsStore } from '../stores/sessions'  // SESSION_TAB_2026-04 Phase 3
 import { emotionCacheVersion, emotionAvatarUrl as buildEmotionUrl } from '../utils/avatarEmotion'
 import { buildTabs, TAB_ALIASES } from '../utils/agentTabs'
-import { settingsSections, LEGACY_TAB_SECTIONS } from '../utils/agentSettings'
+import { settingsSections, hasOwnProviderRow, LEGACY_TAB_SECTIONS } from '../utils/agentSettings'
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { isStrict, toggleMessage } from '../utils/toolAccess'
 import NavBar from '../components/NavBar.vue'
@@ -1062,7 +1064,10 @@ const workingTabs = computed(() => visibleTabs.value.filter((t) => t.id !== 'set
 const settingsTab = computed(() => visibleTabs.value.filter((t) => t.id === 'settings'))
 
 // The Settings rail's panes for this viewer (trinity-enterprise#887).
-const visibleSettingsSections = computed(() => settingsSections({ isSystem: !!agent.value?.is_system }))
+const visibleSettingsSections = computed(() => settingsSections({
+  isSystem: !!agent.value?.is_system,
+  ownProvider: hasOwnProviderRow(agent.value),
+}))
 
 // Every id the page can ever render, derived from the builder above rather than
 // restated. This is what a `?tab=` value is resolved against BEFORE the agent

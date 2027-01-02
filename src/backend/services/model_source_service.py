@@ -102,22 +102,22 @@ async def _check_openrouter(key: str, model: str) -> None:
 
 # --- a local or other OpenAI-compatible endpoint ------------------------------
 
-def endpoint_root(raw: str) -> str:
+def endpoint_root(raw: str, example: str = "http://192.168.1.20:11434") -> str:
     """The address as it is saved: scheme, host and path, nothing else. Also the
     check for an OpenCode agent owner's own provider address
-    (`agent_opencode_provider_service`, trinity-enterprise#1385)."""
+    (`agent_opencode_provider_service`, trinity-enterprise#1385). ``example``
+    is the address a refusal shows."""
     value = (raw or "").strip().rstrip("/")
-    example = "for example http://192.168.1.20:11434"
     try:
         parts = urlsplit(value)
         host, _ = parts.hostname, parts.port
     except ValueError:
         host, parts = None, None
     if not host or parts.scheme not in ("http", "https") or re.search(r"\s", value):
-        raise ModelSourceRefused("base_url", f"Write the full address with http:// or https://, {example}.")
+        raise ModelSourceRefused("base_url", f"Write the full address with http:// or https://, for example {example}.")
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
         raise ModelSourceRefused(
-            "base_url", f"Write only the address, with no sign-in details or parameters in it, {example}.")
+            "base_url", f"Write only the address, with no sign-in details or parameters in it, for example {example}.")
     return value
 
 

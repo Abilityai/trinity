@@ -5,12 +5,15 @@
 
     The one place to say "this agent uses my own provider": an agent's `.env`
     cannot set a provider's address, because the agent can write that file.
-    The address reaches the agent's container when the agent is next started
-    from stopped, so a save reports a pending restart like the GitHub token.
+    Or a provider built into OpenCode, and the account, project, region or
+    instance to use there (trinity-enterprise#1914): the backend lists those
+    providers and their fields (`builtin_providers`).
+    A save reaches the agent's container when the agent is next started from
+    stopped, so it reports a pending restart like the GitHub token.
   -->
   <SettingRow
     label="Your own model provider"
-    hint="An OpenAI-compatible endpoint of yours, such as LM Studio or Ollama. The agent's .env can't set this, because the agent can write that file."
+    hint="An OpenAI-compatible endpoint of yours, such as LM Studio or Ollama, or your account with a provider such as Azure or Amazon Bedrock. The agent's .env can't set this, because the agent can write that file."
     testid="general-own-provider"
   >
     <template #value>
@@ -19,10 +22,9 @@
       <span v-else-if="!provider" class="text-sm text-gray-600 dark:text-gray-400" data-testid="own-provider-none">None</span>
       <span
         v-else
-        class="min-w-0 max-w-full truncate font-mono text-[12.5px] text-gray-900 dark:text-gray-100"
-        :title="`${provider.id} → ${provider.base_url}`"
+        class="min-w-0 max-w-full break-words font-mono text-[12.5px] text-gray-900 dark:text-gray-100"
         data-testid="own-provider-value"
-      >{{ provider.id }} → {{ provider.base_url }}</span>
+      >{{ summary }}</span>
     </template>
     <template #action>
       <span v-if="state === 'loaded' && !editing" class="flex items-center gap-2">
@@ -32,8 +34,34 @@
       <BaseButton v-if="state === 'failed'" variant="ghost" size="sm" @click="load">Try again</BaseButton>
     </template>
     <template v-if="editing || removeError" #editor>
-      <form v-if="editing" class="space-y-3" data-testid="own-provider-form" @submit.prevent="save">
-        <div class="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
+      <form v-if="editing" ref="formEl" class="space-y-3" data-testid="own-provider-form" @submit.prevent="save">
+        <BaseSelect
+          v-if="builtin.length"
+          v-model="draft.kind"
+          class="sm:max-w-xs"
+          label="Kind of provider"
+          :error="account ? errors.id : ''"
+          :disabled="busy"
+          data-testid="own-provider-kind"
+        >
+          <option value="">OpenAI-compatible endpoint</option>
+          <option v-for="p in builtin" :key="p.id" :value="p.id">{{ p.label }}</option>
+        </BaseSelect>
+        <div v-if="account" class="grid gap-3 sm:grid-cols-2">
+          <BaseInput
+            v-for="f in account.fields"
+            :key="`${account.id}-${f.name}`"
+            v-model="draft.settings[f.name]"
+            :label="f.required ? f.label : `${f.label} (optional)`"
+            :placeholder="f.placeholder"
+            autocomplete="off"
+            spellcheck="false"
+            :error="errors.settings[f.name]"
+            :disabled="busy"
+            :data-testid="`own-provider-field-${f.name}`"
+          />
+        </div>
+        <div v-else class="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
           <BaseInput
             v-model="draft.id"
             label="Provider name"
@@ -57,12 +85,15 @@
             data-testid="own-provider-url"
           />
         </div>
-        <p class="text-[12.5px] text-gray-600 dark:text-gray-400">
+        <p v-if="account" class="break-words text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="own-provider-account-note">
+          For an agent whose model starts with <code class="font-mono">{{ account.id }}/</code>. The provider's credentials stay on the Credentials pane: <template v-for="(part, i) in credentialParts" :key="i"><code v-if="part.isName" class="font-mono">{{ part.text }}</code><template v-else>{{ part.text }}</template></template>. The agent uses these values after its next stop and start.
+        </p>
+        <p v-else class="break-words text-[12.5px] text-gray-600 dark:text-gray-400">
           If the endpoint needs a key, add <code class="font-mono">{{ keyName }}</code> on the Credentials pane. The key is sent only to this address. The agent uses the address after its next stop and start.
         </p>
         <InlineError :message="errors.other" @dismiss="errors.other = ''" />
         <div class="flex gap-2">
-          <BaseButton type="submit" size="sm" :disabled="!draft.id.trim() || !draft.base_url.trim()" :loading="busy" loading-label="Saving…" data-testid="own-provider-save">Save</BaseButton>
+          <BaseButton type="submit" size="sm" :disabled="!complete" :loading="busy" loading-label="Saving…" data-testid="own-provider-save">Save</BaseButton>
           <BaseButton variant="ghost" size="sm" :disabled="busy" @click="cancelEdit">Cancel</BaseButton>
         </div>
       </form>
@@ -74,7 +105,7 @@
     v-model:visible="confirmRemove"
     variant="warning"
     title="Remove this agent's own provider"
-    :message="`After its next stop and start, the agent's turns on ${provider ? provider.id : 'this provider'}/… are refused until a provider is set again.`"
+    :message="removeMessage"
     confirm-text="Remove provider"
     cancel-text="Keep provider"
     @confirm="remove"
@@ -82,13 +113,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { useAgentRestartStore } from '../../stores/agentRestart'
 import { apiErrorMessage } from '../../utils/apiError'
 import SettingRow from './SettingRow.vue'
 import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
+import BaseSelect from '../base/BaseSelect.vue'
 import InlineError from '../InlineError.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 
@@ -102,11 +134,36 @@ const restartStore = useAgentRestartStore()
 const state = ref('loading')
 const provider = ref(null)
 const editing = ref(false)
+const formEl = ref(null)
 const busy = ref(false)
 const confirmRemove = ref(false)
 const removeError = ref('')
-const draft = reactive({ id: '', base_url: '' })
-const errors = reactive({ id: '', base_url: '', other: '' })
+// `kind` is '' for an endpoint of the owner's own, else a built-in provider's id.
+const draft = reactive({ kind: '', id: '', base_url: '', settings: {} })
+const errors = reactive({ id: '', base_url: '', settings: {}, other: '' })
+const builtin = ref([])
+
+const account = computed(() => builtin.value.find((p) => p.id === draft.kind) || null)
+// The variable names in the provider's `credentials` sentence, apart from the
+// words between them, so the names read as code like the endpoint form's.
+const credentialParts = computed(() => (account.value?.credentials || '')
+  .split(/([A-Z0-9]+(?:_[A-Z0-9]+)+)/)
+  .map((text, i) => ({ text, isName: i % 2 === 1 }))
+  .filter((part) => part.text))
+const summary = computed(() => {
+  const p = provider.value
+  if (!p) return ''
+  return `${p.id} → ${p.settings ? Object.values(p.settings).join(', ') : p.base_url}`
+})
+const complete = computed(() => (account.value
+  ? account.value.fields.every((f) => !f.required || (draft.settings[f.name] || '').trim())
+  : !!draft.id.trim() && !!draft.base_url.trim()))
+const removeMessage = computed(() => {
+  const turns = `After its next stop and start, the agent's turns on ${provider.value ? provider.value.id : 'this provider'}/…`
+  return provider.value?.settings
+    ? `${turns} no longer use these values. They use the container's own value, or else the provider's default, and fail if there is neither. If only the agent's .env has a value, they are refused.`
+    : `${turns} are refused until a provider is set again.`
+})
 
 const keyName = computed(() => {
   const id = (draft.id || '').trim()
@@ -119,6 +176,7 @@ async function load() {
   try {
     const r = await agentsStore.getOpenCodeProvider(props.agentName)
     provider.value = r?.provider || null
+    builtin.value = r?.builtin_providers || []
     state.value = 'loaded'
   } catch {
     if (state.value !== 'loaded') state.value = 'failed'
@@ -128,14 +186,28 @@ async function load() {
 function clearErrors() {
   errors.id = ''
   errors.base_url = ''
+  errors.settings = {}
   errors.other = ''
 }
 
+// Each provider has its own values: picking another starts it empty, or at
+// what is saved for it.
+watch(() => draft.kind, (kind) => {
+  clearErrors()
+  draft.settings = kind && kind === provider.value?.id ? { ...provider.value.settings } : {}
+})
+
 function startEdit() {
-  draft.id = provider.value?.id || ''
-  draft.base_url = provider.value?.base_url || ''
+  const saved = provider.value
+  draft.kind = saved?.settings && builtin.value.some((p) => p.id === saved.id) ? saved.id : ''
+  draft.settings = { ...saved?.settings }
+  draft.id = saved?.settings ? '' : saved?.id || ''
+  draft.base_url = saved?.base_url || ''
   clearErrors()
   editing.value = true
+  // The rows around it do the same. Looked up in this form, because another
+  // row's can be open above it.
+  nextTick(() => formEl.value?.querySelector('input, select')?.focus())
 }
 
 function cancelEdit() {
@@ -144,14 +216,18 @@ function cancelEdit() {
   clearErrors()
 }
 
+function filledSettings() {
+  const filled = account.value.fields.map((f) => [f.name, (draft.settings[f.name] || '').trim()])
+  return Object.fromEntries(filled.filter(([, value]) => value))
+}
+
 async function save() {
   busy.value = true
   clearErrors()
   try {
-    const r = await agentsStore.setOpenCodeProvider(props.agentName, {
-      id: draft.id.trim(),
-      base_url: draft.base_url.trim(),
-    })
+    const r = await agentsStore.setOpenCodeProvider(props.agentName, account.value
+      ? { id: account.value.id, settings: filledSettings() }
+      : { id: draft.id.trim(), base_url: draft.base_url.trim() })
     provider.value = r?.provider || null
     editing.value = false
     restartStore.report(props.agentName, 'own-provider', 'Model provider', !!r?.restart_required)
@@ -165,6 +241,7 @@ async function save() {
     const detail = e?.response?.data?.detail
     const message = apiErrorMessage(e, "The provider wasn't saved. Try again.")
     if (detail && (detail.field === 'id' || detail.field === 'base_url')) errors[detail.field] = message
+    else if (account.value?.fields.some((f) => f.name === detail?.field)) errors.settings = { [detail.field]: message }
     else errors.other = message
   } finally {
     busy.value = false

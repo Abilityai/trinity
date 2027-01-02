@@ -97,6 +97,27 @@ export const SETTINGS_SECTIONS = Object.freeze([
 export const DEFAULT_SECTION = 'general'
 
 /**
+ * The providers in General's "Your own model provider" list, by id and by name:
+ * the backend's `ACCOUNT_PROVIDERS` (`agent_opencode_provider_service.py`),
+ * copied because the search has to work before that row has loaded its list.
+ * `test_ent1914_owner_provider_account.py` compares the two.
+ */
+const BUILTIN_PROVIDER_NAMES = Object.freeze([
+  'azure', 'azure-cognitive-services', 'azure cognitive services',
+  'amazon-bedrock', 'amazon bedrock',
+  'google-vertex', 'google vertex ai',
+  'google-vertex-anthropic', 'google vertex ai (anthropic)',
+  'snowflake-cortex', 'snowflake cortex',
+  'cloudflare-ai-gateway', 'cloudflare ai gateway',
+  'gitlab', 'gitlab duo',
+])
+
+/** Whether General shows the "Your own model provider" row for this agent. */
+export function hasOwnProviderRow(agent) {
+  return agent?.runtime === 'opencode' && !!agent.can_share && !agent.is_system
+}
+
+/**
  * Where an old `?tab=` value lands inside Settings. Its counterpart is
  * `TAB_ALIASES` in `agentTabs.js`, which maps the same ids to the `settings`
  * tab; this decides the pane. Nothing bookmarked breaks.
@@ -118,10 +139,17 @@ export const LEGACY_TAB_SECTIONS = Object.freeze({
  * (its tabs for those were never shown), so it gets General, Guardrails and
  * Integrations — the migration-map ruling on trinity#966 — plus Credentials,
  * whose tab it always had (trinity-enterprise#951).
+ *
+ * `ownProvider` (`hasOwnProviderRow`) adds that row's words to General, so the
+ * search never answers "bedrock" with a pane that has nothing about it.
  */
-export function settingsSections({ isSystem = false } = {}) {
+export function settingsSections({ isSystem = false, ownProvider = false } = {}) {
   const systemPanes = ['general', 'credentials', 'guardrails', 'integrations']
-  return SETTINGS_SECTIONS.filter((s) => !isSystem || systemPanes.includes(s.id))
+  return SETTINGS_SECTIONS
+    .filter((s) => !isSystem || systemPanes.includes(s.id))
+    .map((s) => (ownProvider && s.id === 'general'
+      ? { ...s, keywords: [...s.keywords, 'provider', ...BUILTIN_PROVIDER_NAMES] }
+      : s))
 }
 
 /**
