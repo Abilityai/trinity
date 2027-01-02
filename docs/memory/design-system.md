@@ -394,6 +394,8 @@ failure. Inspect the settlement and report the count that did not apply.
 **Alert recipe:** tinted ground per token family (light token-100 bg + token-700 text; dark token-500/16% + token-300), radius 8, padding 12×14, 13.5, 16px stroke icon, bold lead sentence, plain-language body. Errors say what went wrong **and how to fix it** ("Execution failed — exit 137 (out of memory). Raise the agent's memory limit in Settings → Resources."). Warnings carry their action inline.
 **Toast recipe:** surface bg + border-strong + shadow-lg, radius 8, padding 10×16. Toasts confirm **completed verbs** and include the fact you'd check next ("Schedule created — next run Mon 09:00 UTC"); auto-dismiss ~5s; **never used for errors** (principle 18) — errors persist until acknowledged. Enforced in `composables/useNotification.js` (#1926): a `type: 'error'` notification does not start the dismiss timer and stays until the user closes it, so every toast host renders a dismiss control for it. A failure that belongs next to a control should not be a toast at all — use `InlineError`/`LoadFailed` above.
 
+**Shipped primitive:** `components/NotificationToast.vue` (#5578) draws the `useNotification` message; mount it, never a copy of its markup. The host passes the notification, listens for `@dismiss`, and sets only the height with a `bottom-*` class. It is drawn in solid status tints, not yet in the recipe's neutral surface; either way the ground is opaque, because the message floats over page text.
+
 ### Canvas design kit — the v-html twin (trinity-enterprise#537)
 
 An agent's canvas renders agent-authored `html` / `markdown` through
