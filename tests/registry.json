@@ -8483,6 +8483,17 @@
       "description": "Bearer A2A tasks/get and tasks/cancel answer only for the credential that started the task through A2A, through the real _dispatch_jsonrpc: the starter (key, JWT, agent key, shared user) reads and cancels its own (running and queued); a sibling agent key of the same owner, the owner's key, the owner signed in, a shared user, an admin and the system key get Task not found on get and cancel, with no terminate/queued-cancel/audit; the refusal is byte-identical to an unknown id; same-principal rows not triggered by a2a, rows with no starting user and a re-minted key are refused; the row _mint_a2a_execution writes is pollable by its caller only; AAuth still goes through execution_owned_by. Mutations: removing the gate turns 21 red, removing the triggered_by check turns 5 red."
     },
     {
+      "file": "unit/test_5581_image_env_on_recreate.py",
+      "feature": "#5581",
+      "added": "2027-01-02",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "A recreated agent's image facts (TRINITY_BASE_VERSION, PYTHON_VERSION, PYTHON_SHA256, GPG_KEY) are the running image's, never the replaced container's. Drives the real recreate, key rotation, cold start on image drift and rebuild of a missing container against a stand-in Docker daemon that merges the environment as Docker does; also a container already stale before the fix, and an image without the facts (none left). Variables set on purpose are carried, including TZ and PYTHONPATH set over an image default. Guard: every ENV the Dockerfile fills from a build ARG is in IMAGE_OWNED_ENV."
+    },
+    {
       "file": "unit/test_3813_rename_agent_name_env.py",
       "feature": "#3813",
       "added": "2026-10-20",
