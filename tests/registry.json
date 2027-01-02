@@ -1417,6 +1417,17 @@
       "description": "trinity-enterprise#1001: .env cannot set proxy/TLS-trust names (every runtime), the runtime's own endpoint names (that runtime only) or AGENT_RUNTIME; container-baseline values still apply; Claude settings env pinned by a root-owned managed-settings.d drop-in written from the container env; Codex -c endpoint pins and $CODEX_HOME/.env stripping; Gemini spawns carry every pin against the CLI's own fill-only .env loader; CLI-version guards."
     },
     {
+      "file": "unit/test_ent1772_gemini_own_dotenv.py",
+      "feature": "abilityai/trinity-enterprise#1772",
+      "added": "2027-01-02",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "A name a Gemini agent's .env may not set is not set by the CLI's own .env loader either. The root-owned system settings file lists exactly the refused names and the image installs it read-only; refused names leave ~/.gemini/.env before each chat and task spawn in every form the CLI's parser reads, with every other line, the file mode and a link's target untouched, nothing created when it is missing, and the turn refused (503) when it cannot be rewritten; a git configuration slot in ~/.env is handed over empty on Gemini only. The last test runs the pinned CLI through the runtime against a stand-in model and reads the environment of a hook and a shell tool (the gemini-real-binary workflow runs it, where a missing binary fails instead of skipping)."
+    },
+    {
       "file": "unit/test_3993_no_retry_max_turns.py",
       "feature": "#3993",
       "added": "2026-10-29",

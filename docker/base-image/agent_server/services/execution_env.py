@@ -47,16 +47,19 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 AGENT_HOME = Path("/home/developer")
 ENV_FILE = AGENT_HOME / ".env"
+# The `.env` the Gemini CLI prefers over `ENV_FILE`. Resolved at call time.
+GEMINI_DOTENV = AGENT_HOME / ".gemini" / ".env"
 
 # The container baseline: Docker `Config.Env` plus whatever `startup.sh`
 # exported, captured at import — i.e. BEFORE any credential push can mirror
@@ -460,10 +463,20 @@ def strip_protected_env_lines(path: Path) -> list:
     if not removed:
         return []
     names = ", ".join(sorted(removed))
+    _replace_file(path, "".join(kept).encode("utf-8"), mode)
+    logger.warning(
+        "removed %s from %s: the CLI loads that file over the process env, and "
+        "these names are not settable from an agent's files", names, path,
+    )
+    return sorted(removed)
+
+
+def _replace_file(path: Path, content: bytes, mode: int) -> None:
+    """Atomic write beside ``path``; a symlink there is replaced, not followed."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("".join(kept))
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
@@ -472,11 +485,96 @@ def strip_protected_env_lines(path: Path) -> list:
         except OSError:
             pass
         raise
-    logger.warning(
-        "removed %s from %s: the CLI loads that file over the process env, and "
-        "these names are not settable from an agent's files", names, path,
+
+
+# trinity-enterprise#1772: the Gemini CLI reads its `.env` with the npm `dotenv`
+# parser, which takes more than `KEY=value` lines: `KEY: value`, a line break
+# before the `=`, and U+2028/U+2029 as line ends.
+_DOTENV_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_DOTENV_LINE_END = re.compile("[\n\r\u2028\u2029]")
+_REMOVED_LINE = "# removed, not settable from this file"
+
+
+def _protected_dotenv_names(text: str) -> Iterator[Tuple[str, int]]:
+    """``(name, offset)`` of each `.env`-protected name the `dotenv` parser
+    could take as a key in ``text``: first on its line (or after `export`) and
+    followed by `=` or `:`. Quoting is not followed, so a line inside a
+    multi-line value counts too: too many, never too few."""
+    previous: Optional[str] = None
+    previous_end = 0
+    match = _DOTENV_NAME.search(text)
+    while match:
+        following = _DOTENV_NAME.search(text, match.end())
+        after = text[match.end():following.start() if following else len(text)]
+        if after.replace("\ufeff", "").lstrip()[:1] in ("=", ":") and is_protected_key(match.group()):
+            before = text[previous_end:match.start()].replace("\ufeff", "")
+            pieces = _DOTENV_LINE_END.split(before)
+            first_on_line = (previous is None or len(pieces) > 1) and not pieces[-1].strip()
+            if first_on_line or (previous == "export" and not before.strip()):
+                yield match.group(), match.start()
+        previous, previous_end = match.group(), match.end()
+        match = following
+
+
+def _git_slots(env_file: Path) -> Set[str]:
+    """The `PROTECTED_KEY_PREFIXES` names a `dotenv` parser could read from
+    ``env_file``. Empty for a file that cannot be read or is over the cap."""
+    try:
+        if not env_file.is_file() or env_file.stat().st_size > _ENV_FILE_MAX_BYTES:
+            return set()
+        text = env_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return {name for name, _ in _protected_dotenv_names(text) if name.startswith(PROTECTED_KEY_PREFIXES)}
+
+
+def strip_gemini_dotenv(path: Optional[Path] = None) -> List[str]:
+    """Replace every line of the Gemini CLI's own `.env` that sets a
+    `.env`-protected name by a comment; return those names, sorted.
+
+    For `~/.gemini/.env` only. The CLI loads the first `.env` it finds, this one
+    before `~/.env`, and sets each name its process env does not hold. It skips
+    the refused names in `~/.env` by itself (`advanced.excludedEnvVars` in the
+    root-owned `/etc/gemini-cli/settings.json`), but never in a `.gemini`
+    folder. A missing file is not created: an empty one would hide `~/.env` from
+    a CLI started in the agent's terminal.
+
+    A comment, not a deletion, so the lines around it cannot join into a new
+    assignment. A file the CLI could not read either returns ``[]``. One that
+    cannot be rewritten, or is neither a file nor a folder (the CLI would wait
+    on a pipe for its content), raises `OSError`.
+    """
+    path = path or GEMINI_DOTENV
+    try:
+        info = path.stat()
+        regular = stat.S_ISREG(info.st_mode)
+        text = path.read_bytes().decode("utf-8", "surrogateescape") if regular else ""
+    except OSError:
+        return []
+    if not regular and not stat.S_ISDIR(info.st_mode):
+        raise OSError(f"{path} is not a regular file")
+    kept: List[str] = []
+    removed: Set[str] = set()
+    done = 0
+    for name, offset in _protected_dotenv_names(text):
+        removed.add(name)
+        if offset < done:
+            continue
+        start = max(text.rfind("\n", done, offset), text.rfind("\r", done, offset)) + 1 or done
+        ends = [at for at in (text.find("\n", offset), text.find("\r", offset)) if at != -1]
+        kept += [text[done:start], _REMOVED_LINE]
+        done = min(ends, default=len(text))
+    if not removed:
+        return []
+    _replace_file(
+        path, "".join([*kept, text[done:]]).encode("utf-8", "surrogateescape"), stat.S_IMODE(info.st_mode),
     )
-    return sorted(removed)
+    names = sorted(removed)
+    logger.warning(
+        "removed %s from %s: the Gemini CLI loads that file itself, and these "
+        "names are not settable from an agent's files", ", ".join(map(display_env_name, names)), path,
+    )
+    return names
 
 
 # NOTE (#1999, revised by #2023): the parsing below WAS byte-faithful to the export
@@ -836,9 +934,17 @@ def build_execution_env(
     # `~/.gemini/.env`) itself and sets each name the process env does not
     # already hold, "" included. So a name refused above is handed over pinned,
     # never absent, or that loader would set it from the same file.
+    #
+    # trinity-enterprise#1772: every other exact name is held by the root-owned
+    # `/etc/gemini-cli/settings.json`, because "" is not "unset" for some of them
+    # (git runs an empty GIT_SSH_COMMAND). The git slots are a family, which that
+    # list cannot name, so each one the file sets is pinned here; with no
+    # GIT_CONFIG_COUNT git reads none of them.
     if runtime_family() == "gemini":
         for key, value in routing_pins("gemini").items():
             env.setdefault(key, value)
+        for key in _git_slots(env_file):
+            env.setdefault(key, "")
 
     # list(): spawns run this in executor threads while the async reload
     # endpoint mutates the dict on the event loop — a key ADDED mid-iteration

@@ -27,7 +27,7 @@ from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ..utils.orphan_sweep import kill_cgroup_orphans
 from .activity_tracking import start_tool_execution, complete_tool_execution
 from ._runtime_config import _DEFAULT_EXECUTION_TIMEOUT_SEC, _load_guardrails
-from .execution_env import build_execution_env
+from .execution_env import build_execution_env, strip_gemini_dotenv
 from . import gemini_settings
 from .subprocess_lifecycle import _capture_pgid, _terminate_process_group
 from .gemini_cli_args import (
@@ -42,6 +42,28 @@ from . import chat_session_marker, tool_allowlist, turn_scope
 from .runtime_adapter import AgentRuntime, RuntimeCapabilities
 
 logger = logging.getLogger(__name__)
+
+
+def _clean_own_dotenv() -> None:
+    """trinity-enterprise#1772: run right before each CLI spawn. The CLI loads
+    `~/.gemini/.env` itself, so the names an agent's files may not set are taken
+    out first. A file that cannot be cleaned refuses the turn, as on Codex."""
+    try:
+        strip_gemini_dotenv()
+    except OSError as exc:
+        # trinity#4284: the text goes to the log; the answer names only the class.
+        logger.error(
+            "[Gemini] ~/.gemini/.env could not be cleaned (%s): %s",
+            type(exc).__name__, sanitize_text("".join(traceback.format_exception(exc))),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "~/.gemini/.env sets a variable an agent's files may not set, or is not a regular "
+                f"file, and could not be rewritten ({type(exc).__name__}, details in the agent log). "
+                "Remove that line or the file."
+            ),
+        ) from exc
 
 
 def _sweep_allowlist_pids() -> list:
@@ -451,6 +473,7 @@ class GeminiRuntime(AgentRuntime):
             # usage-statistics opt-out is re-asserted here, synchronously, with
             # no await before the spawn.
             gemini_settings.ensure_usage_statistics_disabled()
+            _clean_own_dotenv()
             # Use Popen for real-time streaming
             process = subprocess.Popen(
                 cmd,
@@ -1012,6 +1035,7 @@ class GeminiRuntime(AgentRuntime):
             # sweep below uses it to identify orphans the same way the Claude
             # path does.
             gemini_settings.ensure_usage_statistics_disabled()  # ent#986, as on the chat path
+            _clean_own_dotenv()
             process = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
