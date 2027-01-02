@@ -4,8 +4,9 @@ Unit tests for the ninth ``needs_recreation`` predicate
 ``check_base_image_matches`` (services/agent_service/helpers.py) and
 source-pins for its wiring in ``start_agent_internal``
 (services/agent_service/lifecycle.py) — cold-start gate, lazy evaluation,
-ephemeral exclusion, #1560 ordering — plus the recreate-race hardening and
-version-label refresh in ``recreate_container_with_updated_config``.
+ephemeral exclusion, #1560 ordering — plus the recreate-race hardening in
+``recreate_container_with_updated_config``. That a recreated container reports
+the new image's version is driven in ``test_5477_image_labels_on_recreate.py``.
 
 Related issue: https://github.com/abilityai/trinity/issues/1809
 """
@@ -178,13 +179,6 @@ class TestLifecycleWiring:
         # The mechanism that makes any recreate adopt the fresh image.
         src = _src("services/agent_service/lifecycle.py")
         assert 'old_config.get("Image", "trinity-agent-base:latest")' in src
-
-    def test_recreate_refreshes_the_base_image_version_label(self):
-        src = _src("services/agent_service/lifecycle.py")
-        assert 'labels["trinity.base-image-version"]' in src, (
-            "AgentStatus readers prefer the container label — without a refresh "
-            "the UI reports the OLD version while running the NEW image"
-        )
 
     def test_recreate_race_remove_tolerates_not_found(self):
         src = _src("services/agent_service/lifecycle.py")

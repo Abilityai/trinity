@@ -25,7 +25,8 @@ from services.docker_service import (
 )
 from services.docker_utils import (
     container_stop, container_remove, container_start, container_reload,
-    volume_get, volume_create, containers_run, image_get, container_stop,
+    volume_get, volume_create, containers_run, container_stop,
+    image_get,  # not called here since #5477; test doubles patch it on this module
     agent_volume_labels
 )
 from services.agent_service.helpers import validate_base_image
@@ -1193,6 +1194,18 @@ def _apply_git_env_from_db(
         env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
+# #5477: the labels the base image sets about itself (docker/base-image/Dockerfile).
+# A label passed at creation hides the image's label of the same name, so these
+# are never passed: Docker copies them from the image it creates the container
+# from. tests/unit/test_5477_image_labels_on_recreate.py holds the list to the
+# Dockerfile.
+IMAGE_OWNED_LABELS = (
+    "trinity.base-image-version",
+    "trinity.claude-code-version",
+    "trinity.opencode-model-source",
+)
+
+
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def recreate_container_with_updated_config(
     agent_name: str,
@@ -1289,7 +1302,15 @@ async def recreate_container_with_updated_config(
     # SEC-172: Validate image on container recreation (defense in depth)
     validate_base_image(image)
     env_vars = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in old_config.get("Env", []) if "=" in e}
-    labels = old_config.get("Labels", {})
+    # #5477: the old container's labels, less the ones that describe the image it
+    # ran. Carried forward, those would report the old image for good (#1809 was
+    # the same fault for the version label alone). Dropped, not refreshed from a
+    # lookup: the tag can move between a lookup and the run, and a label the new
+    # image does not set must end up absent.
+    labels = {
+        k: v for k, v in (old_config.get("Labels") or {}).items()
+        if k not in IMAGE_OWNED_LABELS
+    }
 
     # #1098: redirect scratch (pip/npm/build) off the 100 MB noexec /tmp tmpfs
     # onto the disk-backed home volume. setdefault so a template/user-set TMPDIR
@@ -1460,22 +1481,6 @@ async def recreate_container_with_updated_config(
 
     # Update label to reflect current setting
     labels["trinity.full-capabilities"] = str(full_capabilities).lower()
-
-    # #1809: refresh the base-image version label from the image this recreate
-    # will actually run. Labels are carried forward verbatim from the old
-    # container, and every AgentStatus reader prefers the container label over
-    # an image lookup — so without this an image-drift recreate runs the NEW
-    # image while the UI keeps reporting the OLD version. Best-effort: an
-    # unreadable image keeps the carried-forward label, never blocks recreate.
-    try:
-        _new_image_ver = ((await image_get(image)).labels or {}).get("trinity.base-image-version")
-        if _new_image_ver:
-            labels["trinity.base-image-version"] = _new_image_ver
-    except Exception as e:
-        logger.warning(
-            f"Could not refresh trinity.base-image-version label for {agent_name} "
-            f"({type(e).__name__}: {e}) — keeping the carried-forward value"
-        )
 
     # Stop and remove old container
     try:
