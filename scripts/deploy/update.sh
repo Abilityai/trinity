@@ -864,6 +864,23 @@ $(printf '%s\n' "$dirty" | sed 's/^/     /')
     fi
 }
 
+# sqlite or postgresql: what the release being returned to runs on. Read from what it
+# was started with, because the backend is often down by now and the checkout has moved
+# on. DATABASE_URL decides when it is set, even empty; else that release's own default.
+previous_database() {
+    local url="" compose
+    if [ -n "${DATABASE_URL+x}" ]; then
+        url="$DATABASE_URL"
+    elif grep -qE '^[[:space:]]*(export[[:space:]]+)?DATABASE_URL=' "$ROOT/.env" 2>/dev/null; then
+        url="$(env_value DATABASE_URL)"
+    else
+        compose="$(g show "$PREV_SHA:${COMPOSE_FILES[1]:-docker-compose.yml}" 2>/dev/null || true)"
+        # shellcheck disable=SC2016  # the compose file's own ${...}, not an expansion
+        if grep -qF 'DATABASE_URL=${DATABASE_URL-postgresql' <<<"$compose"; then url=postgresql; fi
+    fi
+    case "$url" in ""|sqlite*) echo sqlite ;; *) echo postgresql ;; esac
+}
+
 # The schema moved (or could not be read), so the previous code may not run on
 # the database as it now is. Rolling the code back alone would hand the old
 # release a schema it does not know — refuse, name the backup, print the steps.
@@ -894,13 +911,11 @@ refuse_code_only_rollback() {
         printf '   1. Stop the writers:\n'
         printf '        %s stop backend scheduler\n' "$dcmd"
         printf '   2. Restore the copy (in a one-off backend container with the same /data mount):\n'
-        case "$b" in
-            *.dump)
-                # Empty the schema first: --clean drops only what the dump holds, so tables from
-                # the newer migrations would survive while alembic_version goes back, and the next
-                # update's CREATE TABLE crash-loops the backend. Enterprise tables live here too.
-                printf '        %s run --rm --no-deps --entrypoint sh backend -c \\\n' "$dcmd"
-                printf "          'U=\"\$(echo \"\$DATABASE_URL\" | sed -E \"s#^postgresql[+][a-z0-9]+://#postgresql://#\")\" && psql -X -v ON_ERROR_STOP=1 -d \"\$U\" -c \"DROP SCHEMA public CASCADE; CREATE SCHEMA public;\" && pg_restore --no-owner --dbname \"\$U\" %s'\n" "$b"
+        case "${BACKUP_PATH:-$(previous_database)}" in
+            *.dump|postgresql)
+                # update-db.py empties the schema, restores, and exits 0 only when that is complete.
+                printf '        %s run --rm --no-deps -T --entrypoint python backend \\\n' "$dcmd"
+                printf '          - restore %s < scripts/deploy/update-db.py\n' "$b"
                 printf '      (keep your own pg_dump of the current database first if you may need it)\n'
                 ;;
             *)

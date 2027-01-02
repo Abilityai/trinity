@@ -44,7 +44,7 @@ If verification fails it prints `./scripts/deploy/update.sh --rollback` (and off
 
 Three things to know about a rollback:
 
-- **On the bundled PostgreSQL, the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1.** The restore is complete; go on with `--rollback --db-restored`. This is a known issue.
+- **On v1.1.2 and earlier with the bundled PostgreSQL, the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1.** When that is the only error, the restore is complete; go on with `--rollback --db-restored`. Later releases end a complete restore with exit code 0, and any other exit code means it failed.
 - **A rollback recreates no agent.** An agent that was restarted after the update keeps the newer image until its next stop and start.
 - **An update is carried out by the script of the version you are leaving**, so a fix to the update itself takes effect from the following update on. One case matters when updating to v1.1.0: on an install started with plain `./scripts/deploy/start.sh` (the development compose file), the update is applied and then ends with *The update did not verify* and advice to roll back, because the older script does not accept the development server's page. Do not roll back for that message alone when the line above it says the page `references no hashed /assets/ bundle`. Check the running backend instead: `docker exec trinity-backend printenv VERSION` starts with the new version after a good update.
 
