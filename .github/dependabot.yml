@@ -10,6 +10,21 @@ version: 2
 # (see #1341): let it merge to main as a security fix and it reaches dev on the
 # next release back-merge, or cherry-pick the bump into a dev PR if urgent.
 # Only *version* updates honor the per-entry `target-branch: dev` below.
+#
+# How updates arrive (one sitting a week, Monday 05:00 UTC):
+#   - version updates, patch and minor: ONE grouped PR per entry against `dev`
+#     (GitHub Actions, npm across all four packages, the backend's general
+#     group, the agent image, Docker base images). The backend's coupled sets
+#     keep their own PRs, see that entry.
+#   - version updates, major: one PR per dependency, never inside a group
+#     (the backend's coupled sets excepted: they move together at any level).
+#   - security updates: grouped against `main` by the security-only entries
+#     at the end (npm; the backend's pip manifests; the agent image apart).
+#     An entry that sets `target-branch` has none of its options applied to
+#     security updates (options reference, `target-branch`), which is why they
+#     used to arrive one PR per package and per directory.
+#   - `schedule` (and the Monday 05:00 UTC above) covers VERSION updates only.
+#     A security PR opens when the alert lands, on any day.
 updates:
   # GitHub Actions: catch new SHAs for already-pinned third-party actions and
   # flag CVEs in first-party actions. Weekly cadence — security PRs from
@@ -19,24 +34,40 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+      day: monday
+      time: "05:00"
     labels:
       - dependencies
       - github-actions
     groups:
-      # One PR per week for all action bumps, not one PR per action (#1243).
+      # One PR per week for all patch and minor action bumps, not one PR per
+      # action (#1243). A major arrives as its own PR.
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - patch
+          - minor
 
-  # Frontend (Vite + Vue): catches Vue / Vite / Chart.js / DOMPurify CVEs.
+  # npm, every package in one entry: the frontend (Vite + Vue: Vue / Vite /
+  # Chart.js / DOMPurify), the MCP server, the helper MCP server (not covered
+  # before) and the git-sync test harness (#1243). One entry with `directories`
+  # so the week's patch and minor bumps are one PR for the ecosystem instead
+  # of one per package directory. A major arrives as its own PR.
   - package-ecosystem: npm
-    directory: /src/frontend
+    directories:
+      - /src/frontend
+      - /src/mcp-server
+      - /src/helper-mcp
+      - /tests/git_sync
     target-branch: dev
     schedule:
       interval: weekly
+      day: monday
+      time: "05:00"
     labels:
       - dependencies
-      - frontend
+      - javascript
     groups:
       patch-and-minor:
         update-types:
@@ -53,11 +84,15 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+      day: monday
+      time: "05:00"
     labels:
       - dependencies
       - backend
     groups:
       # Sets that must move together (src/backend/requirements.txt says why).
+      # They stay out of the weekly general group on purpose: one red bump in
+      # it would hold every other bump (tests/unit/test_ent1124_image_pin_manifest.py).
       crypto-grpc:
         patterns: ["cryptography", "grpcio"]
       opentelemetry:
@@ -116,39 +151,11 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+      day: monday
+      time: "05:00"
     labels:
       - dependencies
       - docker
-    groups:
-      patch-and-minor:
-        update-types:
-          - patch
-          - minor
-
-  # MCP server (TypeScript).
-  - package-ecosystem: npm
-    directory: /src/mcp-server
-    target-branch: dev
-    schedule:
-      interval: weekly
-    labels:
-      - dependencies
-      - mcp-server
-    groups:
-      patch-and-minor:
-        update-types:
-          - patch
-          - minor
-
-  # git-sync test harness (#1243): previously uncovered, which left esbuild CVEs
-  # here (alert #152) only reachable via security updates against main.
-  - package-ecosystem: npm
-    directory: /tests/git_sync
-    target-branch: dev
-    schedule:
-      interval: weekly
-    labels:
-      - dependencies
     groups:
       patch-and-minor:
         update-types:
@@ -168,6 +175,8 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+      day: monday
+      time: "05:00"
     labels:
       - dependencies
       - docker
@@ -199,3 +208,81 @@ updates:
       docker-base-images:
         patterns:
           - "*"
+
+  # ---------------------------------------------------------------------------
+  # Security updates only. No `target-branch` (they always open against the
+  # default branch) and `open-pull-requests-limit: 0`, which switches version
+  # updates off for the entry and leaves security updates on (Dependabot docs,
+  # "Customizing Dependabot security PRs"). Patch and minor fixes of one
+  # ecosystem arrive as one PR; a major fix arrives alone.
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: npm
+    directories:
+      - /src/frontend
+      - /src/mcp-server
+      - /src/helper-mcp
+      - /tests/git_sync
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+      - javascript
+    groups:
+      security-patch-and-minor:
+        applies-to: security-updates
+        update-types:
+          - patch
+          - minor
+
+  - package-ecosystem: pip
+    directories:
+      - /src/backend
+      - /docker/scheduler
+      - /tests
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+      - python
+    groups:
+      security-patch-and-minor:
+        applies-to: security-updates
+        update-types:
+          - patch
+          - minor
+        # The same list the backend entry's version-update `patch-and-minor`
+        # excludes: the coupled sets, the payments set, the packages
+        # tests/requirements-test.txt pins exactly, and the capped ones. None of
+        # them can move one package at a time (#5185: opentelemetry-api alone
+        # could not install), so each arrives alone instead of holding every
+        # other pip security fix red (tests/unit/test_ent1124_image_pin_manifest.py).
+        exclude-patterns: ["python-multipart", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
+                           "numpy", "tokenizers", "huggingface-hub", "payments-py", "a2a-sdk", "mcp",
+                           "python-socketio", "pyjwt", "jsonschema", "websocket-client",
+                           "helicone-helpers", "black", "mkdocs", "mkdocs-material", "mkdocstrings",
+                           "mike", "pytest-asyncio", "fastapi", "sqlalchemy", "apscheduler"]
+
+  # The agent image apart, as on the version-update side: its fixes are their
+  # own PR, never mixed into the backend's.
+  - package-ecosystem: pip
+    directory: /docker/base-image
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+      - docker
+    groups:
+      security-patch-and-minor:
+        applies-to: security-updates
+        update-types:
+          - patch
+          - minor

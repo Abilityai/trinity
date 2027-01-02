@@ -40,6 +40,7 @@ installs from ``tests/requirements-test.txt`` and skip when they are absent.
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.metadata as md
 import importlib.util
 import re
@@ -233,6 +234,22 @@ def _backend_pip_entry() -> dict:
     return entries[0]
 
 
+def _security_pip_entries() -> list[dict]:
+    """The security-only pip entries: no target-branch, version updates off."""
+    config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+    return [
+        entry
+        for entry in config["updates"]
+        if entry.get("package-ecosystem") == "pip"
+        and "target-branch" not in entry
+        and entry.get("open-pull-requests-limit") == 0
+    ]
+
+
+def _dirs(entry: dict) -> list[str]:
+    return list(entry.get("directories") or [entry.get("directory")])
+
+
 def _payments_transitive_pins() -> tuple[str, ...]:
     path = Path(__file__).with_name("test_ent679_payments_pin_parity.py")
     spec = importlib.util.spec_from_file_location(
@@ -399,6 +416,53 @@ def test_dependabot_reads_the_manifest_and_groups_the_coupled_sets():
     assert not outside, (
         f"ignore rules may only hold the payments set inside payments-py's own bounds; "
         f"these are outside it: {outside}"
+    )
+
+
+def test_the_security_group_excludes_what_the_version_group_excludes():
+    """Security updates open against main and ignore the backend entry's groups
+    (they set target-branch), so the security-only entry has its own group, and
+    a coupled set inside it would turn the grouped PR red and hold every other
+    pip security fix with it (#5185: opentelemetry-api alone could not install).
+    """
+    backend = _backend_pip_entry()
+    manifest_dir = backend["directory"]
+    covering = [e for e in _security_pip_entries() if manifest_dir in _dirs(e)]
+    assert len(covering) == 1, (
+        f"expected exactly one security-only pip entry (no target-branch, "
+        f"open-pull-requests-limit: 0) covering {manifest_dir}, found {len(covering)}"
+    )
+    entry = covering[0]
+    assert "/docker/scheduler" in _dirs(entry), (
+        "the backend's security entry must cover /docker/scheduler: its APScheduler pin "
+        "has to equal the backend's, so a fix to one is read beside the other"
+    )
+    assert "/docker/base-image" not in _dirs(entry), (
+        "the agent image is kept apart from the backend's security PR, as on the "
+        "version-update side"
+    )
+    groups = [
+        g for g in (entry.get("groups") or {}).values()
+        if g.get("applies-to") == "security-updates"
+    ]
+    assert len(groups) == 1, "the backend's security entry needs one security-updates group"
+    excluded = groups[0].get("exclude-patterns") or []
+
+    coupled = {
+        _canon(p)
+        for name, g in (backend.get("groups") or {}).items()
+        if name != "patch-and-minor"
+        for p in g.get("patterns") or []
+    }
+    coupled |= {_canon(p) for p in SINGLE_PACKAGE_PRS}
+    coupled |= {n for n in _manifest_pins() if _requirements_pin(n) is not None}
+    loose = sorted(
+        n for n in coupled
+        if not any(fnmatch.fnmatch(n, _canon(p)) for p in excluded)
+    )
+    assert not loose, (
+        f"the pip security group does not exclude {loose}: each cannot move one package "
+        "at a time, and inside the grouped PR it would hold every other security fix red"
     )
 
 
