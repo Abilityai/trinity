@@ -360,18 +360,6 @@ def _get_default_resource(key: str) -> str:
     return defaults.get(key, "2" if key == "cpu" else "4g")
 
 
-def get_platform_version() -> str:
-    """Get the current Trinity platform version from VERSION file."""
-    version_paths = [
-        Path("/app/VERSION"),  # In container
-        Path(__file__).parent.parent.parent.parent.parent / "VERSION",  # Development
-    ]
-    for version_path in version_paths:
-        if version_path.exists():
-            return version_path.read_text().strip()
-    return "unknown"
-
-
 # ===========================================================================
 # create_agent_internal phase-helpers (#1484)
 #
@@ -3400,6 +3388,8 @@ async def _create_agent_container(
     # - Always drop ALL caps, then add back only what's needed
     # - Always apply AppArmor profile
     # - Always apply noexec,nosuid to /tmp
+    # #5477: nothing here describes the image. Docker copies the image's own
+    # labels (lifecycle.IMAGE_OWNED_LABELS) unless one is passed.
     container_labels = {
         'trinity.platform': 'agent',
         'trinity.agent-name': config.name,
@@ -3410,7 +3400,6 @@ async def _create_agent_container(
         'trinity.template': config.template or '',
         'trinity.agent-runtime': config.runtime or 'claude-code',
         'trinity.full-capabilities': str(full_capabilities).lower(),
-        'trinity.base-image-version': get_platform_version(),
         # trinity-enterprise#1007: the effective create-time kind (#705), read
         # back on AgentStatus.kind and /info. Nothing else persists it.
         'trinity.kind': config.kind or 'agent',
