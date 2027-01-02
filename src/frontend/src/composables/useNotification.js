@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 
 /**
- * Toast notifications.
+ * Toast notifications. Drawn by `components/NotificationToast.vue`.
  *
  * #1926 (design-system principle 18): **toasts announce completed verbs, not
  * failures.** A 3-second auto-dismissing error is a failure the user is likely

@@ -12,21 +12,7 @@
        avatar (32px, 16px overhang) room without clipping or an h-scrollbar. -->
   <div class="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-4">
     <!-- Notification Toast — bottom-right, clear of Create Agent and the view switch (#1953, as AgentDetail.vue). -->
-    <div v-if="notification"
-      :class="[
-        'fixed bottom-24 right-6 z-50 px-4 py-3 rounded-lg shadow-lg transition-all duration-300',
-        notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900/50 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300' : 'bg-status-danger-100 dark:bg-status-danger-900/50 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
-      ]"
-    >
-      <span>{{ notification.message }}</span>
-      <button
-        v-if="notification.type === 'error'"
-        type="button"
-        class="ml-3 font-medium opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded"
-        aria-label="Dismiss notification"
-        @click="dismissNotification"
-      >✕</button>
-    </div>
+    <NotificationToast :notification="notification" class="bottom-24" @dismiss="dismissNotification" />
 
     <!-- Filter toolbar (name / status / sort — tag + owner filters live in the
          chassis header and apply to all three views) -->
@@ -878,6 +864,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { formatCostCompact } from '../composables/useFormatters'
 import { useNotification } from '../composables/useNotification'
+import NotificationToast from './NotificationToast.vue'
 import { useAgentsStore } from '../stores/agents'
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { isStrict, toggleMessage } from '../utils/toolAccess'

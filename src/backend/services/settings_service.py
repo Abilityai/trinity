@@ -1154,7 +1154,8 @@ def apply_opencode_provider_env(env_vars: dict, runtime, agent_name=None) -> Non
     ``env_vars``: a Claude agent's container env is byte-identical with or
     without this feature, and must not grow a second provider's key.
 
-    trinity-enterprise#1385: also the agent owner's own provider address
+    trinity-enterprise#1385: also the agent owner's own provider address, or
+    the account of a built-in provider (trinity-enterprise#1914)
     (``agent_opencode_provider_service``), the only place an OpenCode agent's
     provider address comes from, since its ``.env`` cannot set one.
     ``agent_name`` defaults to the env's ``AGENT_NAME``.

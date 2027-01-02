@@ -8,6 +8,12 @@ uses my own provider": a provider id and the address of its OpenAI-compatible
 endpoint, stored on the agent's ownership row and written into the container
 environment at create and recreate as ``OPENCODE_PROVIDER_<ID>_BASE_URL``.
 
+Or (trinity-enterprise#1914) one of the providers built into OpenCode and the
+account, project, region or instance to use there: ``{"id", "settings"}`` in
+the same column, written as one ``OPENCODE_PROVIDER_<ID>_<FIELD>`` per field.
+On a turn that uses such a provider the agent server takes these from the
+container only, never from the agent's files.
+
 * **Who.** The owner or an admin, as a person (the router's
   ``OwnedAgentByName`` + ``require_person``). The agent's own key cannot set
   the setting that decides where its own calls go.
@@ -26,6 +32,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 from database import db
 
@@ -52,9 +59,65 @@ _ENV_PREFIX = "OPENCODE_PROVIDER_"
 #: (``OPENCODE_PROVIDER_<ID>_BASE_URL`` / ``_NPM``, ``OPENCODE_OLLAMA_BASE_URL``).
 #: The backend is their only writer, here; a recreate removes every one before
 #: writing the agent's current setting, so a cleared or changed provider stops
-#: applying.
+#: applying. The names of a built-in provider's account fields
+#: (``_ACCOUNT_NAMES``) are written and removed the same way.
 _ADDRESS_NAME_RE = re.compile(r"OPENCODE_PROVIDER_[A-Za-z0-9][A-Za-z0-9._-]*_(?:BASE_URL|NPM)")
 _OLLAMA_ALIAS = "OPENCODE_OLLAMA_BASE_URL"
+
+
+class AccountField(NamedTuple):
+    """One value the owner enters for a built-in provider."""
+
+    name: str
+    label: str
+    placeholder: str
+    required: bool = True
+    #: Checked as an address; every other value against ``_ACCOUNT_VALUE_RE``.
+    is_address: bool = False
+
+
+class AccountProvider(NamedTuple):
+    label: str
+    #: What the agent's own `.env` holds for it, as the settings page says it.
+    credentials: str
+    fields: tuple[AccountField, ...]
+
+
+_VERTEX_FIELDS = (
+    AccountField("project", "Project", "my-project"),
+    AccountField("location", "Location", "europe-west1", required=False),
+)
+_AZURE_FIELDS = (AccountField("resource", "Resource name", "my-resource"),)
+
+#: The built-in providers whose account the owner can set, and the values each
+#: takes (trinity-enterprise#1914). The settings page draws its form from this.
+#: The agent image's half, the variables OpenCode reads for each field, is
+#: ``opencode_provider.BUILTIN_ACCOUNTS`` (a test compares the two).
+ACCOUNT_PROVIDERS: dict[str, AccountProvider] = {
+    "azure": AccountProvider("Azure", "AZURE_API_KEY", _AZURE_FIELDS),
+    "azure-cognitive-services": AccountProvider(
+        "Azure Cognitive Services", "AZURE_COGNITIVE_SERVICES_API_KEY", _AZURE_FIELDS),
+    "amazon-bedrock": AccountProvider(
+        "Amazon Bedrock", "AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",
+        (AccountField("region", "Region", "eu-central-1"),)),
+    "google-vertex": AccountProvider("Google Vertex AI", "GOOGLE_APPLICATION_CREDENTIALS", _VERTEX_FIELDS),
+    "google-vertex-anthropic": AccountProvider(
+        "Google Vertex AI (Anthropic)", "GOOGLE_APPLICATION_CREDENTIALS", _VERTEX_FIELDS),
+    "snowflake-cortex": AccountProvider(
+        "Snowflake Cortex", "SNOWFLAKE_CORTEX_PAT", (AccountField("account", "Account", "myorg-myaccount"),)),
+    "cloudflare-ai-gateway": AccountProvider(
+        "Cloudflare AI Gateway", "CLOUDFLARE_API_TOKEN",
+        (AccountField("account", "Account ID", "0123456789abcdef"),
+         AccountField("gateway", "Gateway ID", "my-gateway"))),
+    "gitlab": AccountProvider(
+        "GitLab Duo", "GITLAB_TOKEN",
+        (AccountField("instance_url", "Instance address", "https://gitlab.example.com", is_address=True),
+         AccountField("ai_gateway_url", "AI gateway address", "https://gateway.example.com",
+                      required=False, is_address=True))),
+}
+
+#: An account, project, region or gateway id: one plain word.
+_ACCOUNT_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 class OpenCodeProviderRefused(ValueError):
@@ -77,18 +140,87 @@ def key_env_name(provider_id: str) -> str:
     return f"{_ENV_PREFIX}{provider_id.upper()}_API_KEY"
 
 
+def account_env_name(provider_id: str, field: str) -> str:
+    """``("amazon-bedrock", "region")`` -> ``OPENCODE_PROVIDER_AMAZON_BEDROCK_REGION``."""
+    return f"{_ENV_PREFIX}{provider_id.upper().replace('-', '_')}_{field.upper()}"
+
+
+_ACCOUNT_NAMES = frozenset(
+    account_env_name(pid, field.name) for pid, account in ACCOUNT_PROVIDERS.items() for field in account.fields)
+
+
 def is_address_name(name: str) -> bool:
-    return name == _OLLAMA_ALIAS or bool(_ADDRESS_NAME_RE.fullmatch(name))
+    """Is ``name`` one this setting writes: an address, or a built-in
+    provider's account field?"""
+    return name == _OLLAMA_ALIAS or name in _ACCOUNT_NAMES or bool(_ADDRESS_NAME_RE.fullmatch(name))
 
 
-def validate(provider_id: object, base_url: object) -> dict[str, str]:
-    """``{"id", "base_url"}`` as it is stored, or :class:`OpenCodeProviderRefused`.
+def builtin_providers() -> list[dict[str, Any]]:
+    """:data:`ACCOUNT_PROVIDERS` as the settings page reads it."""
+    return [
+        {
+            "id": pid, "label": account.label, "credentials": account.credentials,
+            "fields": [{"name": f.name, "label": f.label, "placeholder": f.placeholder, "required": f.required}
+                       for f in account.fields],
+        }
+        for pid, account in ACCOUNT_PROVIDERS.items()
+    ]
+
+
+def _address(value: object, field: str, example: str | None = None) -> str:
+    """An address checked for shape. Not contacted. A ``${NAME}`` in it is
+    refused: OpenCode would fill it from the agent's environment. ``example`` is
+    the address a refusal shows, when the field has its own."""
+    try:
+        text = value if isinstance(value, str) else ""
+        root: str = (model_source_service.endpoint_root(text, example) if example
+                     else model_source_service.endpoint_root(text))
+    except model_source_service.ModelSourceRefused as exc:
+        raise OpenCodeProviderRefused(field, exc.message) from exc
+    if "${" in root:
+        raise OpenCodeProviderRefused(field, "Write the whole address, with no ${...} placeholder in it.")
+    return root
+
+
+def _validate_account(pid: str, settings: Mapping[str, str]) -> dict[str, Any]:
+    """``{"id", "settings"}`` for a provider in :data:`ACCOUNT_PROVIDERS`."""
+    account = ACCOUNT_PROVIDERS.get(pid)
+    if account is None:
+        raise OpenCodeProviderRefused(
+            "id", "Pick one of these providers: " + ", ".join(ACCOUNT_PROVIDERS)
+            + ". For any other, enter the address of its OpenAI-compatible endpoint.")
+    if set(settings) - {field.name for field in account.fields}:
+        raise OpenCodeProviderRefused(
+            "id", f"{account.label} takes only: {', '.join(field.name for field in account.fields)}.")
+    checked = {}
+    for field in account.fields:
+        value = settings.get(field.name, "").strip()
+        if not value and not field.required:
+            continue
+        if field.is_address:
+            checked[field.name] = _address(value, field.name, field.placeholder)
+        elif _ACCOUNT_VALUE_RE.fullmatch(value):
+            checked[field.name] = value
+        else:
+            raise OpenCodeProviderRefused(
+                field.name, f"Write the {field.label[0].lower()}{field.label[1:]} on its own, in letters, digits, "
+                            f"'-', '_' or '.' (at most 128), for example '{field.placeholder}'.")
+    return {"id": pid, "settings": checked}
+
+
+def validate(
+    provider_id: object, base_url: object = None, settings: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """``{"id", "base_url"}`` or, with ``settings``, ``{"id", "settings"}`` as it
+    is stored, or :class:`OpenCodeProviderRefused`.
 
     The address is checked for shape only, as the setup step checks a local
     endpoint's address; it is not contacted, because the agent's container, not
     the backend, is what has to reach it.
     """
     pid = provider_id.strip() if isinstance(provider_id, str) else ""
+    if settings is not None:
+        return _validate_account(pid, settings)
     if not PROVIDER_ID_RE.fullmatch(pid):
         raise OpenCodeProviderRefused(
             "id",
@@ -101,21 +233,29 @@ def validate(provider_id: object, base_url: object) -> dict[str, str]:
             f"'{pid}' is a provider Trinity sets up itself, so it can't be your own. "
             "Pick another name, for example 'lmstudio' or 'mylab'.",
         )
-    try:
-        root = model_source_service.endpoint_root(base_url if isinstance(base_url, str) else "")
-    except model_source_service.ModelSourceRefused as exc:
-        raise OpenCodeProviderRefused("base_url", exc.message) from exc
-    return {"id": pid, "base_url": root}
+    return {"id": pid, "base_url": _address(base_url, "base_url")}
 
 
-def get(agent_name: str) -> dict[str, str] | None:
+def get(agent_name: str) -> dict[str, Any] | None:
     return db.get_agent_opencode_provider(agent_name)
 
 
+def _provider_env(provider: Mapping[str, Any] | None) -> dict[str, str]:
+    """The container env a stored provider stands for. An account field the list
+    does not have (any more) stands for nothing."""
+    if not provider:
+        return {}
+    if "settings" not in provider:
+        return {env_name(provider["id"]): provider["base_url"]}
+    named = {account_env_name(provider["id"], field): value for field, value in provider["settings"].items()}
+    return {name: value for name, value in named.items() if name in _ACCOUNT_NAMES}
+
+
 def container_env(agent_name: str | None) -> dict[str, str]:
-    """The container env the agent's own provider adds: one address name, or
-    nothing. A read that fails adds nothing, so the agent's turns on that
-    provider are refused by name rather than sent anywhere else."""
+    """The container env the agent's own provider adds: one address name, the
+    names of its account fields, or nothing. A read that fails adds nothing, so
+    the agent's turns on that provider are refused by name rather than sent
+    anywhere else."""
     if not agent_name:
         return {}
     try:
@@ -123,13 +263,11 @@ def container_env(agent_name: str | None) -> dict[str, str]:
     except Exception:
         logger.warning("[OpenCode] could not read %s's own provider", agent_name, exc_info=True)
         return {}
-    if not provider:
-        return {}
-    return {env_name(provider["id"]): provider["base_url"]}
+    return _provider_env(provider)
 
 
 def apply_container_env(env_vars: dict[str, str], agent_name: str | None) -> None:
-    """Replace every address name in ``env_vars`` with the agent's setting."""
+    """Replace every name this setting writes in ``env_vars`` with the agent's setting."""
     for name in [key for key in env_vars if is_address_name(key)]:
         del env_vars[name]
     env_vars.update(container_env(agent_name))
@@ -142,6 +280,5 @@ def container_env_matches(env: Mapping[str, str], agent_name: str | None) -> boo
         provider = db.get_agent_opencode_provider(agent_name) if agent_name else None
     except Exception:  # noqa: BLE001
         return True
-    expected = {env_name(provider["id"]): provider["base_url"]} if provider else {}
     actual = {key: value for key, value in env.items() if is_address_name(key)}
-    return actual == expected
+    return actual == _provider_env(provider)
