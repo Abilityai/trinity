@@ -22,8 +22,7 @@
       <span v-else-if="!provider" class="text-sm text-gray-600 dark:text-gray-400" data-testid="own-provider-none">None</span>
       <span
         v-else
-        class="min-w-0 max-w-full truncate font-mono text-[12.5px] text-gray-900 dark:text-gray-100"
-        :title="summary"
+        class="min-w-0 max-w-full break-words font-mono text-[12.5px] text-gray-900 dark:text-gray-100"
         data-testid="own-provider-value"
       >{{ summary }}</span>
     </template>
@@ -35,7 +34,7 @@
       <BaseButton v-if="state === 'failed'" variant="ghost" size="sm" @click="load">Try again</BaseButton>
     </template>
     <template v-if="editing || removeError" #editor>
-      <form v-if="editing" class="space-y-3" data-testid="own-provider-form" @submit.prevent="save">
+      <form v-if="editing" ref="formEl" class="space-y-3" data-testid="own-provider-form" @submit.prevent="save">
         <BaseSelect
           v-if="builtin.length"
           v-model="draft.kind"
@@ -114,7 +113,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { useAgentRestartStore } from '../../stores/agentRestart'
 import { apiErrorMessage } from '../../utils/apiError'
@@ -135,6 +134,7 @@ const restartStore = useAgentRestartStore()
 const state = ref('loading')
 const provider = ref(null)
 const editing = ref(false)
+const formEl = ref(null)
 const busy = ref(false)
 const confirmRemove = ref(false)
 const removeError = ref('')
@@ -205,6 +205,9 @@ function startEdit() {
   draft.base_url = saved?.base_url || ''
   clearErrors()
   editing.value = true
+  // The rows around it do the same. Looked up in this form, because another
+  // row's can be open above it.
+  nextTick(() => formEl.value?.querySelector('input, select')?.focus())
 }
 
 function cancelEdit() {

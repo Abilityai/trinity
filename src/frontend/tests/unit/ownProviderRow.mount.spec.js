@@ -11,7 +11,8 @@
  *   - a built-in provider's account (trinity-enterprise#1914): picking one in
  *     the list swaps the form for that provider's own fields, Save sends
  *     `{id, settings}` and nothing of the other shape, and a saved account opens
- *     on its own form.
+ *     on its own form;
+ *   - Set and Change put the keyboard in this form's first field (#5568).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -142,6 +143,25 @@ describe('OwnProviderRow', () => {
     expect(restart.report).not.toHaveBeenCalled()
   })
 
+  it('Set moves focus to the first field of its own form, not of another open one (#5568)', async () => {
+    const other = document.createElement('form')
+    other.innerHTML = '<input data-testid="other-row-input">'
+    document.body.prepend(other)
+    await open(async () => ({ provider: null }))
+    await flushPromises()
+    await q('own-provider-edit').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(q('own-provider-id').element)
+  })
+
+  it('a saved value is shown whole, with no cut-off (#5568)', async () => {
+    await open(async () => ({ provider: SAVED }))
+    await flushPromises()
+    const classes = q('own-provider-value').classes()
+    expect(classes).toContain('break-words')
+    expect(classes.filter((c) => /truncate|line-clamp|overflow-|text-ellipsis|nowrap/.test(c))).toEqual([])
+  })
+
   it('Save is disabled until both fields are filled', async () => {
     await open(async () => ({ provider: null }))
     await flushPromises()
@@ -247,6 +267,15 @@ describe('OwnProviderRow', () => {
       // going to the endpoint form does not offer the built-in id as a name
       await q('own-provider-kind').setValue('')
       expect(q('own-provider-id').element.value).toBe('')
+    })
+
+    it.each([['Set', null], ['Change', VERTEX]])('%s moves focus to the list, the form\'s first field (#5568)', async (verb, provider) => {
+      await open(async () => ({ provider, builtin_providers: BUILTIN }))
+      await flushPromises()
+      expect(q('own-provider-edit').text()).toBe(verb)
+      await q('own-provider-edit').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(q('own-provider-kind').element)
     })
 
     it('a refusal lands under the field it is about', async () => {
