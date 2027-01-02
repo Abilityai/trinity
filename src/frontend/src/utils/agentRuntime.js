@@ -26,6 +26,17 @@
 export const DEFAULT_RUNTIME = 'claude-code'
 
 /**
+ * The name a person reads for each runtime that is not the default, by its id.
+ * `RuntimeBadge.vue` keeps its own shorter "Claude" and "Gemini".
+ */
+export const RUNTIME_NAMES = Object.freeze({
+  'gemini-cli': 'Gemini CLI',
+  gemini: 'Gemini CLI',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+})
+
+/**
  * Every id that means "the default runtime".
  *
  * This mirrors `RuntimeBadge.vue`'s own `isClaude` predicate

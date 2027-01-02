@@ -153,6 +153,7 @@
 import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { useAgentRestartStore } from '../../stores/agentRestart'
+import { RUNTIME_NAMES } from '../../utils/agentRuntime'
 import { runtimeHasHooks } from '../../utils/guardrailEvents'
 import { viewState } from '../../utils/loadingState'
 import SettingsSection from './SettingsSection.vue'
@@ -188,7 +189,6 @@ const state = computed(() => viewState({
 const maxEntries = computed(() => data.value?.limits?.max_entries ?? 20)
 const atLimit = computed(() => entries.value.length >= maxEntries.value)
 
-const RUNTIME_NAMES = { 'gemini-cli': 'Gemini CLI', gemini: 'Gemini CLI', codex: 'Codex', opencode: 'OpenCode' }
 // The list is applied by the turn guard (`hooks/turn-tier-guard.py`). A runtime
 // with no guardrail hooks refuses a turn that cannot run commands before it
 // starts (`agent_server/services/turn_scope.py`), so no list applies. OpenCode

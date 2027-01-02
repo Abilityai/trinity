@@ -229,7 +229,7 @@ There is no API or MCP endpoint to switch an agent's runtime after creation. See
 - **Codex cost is estimated**, not metered exactly.
 - **Each CLI is pinned in the base image.** A model newer than the pinned Claude Code version is refused, and the run fails with `model_unsupported` rather than an auth error (see [Model Selection](agent-configuration.md#model-selection)). Rebuild the base image after upgrading Trinity so agents pick up the newer CLIs.
 - **Codex vision/image input and SSE streaming are out of scope** for the current release (planned).
-- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. On the Agent Detail page, the runtime badge shows the plain text `opencode`.
+- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent.
 - **OpenCode runs the guardrail hooks through a Trinity plugin**, but not the one that holds a shared person's file tools to their paths, so a shared person's or a channel or public-link visitor's turn is refused before it runs (see [Agent Guardrails](agent-guardrails.md)). Read-only mode and disallowed tools are held by OpenCode's own permissions, as in the table above.
 - **Known issues in this release.** An OpenCode turn that runs a skill as a command (`/name`) does not read the prompt cache, so it pays the cache-write price; other OpenCode turns can read it. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
 
