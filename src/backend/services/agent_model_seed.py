@@ -11,9 +11,13 @@ writers are:
 * the create seed, ``seed_default_model``, from the template's declared model,
   or for a new agent that names none, from ``new_agent_model`` (#4922);
 * the boot fill, ``fill_blank_default_models``, for agents created before this:
-  its container env first, then its template.yaml, and only when neither
-  declares one, the running agent's own ``GET /api/model`` (whatever the last
-  chat turn sent, so it is never preferred over a declared model).
+  its container env first, then its template.yaml. Nothing else: an agent that
+  declares no model keeps a NULL column and follows the platform default.
+
+The running agent's own ``GET /api/model`` is never a source (#5077). It answers
+with the model of the last chat turn, which nobody chose for the agent: storing
+it turned the platform default of the day into the agent's own model, and a
+later default no longer reached that agent.
 
 The seed and the fill write only into a NULL column (``set_default_model_if``
 with ``expected=None``), so they never overwrite a value another writer set,
@@ -137,23 +141,6 @@ async def _read_live_template(agent_name: str) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
-async def _read_live_model(agent_name: str) -> Optional[str]:
-    """The model the running agent runs now (its ``GET /api/model``): the
-    Settings pick it holds in memory, which starts from ``AGENT_RUNTIME_MODEL``.
-    None on any failure."""
-    from services.agent_client import get_agent_client
-
-    try:
-        response = await get_agent_client(agent_name).get("/api/model", timeout=10.0)
-        if getattr(response, "status_code", 0) != 200:
-            return None
-        value = response.json().get("model")
-    except Exception as e:  # noqa: BLE001
-        logger.info("[#4442] %s's live model not read: %s", agent_name, type(e).__name__)
-        return None
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
 def _live_agents() -> Iterable[tuple]:
     from services.docker_service import list_all_agents_fast
 
@@ -166,15 +153,11 @@ async def fill_blank_default_models(
     list_agents: Callable[[], Iterable[tuple]] = None,
     read_env_model: Callable[[str], Optional[str]] = None,
     read_template: Callable[[str], Awaitable[Optional[dict]]] = None,
-    read_live_model: Callable[[str], Awaitable[Optional[str]]] = None,
 ) -> Dict[str, int]:
     """The boot pass: give every Claude Code agent whose column is NULL the
-    model it runs now: its container env (``AGENT_RUNTIME_MODEL``) first; then
-    the model its own ``template.yaml`` declares (running agents only); and only
-    when neither declares one, the running agent's live ``GET /api/model``.
-    The live value is last because it is whatever the last ``/api/chat`` turn
-    sent, which before #4442 could be the platform default, and storing that
-    would make the cheaper model permanent (merge-train decision on #4466).
+    model it declares: its container env (``AGENT_RUNTIME_MODEL``) first, then
+    its own ``template.yaml`` (running agents only). An agent that declares none
+    stays NULL, so it follows the platform default (#5077, module docstring).
     Idempotent, unclaimed: every worker may run it. Returns counts only (no
     names, no values)."""
     if db_ops is None:
@@ -185,8 +168,6 @@ async def fill_blank_default_models(
         from services.docker_service import read_runtime_model as read_env_model
     if read_template is None:
         read_template = _read_live_template
-    if read_live_model is None:
-        read_live_model = _read_live_model
 
     counts = {"blank": 0, "filled": 0, "nothing_declared": 0, "refused": 0, "failed": 0}
     agents = [a for a in await asyncio.to_thread(lambda: list(list_agents())) if _claude(a[1])]
@@ -199,8 +180,6 @@ async def fill_blank_default_models(
             candidate = await asyncio.to_thread(read_env_model, name)
             if not candidate and status == "running":
                 candidate = declared_model(await read_template(name))
-            if not candidate and status == "running":
-                candidate = await read_live_model(name)
             if not candidate:
                 counts["nothing_declared"] += 1
             elif unrunnable_reason(candidate, "claude-code"):

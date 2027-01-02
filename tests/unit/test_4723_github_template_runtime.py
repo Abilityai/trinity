@@ -431,15 +431,11 @@ def _boot_fill(store, env_models):
     async def _no_template(name):
         raise AssertionError("a container that carries a model needs no template read")
 
-    async def _no_live(name):
-        raise AssertionError("a container that carries a model needs no live read")
-
     return asyncio.run(fill_blank_default_models(
         db_ops=store,
         list_agents=lambda: [(n, "claude-code", "running") for n in env_models],
         read_env_model=lambda name: env_models[name],
         read_template=_no_template,
-        read_live_model=_no_live,
     ))
 
 
