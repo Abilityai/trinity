@@ -79,6 +79,7 @@ from services import (
     turn_tier_service,
 )
 from services import execution_attribution  # ent#1105
+from services import opencode_run_record  # #5389
 from services import schedule_result_email  # ent#1391
 from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
@@ -290,6 +291,9 @@ class _ScheduleView:
         # schedule's mail does not go. From the same single check. False until
         # read, and when the check could not answer.
         self.cannot_deliver = False
+        # #5389: {saved model: (the model the runs use, where it comes from)},
+        # read once per distinct saved model in `load_fire_facts`'s thread.
+        self.run_models: dict = {}
 
     async def load_fire_facts(self, agent_name: str, schedules=()) -> None:
         """Read autonomy, the container, the sync freeze and each delivery
@@ -298,10 +302,18 @@ class _ScheduleView:
         emails = [getattr(s, "deliver_to_workspace_email", None) for s in schedules]
         emailed = any(getattr(s, "email_results_user_id", None) is not None for s in schedules)
         self.fire_facts, (self.can_email_results, self.cannot_deliver) = await asyncio.to_thread(
-            self._read_facts, agent_name, emails, emailed)
+            self._read_facts, agent_name, emails, emailed, schedules)
 
-    def _read_facts(self, agent_name: str, emails: list, emailed: bool):
+    def _read_facts(self, agent_name: str, emails: list, emailed: bool, schedules=()):
+        self.read_run_models(agent_name, schedules)
         return schedule_fire_state.read_agent_facts(agent_name, emails), self.email_facts(emailed)
+
+    def read_run_models(self, agent_name: str, schedules) -> None:
+        """Which model each schedule's runs use (#5389). Reads the database:
+        call it off the event loop."""
+        self.run_models = {
+            saved: opencode_run_record.schedule_run_model(db, agent_name, saved)
+            for saved in {getattr(s, "model", None) for s in schedules}}
 
     def email_facts(self, emailed: bool) -> tuple[bool, bool]:
         """(`can_email_results`, `cannot_deliver`) from ONE delivery check,
@@ -452,6 +464,8 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
             agent_name, [getattr(schedule, "deliver_to_workspace_email", None)])
         view.can_email_results, view.cannot_deliver = view.email_facts(
             getattr(schedule, "email_results_user_id", None) is not None)
+        view.read_run_models(agent_name, [schedule])
+    run_model, run_model_source = view.run_models.get(getattr(schedule, "model", None), (None, None))
     run_tier = view.run_tier_fields(schedule, agent_name)
     row = schedule.model_dump()
     return ScheduleResponse(
@@ -467,6 +481,8 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
                                     viewer_tier=view.tier, viewer_id=view.viewer_id)
         ),
         can_take_over=view.can_take_over(schedule, run_tier),
+        run_model=run_model,
+        run_model_source=run_model_source,
         run_now_lifts=view.run_now_lifts(schedule, agent_name),
         # ent#1391: whether runs are mailed and whether to this caller; never
         # the address (a person the agent is shared with must not read it).
@@ -1768,13 +1784,20 @@ async def get_schedule_executions(
                      else acting_person_view(current_user, name, scope).scheduled_runs_for)
     if scope is None:
         executions = db.get_schedule_executions(schedule_id, limit=limit)
-        return [ExecutionResponse(**e.model_dump()) for e in executions]
+        return [ExecutionResponse(**row) for row in _run_rows(executions)]
     executions = db.get_schedule_executions(
         schedule_id, limit=limit, source_user_id=scope, include_unattributed=created,
         **({"scheduled_runs_for": by_status} if by_status else {}))
-    return [_as_listed_for_share_holder(e, scope)
+    return [_as_listed_for_share_holder(row, scope)
             if not by_status or row_is_viewers(scope, e.source_user_id)
-            else _status_only(e, SCHEDULED_RUN_STATUS_FIELDS) for e in executions]
+            else _status_only(e, SCHEDULED_RUN_STATUS_FIELDS)
+            for e, row in zip(executions, _run_rows(executions))]
+
+
+def _run_rows(executions) -> List[dict]:
+    """The rows of runs answered in full, where an OpenCode run says which of
+    its figures are not known (#5389)."""
+    return opencode_run_record.annotate(db, [e.model_dump() for e in executions])
 
 
 # What the owner's run reads of its own row while a member's or a delegated turn
@@ -1796,8 +1819,7 @@ def _status_only(execution, fields) -> ExecutionResponse:
 STARTED_BY_FIELDS = ("source_user_email", "source_agent_name", "source_mcp_key_id", "source_mcp_key_name")
 
 
-def _as_listed_for_share_holder(execution, scope: int) -> ExecutionResponse:
-    row = execution.model_dump()
+def _as_listed_for_share_holder(row: dict, scope: int) -> ExecutionResponse:
     if not row_is_viewers(scope, row.get("source_user_id")):
         row.update(dict.fromkeys(STARTED_BY_FIELDS))
     return ExecutionResponse(**row)
@@ -1850,6 +1872,8 @@ async def get_agent_executions(
         executions = db.get_agent_executions_summary(name, limit=limit)
     else:
         executions = db.get_agent_executions_summary(name, limit=limit, source_user_id=scope, **more)
+    # #5389. A row listed by status only says nothing of its cost or context.
+    opencode_run_record.annotate(db, [e for e in executions if not e.get("status_only")])
     # trinity-enterprise#754: "ran without approval" — one batch read for the page.
     flags = skill_gate_map_service.self_approved_flags(
         name, [e.get("id") for e in executions if not e.get("status_only")], current_user)
@@ -1934,7 +1958,7 @@ async def get_execution(
     # ent#1105: the project an edition attributed it to, when this reader may
     # see that project. Fails open to absent; the read always answers 200.
     project_id = execution_attribution.annotate(execution, current_user).get("project_id")
-    return ExecutionResponse(**execution.model_dump(), gate_self_approved=self_approved,
+    return ExecutionResponse(**_run_rows([execution])[0], gate_self_approved=self_approved,
                              gate_self_approved_by_viewer=by_viewer,
                              project_id=project_id)
 

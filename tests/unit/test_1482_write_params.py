@@ -218,7 +218,7 @@ class TestUpdateExecutionStatus:
             "response": "done", "error": None, "context_used": 1200, "context_max": 200000,
             "cost": 0.42, "tool_calls": "[]", "execution_log": "[{}]",
             "claude_session_id": "sess-1", "compact_metadata": "{}", "retry_count": 1,
-            "turn_integrity": "complete",
+            "turn_integrity": "complete", "model_used": "glm-5.2",
             # #3589: a datetime in, the Z-suffixed ISO string out (to_utc_iso).
             # In-window (after the row's own started_at): a past instant below
             # it is floored since trinity-enterprise#882 — floor behaviour is

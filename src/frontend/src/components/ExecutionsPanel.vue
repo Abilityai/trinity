@@ -66,8 +66,12 @@
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">Cost</p>
-        <p class="text-base font-semibold text-gray-900 dark:text-white">
-          {{ store.stats ? formatCostCompact(store.stats.total_cost) : '—' }}
+        <p
+          class="text-base font-semibold text-gray-900 dark:text-white"
+          :title="costTotalNote(store.stats?.total_cost, store.stats?.cost_unreported_count)"
+          data-testid="executions-total-cost"
+        >
+          {{ store.stats ? formatCostTotal(store.stats.total_cost, store.stats.cost_unreported_count) : '—' }}
         </p>
       </div>
     </div>
@@ -86,7 +90,7 @@
       Includes
       <span class="font-medium text-gray-700 dark:text-gray-300">{{ store.stats.deleted_agent_count }}</span>
       execution<span v-if="store.stats.deleted_agent_count !== 1">s</span>
-      ({{ formatCostCompact(store.stats.deleted_agent_cost) }})
+      ({{ deletedAgentCost }})
       from deleted agents, which have no tile on the dashboard.
     </p>
 
@@ -334,7 +338,7 @@ import SkeletonLoader from './SkeletonLoader.vue'
 import BoundedRegion from './BoundedRegion.vue'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { formatCost, formatCostCompact } from '../composables/useFormatters'
+import { formatCost, formatCostTotal, costTotalNote, COST_NOT_REPORTED_INLINE } from '../composables/useFormatters'
 import axios from 'axios'
 import { parseUTC } from '@/utils/timestamps'
 import { useExecutionsStore } from '../stores/executions'
@@ -368,6 +372,10 @@ const agentNames = computed(() =>
 const wsTooltip = computed(() =>
   isConnected.value ? 'Live updates connected' : 'Polling every 30s'
 )
+
+const deletedAgentCost = computed(() => formatCostTotal(
+  store.stats?.deleted_agent_cost, store.stats?.deleted_agent_cost_unreported_count,
+  { words: COST_NOT_REPORTED_INLINE }))
 
 // Threshold ladder for success rate (DS §3.4, inverted: good rate = low danger)
 const successRateClass = computed(() => {

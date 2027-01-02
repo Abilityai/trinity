@@ -85,7 +85,12 @@
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total Cost</p>
-        <p class="text-base font-semibold text-gray-900 dark:text-white font-mono">{{ formatCostCompact(totalCost) }}</p>
+        <p
+          class="font-semibold text-gray-900 dark:text-white"
+          :class="totalCostText === COST_NOT_REPORTED ? 'text-xs sm:text-base' : 'text-base font-mono'"
+          :title="costTotalNote(totalCost, costUnreportedCount)"
+          data-testid="tasks-total-cost"
+        >{{ totalCostText }}</p>
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Avg Duration</p>
@@ -568,7 +573,7 @@ import axios from 'axios'
 import { parseUTC } from '@/utils/timestamps'
 import { useAuthStore } from '../stores/auth'
 import { useAgentsStore } from '../stores/agents'
-import { formatCost, formatCostCompact } from '../composables/useFormatters'
+import { formatCost, formatCostTotal, costTotalNote, COST_NOT_REPORTED } from '../composables/useFormatters'
 import ModelSelector from './ModelSelector.vue'
 import LoadFailed from './LoadFailed.vue'
 import OwnRowsNote from './OwnRowsNote.vue'  // trinity-enterprise#875
@@ -757,6 +762,10 @@ const PLAIN_VALUE = 'text-gray-900 dark:text-white'
 const totalCost = computed(() => {
   return executions.value.reduce((sum, e) => sum + (e.cost || 0), 0)
 })
+// #5389: finished runs only, as the server's own totals count them.
+const costUnreportedCount = computed(() =>
+  executions.value.filter(e => e.cost_unreported && !IN_FLIGHT_STATUSES.includes(e.status)).length)
+const totalCostText = computed(() => formatCostTotal(totalCost.value, costUnreportedCount.value))
 
 const avgDuration = computed(() => {
   const withDuration = executions.value.filter(e => e.duration_ms)

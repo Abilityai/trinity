@@ -59,7 +59,9 @@ class ExecutionResult:
     """What a terminal write records (`update_execution_status`).
 
     Every field is written as given — `None` NULLs the column — EXCEPT
-    `retry_count` (#678) and `turn_integrity` (#2467): for those two, `None`
+    `retry_count` (#678), `turn_integrity` (#2467) and `model_used` (#5389: the
+    model the turn says it ran on, over the one stamped at creation; never on a
+    script run, which used none): for those three, `None`
     means "leave the column as it is", so a writer that does not derive them
     never zeroes them; and EXCEPT `completed_at` (#3589): `None` means "the
     writer stamps now" (every caller that finalizes as the turn ends), and a
@@ -82,6 +84,7 @@ class ExecutionResult:
     retry_count: Optional[int] = None
     turn_integrity: Optional[str] = None
     completed_at: Optional[datetime] = None
+    model_used: Optional[str] = None
 
 
 @dataclass(frozen=True, kw_only=True)

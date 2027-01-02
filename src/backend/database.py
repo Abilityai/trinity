@@ -2166,6 +2166,14 @@ class DatabaseManager:
     def stamp_model_used_if_null(self, execution_id: str, model) -> bool:
         return self._schedule_ops.stamp_model_used_if_null(execution_id, model)
 
+    def set_run_model(self, execution_id: str, model: str) -> bool:
+        """#5389 — the model a turn is sent with, over the one saved on its row."""
+        return self._schedule_ops.set_run_model(execution_id, model)
+
+    def get_opencode_run_gaps(self, execution_ids) -> dict:
+        """#5389 — which of these runs are an OpenCode agent's and lack a figure."""
+        return self._schedule_ops.get_opencode_run_gaps(execution_ids)
+
     def stamp_execution_channel_context(self, execution_id: str, **kwargs) -> bool:
         """ent#498 — attach a delivery destination to a pre-created row."""
         return self._schedule_ops.stamp_execution_channel_context(execution_id, **kwargs)

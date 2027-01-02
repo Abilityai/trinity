@@ -386,7 +386,7 @@ class TestTimelineGapFill:
         assert len(zero_days) >= 1
         # Each bucket has the locked-shape keys.
         for b in out["timeline"]:
-            assert set(b.keys()) == {"date", "success", "failed", "cost"}
+            assert set(b.keys()) == {"date", "success", "failed", "cost", "cost_unreported_count"}
 
 
 class TestToolCallWeighting:

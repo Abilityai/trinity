@@ -467,12 +467,12 @@
                 </svg>
                 {{ schedule.allowed_tools.length }} tools
               </span>
-              <span class="flex items-center" :title="`Model: ${schedule.model || 'platform default'}`">
+              <span class="flex items-center" :title="scheduleModel(schedule).title" data-testid="schedule-model">
                 <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                 </svg>
-                <span :class="!schedule.model ? 'text-gray-500 dark:text-gray-400 italic' : ''">
-                  {{ schedule.model || `platform default${platformDefaultModel ? ` (${platformDefaultModel})` : ''}` }}
+                <span :class="!scheduleModel(schedule).own ? 'text-gray-500 dark:text-gray-400 italic' : ''">
+                  {{ scheduleModel(schedule).text }}
                 </span>
               </span>
               <!-- RETRY-001: Retry configuration badge -->
@@ -962,7 +962,10 @@
             </div>
             <div>
               <p class="text-xs text-gray-500 dark:text-gray-400">Cost</p>
-              <p class="text-sm font-medium font-mono dark:text-white">{{ formatCost(selectedExecution.cost) }}</p>
+              <p
+                class="font-medium dark:text-white"
+                :class="selectedExecution.cost_unreported ? 'text-xs sm:text-sm' : 'text-sm font-mono'"
+              >{{ formatRunCost(selectedExecution) }}</p>
             </div>
             <div>
               <p class="text-xs text-gray-500 dark:text-gray-400">Context Used</p>
@@ -980,7 +983,7 @@
             <div>
               <p class="text-xs text-gray-500 dark:text-gray-400">Model</p>
               <p class="text-sm font-medium font-mono dark:text-white">
-                {{ selectedExecution.model_used || `platform default${platformDefaultModel ? ` (${platformDefaultModel})` : ''}` }}
+                {{ selectedExecution.model_used || unnamedModelText(selectedExecution) }}
               </p>
             </div>
             <div>
@@ -1094,7 +1097,7 @@
 <script setup>
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
-import { formatCost } from '../composables/useFormatters'
+import { formatCost, formatRunCost } from '../composables/useFormatters'
 import axios from 'axios'
 import { parseUTC } from '@/utils/timestamps'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -2214,6 +2217,38 @@ function formatTokens(tokens) {
   if (!tokens) return '-'
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
   return tokens.toString()
+}
+
+const platformDefaultText = computed(() =>
+  `platform default${platformDefaultModel.value ? ` (${platformDefaultModel.value})` : ''}`)
+
+// The model a schedule's runs use. On an OpenCode agent the server answers it
+// (`run_model_source`, #5389): the platform default is a Claude model OpenCode
+// never runs, and a saved model may not be the one the runs get.
+function scheduleModel(schedule) {
+  const source = schedule.run_model_source
+  if (!source) {
+    return {
+      text: schedule.model || platformDefaultText.value,
+      title: `Model: ${schedule.model || 'platform default'}`,
+      own: !!schedule.model
+    }
+  }
+  const text = schedule.run_model || 'agent default'
+  const unused = source === 'agent' && schedule.model && schedule.model !== schedule.run_model
+  return {
+    text,
+    title: unused
+      ? `Model: ${text}. This schedule was saved with ${schedule.model}, which this agent does not run.`
+      : `Model: ${text}`,
+    own: source === 'schedule'
+  }
+}
+
+// A run whose row names no model.
+function unnamedModelText(exec) {
+  const schedule = schedules.value.find(s => s.id === exec.schedule_id)
+  return schedule?.run_model_source ? 'Not recorded' : platformDefaultText.value
 }
 
 function formatContextPercent(used, max) {

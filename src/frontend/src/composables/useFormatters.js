@@ -43,6 +43,48 @@ export const formatCostCompact = (value) => {
   return formatCost(n)
 }
 
+/** What a page says where a run's cost is not known (#5389). Never `$0`, which reads as free. */
+export const COST_NOT_REPORTED = 'Not reported'
+/** The same beside other figures, where no "Cost" label says what is missing. */
+export const COST_NOT_REPORTED_INLINE = 'cost not reported'
+
+const _LIVE_STATUSES = ['running', 'queued', 'pending_retry']
+
+/**
+ * One run's cost. `cost_unreported` is the server's word that the run's provider
+ * reported none, or has not yet; any other run reads as {@link formatCost}.
+ * @param {{cost?: number|null, cost_unreported?: boolean, status?: string}} run
+ * @returns {string}
+ */
+export const formatRunCost = (run) => {
+  if (!run?.cost_unreported) return formatCost(run?.cost)
+  return _LIVE_STATUSES.includes(run.status) ? `${COST_NOT_REPORTED} yet` : COST_NOT_REPORTED
+}
+
+/**
+ * A total over several runs, `unreported` of which reported no cost. Words when
+ * the total is zero only because of them; otherwise `format` of the total.
+ * @param {number} total
+ * @param {number} unreported
+ * @param {{format?: (n: number) => string, words?: string}} [options]
+ * @returns {string}
+ */
+export const formatCostTotal = (
+  total, unreported, { format = formatCostCompact, words = COST_NOT_REPORTED } = {}
+) => (unreported > 0 && !(Number(total) > 0) ? words : format(total))
+
+/**
+ * The hover note beside such a total, or null when every run reported a cost.
+ * @param {number} total
+ * @param {number} unreported
+ * @returns {string|null}
+ */
+export const costTotalNote = (total, unreported) => {
+  if (!(unreported > 0)) return null
+  const runs = `${unreported} ${unreported === 1 ? 'run' : 'runs'}`
+  return Number(total) > 0 ? `Leaves out ${runs} that reported no cost` : `${runs} reported no cost`
+}
+
 /**
  * Composable for shared formatting functions
  * Used across agent-related components
@@ -283,6 +325,9 @@ export function useFormatters() {
     getContextBarColor,
     // Cost (#92)
     formatCost,
-    formatCostCompact
+    formatCostCompact,
+    formatRunCost,
+    formatCostTotal,
+    costTotalNote
   }
 }

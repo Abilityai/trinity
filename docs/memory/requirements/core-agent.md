@@ -3458,7 +3458,8 @@ to localStorage in the clear.
   turn; a cold retry (`session_turn_service`) creates a second row and stamps it
   from the same forwarded value, so the two rows agree. **Deferral, stated:**
   `model_used` records the model *requested at dispatch*, not one reconciled with
-  what the agent actually ran — matching `execute_task`'s own semantics. The last
+  what the agent actually ran — matching `execute_task`'s own semantics. (Not on
+  an OpenCode agent since #5389: its run records the model it ran on.) The last
   rung reads `settings_service.get_platform_default_model()`, the same function
   `execute_task` calls, so the row and the turn hold one opinion rather than two;
   stopping at `None` (the shape reviewed out) recorded NULL for the default state

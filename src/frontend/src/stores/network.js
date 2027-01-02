@@ -1456,6 +1456,7 @@ export const useNetworkStore = defineStore('network', () => {
           runningCount: stat.running_count,
           successRate: stat.success_rate,
           totalCost: stat.total_cost,
+          costUnreported: stat.cost_unreported_count || 0,
           lastExecutionAt: stat.last_execution_at,
           schedulesTotal: stat.schedules_total || 0,
           schedulesEnabled: stat.schedules_enabled || 0,

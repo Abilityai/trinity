@@ -35,6 +35,7 @@ from models import TaskExecutionStatus
 from services import channel_completion_report
 from services import event_dispatch_service
 from services import file_mentions
+from services import opencode_run_record
 from services import schedule_tier_alerts
 from services.execution_integrity import with_restricted_turn
 from services import subscription_auto_switch
@@ -871,8 +872,12 @@ def apply_task_result(
         row_status = TaskExecutionStatus.FAILED
 
     metadata = metadata or {}
-    context_used = _context_used(metadata, tokens)
-    context_max = metadata.get("context_window") or 200000
+    if opencode_run_record.runs_on_opencode(db, execution.agent_name):
+        # #5389: `tokens` is the worker's total for the turn, no window's use.
+        record = opencode_run_record.turn_record(metadata)
+    else:
+        record = opencode_run_record.TurnRecord(
+            _context_used(metadata, tokens), metadata.get("context_window") or 200000, None)
 
     # #3487: a turn that walked the pool owns its attempts' cost and its trail.
     # The refused attempts already spent (a mid-turn 429), so their cost rolls
@@ -912,8 +917,9 @@ def apply_task_result(
             result=ExecutionResult(
                 response=sanitized_content,
                 cost=cost,
-                context_used=context_used,
-                context_max=context_max,
+                context_used=record.context_used,
+                context_max=record.context_max,
+                model_used=record.model_used,
                 execution_log=log_json,
                 tool_calls=log_json,
                 claude_session_id=session_id,
@@ -944,8 +950,9 @@ def apply_task_result(
                 error=err_text or None,
                 response=sanitized_content,
                 cost=cost,
-                context_used=context_used,
-                context_max=context_max,
+                context_used=record.context_used,
+                context_max=record.context_max,
+                model_used=record.model_used,
                 # #2887: a failed turn keeps its transcript and session id too
                 # (the worker now sends them for a structured failure body).
                 # `tool_calls` is the #1741 summary, never a second copy.

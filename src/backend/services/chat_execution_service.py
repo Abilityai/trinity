@@ -58,7 +58,6 @@ from services.model_context import DEFAULT_CONTEXT_WINDOW
 from services.execution_envelope import TaskExecutionErrorCode, failure_words
 from services import wake_policy  # ent#1102: the receipt reports the caller's wake policy
 from services.task_execution_service import (
-    _compute_context_used,
     _SWITCH_RETRY_DELAY_S,
     _SWITCH_RETRY_MIN_REMAINING_S,
     agent_post_with_retry,
@@ -107,6 +106,7 @@ from services import chat_conversation  # ent#1837: whose conversation a chat tu
 from services import chat_isolation  # ent#1849: can this agent run a turn outside its own conversation
 from services import skill_gate_service
 from services import script_playbook_service  # #1512
+from services import opencode_run_record  # #5389
 from services.skill_gate_errors import SkillApprovalRequired
 from services import session_turn_service
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -624,6 +624,11 @@ async def _finalize_chat_success(
 
     if task_execution_id:
         context_used = session_data.get("context_tokens", 0)
+        context_max = session_data.get("context_window") or DEFAULT_CONTEXT_WINDOW
+        model_used = None
+        if opencode_run_record.runs_on_opencode(db, name):  # #5389
+            context_max = opencode_run_record.known_window(context_used, context_max)
+            model_used = opencode_run_record.turn_record(metadata).model_used
         # Persist the real Claude session UUID instead of the 'dispatched'
         # sentinel (#686 UC1). Reject malformed values so a buggy/compromised
         # agent can't poison the claude_session_id column — on rejection leave
@@ -648,7 +653,8 @@ async def _finalize_chat_success(
             result=ExecutionResult(
                 response=sanitized_response,
                 context_used=context_used if context_used > 0 else None,
-                context_max=session_data.get("context_window") or DEFAULT_CONTEXT_WINDOW,
+                context_max=context_max,
+                model_used=model_used,
                 cost=metadata.get("cost_usd"),
                 tool_calls=tool_calls_json,
                 execution_log=execution_log_json,
@@ -1179,13 +1185,10 @@ async def _finalize_http_failure(
         not existing or existing.status != TaskExecutionStatus.CANCELLED
     ):
         salvage_cost = partial_metadata.get("cost_usd") if partial_metadata else None
-        salvage_context = (
-            _compute_context_used(partial_metadata) if partial_metadata else None
-        )
-        salvage_context_max = (
-            (partial_metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW)
+        salvage = (
+            opencode_run_record.record_for(db, name, partial_metadata)
             if partial_metadata
-            else None
+            else opencode_run_record.NOTHING
         )
         won = db.update_execution_status(
             execution_id=task_execution_id,
@@ -1193,8 +1196,9 @@ async def _finalize_http_failure(
             result=ExecutionResult(
                 error=row_error,
                 cost=salvage_cost,
-                context_used=salvage_context,
-                context_max=salvage_context_max,
+                context_used=salvage.context_used,
+                context_max=salvage.context_max,
+                model_used=salvage.model_used,
                 # #2958: the #678 structured body carries the turn's compact events
                 # (504/429/plain-500 bodies carry no metadata — a known gap).
                 compact_metadata=_compact_metadata_json(partial_metadata),

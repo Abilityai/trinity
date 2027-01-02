@@ -13905,6 +13905,19 @@
         "dependencies"
       ],
       "description": "Dependabot security updates open against main and ignore every option of an entry that sets target-branch, so the security-only entries are what groups them: each sets no target-branch and open-pull-requests-limit: 0, each group says applies-to: security-updates and takes patch and minor only, every pip security directory is covered once, npm version and security entries both cover all four npm directories (helper-mcp included), and the GitHub Actions group keeps majors out. The pip security group's exclusions are pinned in test_ent1124_image_pin_manifest.py. Static, no network."
+    },
+    {
+      "file": "unit/test_5389_opencode_run_record.py",
+      "feature": "#5389",
+      "added": "2027-01-01",
+      "categories": [
+        "agent-server",
+        "backend",
+        "database",
+        "api",
+        "unit"
+      ],
+      "description": "What an OpenCode run records and the API says of it: the model the turn was sent with or ran on, over the schedule's saved one; context as one window's use on every way a turn ends, and none when the use is larger than the window; a run whose provider reported no cost, counted in the stats, schedule analytics and fleet totals. The same cases on the other runtimes keep their figures."
     }
   ]
 }
