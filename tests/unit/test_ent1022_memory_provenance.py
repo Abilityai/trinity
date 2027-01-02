@@ -127,7 +127,7 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def seed(agent, text, *, days_ago=0.0, source="schedule", scope=""):
+def seed(agent, text, *, days_ago=0.0, source="schedule", scope="", now=NOW):
     """A fact with a chosen age — written through the real insert, then dated
     through the real update path so the row looks like a fact revised then."""
     from sqlalchemy import update
@@ -136,7 +136,7 @@ def seed(agent, text, *, days_ago=0.0, source="schedule", scope=""):
     fid = db.insert_memory_fact(agent_name=agent.name, user_email=scope, text=text, text_hash=ms.fact_hash(text),
                                 embedding=me.to_bytes(hash_embed([text])[0]), embedding_model="m",
                                 source=source, execution_id=uuid.uuid4().hex)
-    stamp = (NOW - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+    stamp = (now - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
     with get_engine().begin() as conn:
         conn.execute(update(agent_memory_facts).where(agent_memory_facts.c.id == fid)
                      .values(created_at=stamp, updated_at=stamp))
@@ -242,9 +242,12 @@ class TestRecallRenderingAndRecency:
         assert lines and exec_id not in lines[0]
 
     def test_superseded_fact_the_newer_revision_ranks_first(self, agent, memory_on):
-        # identical bag of words → identical relevance; only the date differs
-        seed(agent, "Budget review is due Friday", days_ago=45)
-        seed(agent, "Budget review is due Monday", days_ago=1)
+        # identical bag of words → identical relevance; only the date differs.
+        # Recall ages a fact against the real clock: counted back from the fixed
+        # NOW, both would one day weigh the same and the order be chance (#5582).
+        now = datetime.now(timezone.utc)
+        seed(agent, "Budget review is due Friday", days_ago=45, now=now)
+        seed(agent, "Budget review is due Monday", days_ago=1, now=now)
         got = [r["text"] for r in run(ms.recall_records(agent.name, None, "when is the budget review due"))]
         assert got[0] == "Budget review is due Monday"
 
