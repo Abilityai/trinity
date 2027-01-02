@@ -116,7 +116,7 @@
             </span>
           </div>
         </div>
-        <div class="relative h-24 flex items-end gap-0.5">
+        <div class="relative h-24 flex gap-0.5">
           <div
             v-for="bucket in data.timeline"
             :key="bucket.date"
@@ -139,12 +139,12 @@
             <div class="flex-1 flex flex-col-reverse">
               <div
                 v-if="bucket.success > 0"
-                class="bg-status-success-500 dark:bg-status-success-400"
+                class="min-h-px bg-status-success-500 dark:bg-status-success-400"
                 :style="{ height: barHeight(bucket.success) + '%' }"
               ></div>
               <div
                 v-if="bucket.failed > 0"
-                class="bg-status-danger-500 dark:bg-status-danger-400"
+                class="min-h-px bg-status-danger-500 dark:bg-status-danger-400"
                 :style="{ height: barHeight(bucket.failed) + '%' }"
               ></div>
             </div>
