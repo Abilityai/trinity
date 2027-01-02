@@ -51,11 +51,17 @@ def _clean_own_dotenv() -> None:
     try:
         strip_gemini_dotenv()
     except OSError as exc:
+        # trinity#4284: the text goes to the log; the answer names only the class.
+        logger.error(
+            "[Gemini] ~/.gemini/.env could not be cleaned (%s): %s",
+            type(exc).__name__, sanitize_text("".join(traceback.format_exception(exc))),
+        )
         raise HTTPException(
             status_code=503,
             detail=(
                 "~/.gemini/.env sets a variable an agent's files may not set, or is not a regular "
-                f"file, and could not be rewritten: {exc.strerror or exc}. Remove that line or the file."
+                f"file, and could not be rewritten ({type(exc).__name__}, details in the agent log). "
+                "Remove that line or the file."
             ),
         ) from exc
 

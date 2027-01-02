@@ -225,7 +225,7 @@ async def test_each_turn_starts_the_cli_with_its_own_file_already_clean(runtime,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("turn", [_headless, _chat], ids=["task", "chat"])
-async def test_a_file_that_cannot_be_cleaned_refuses_the_turn(runtime, monkeypatch, home, turn):  # noqa: F811
+async def test_a_file_that_cannot_be_cleaned_refuses_the_turn(runtime, monkeypatch, home, caplog, turn):  # noqa: F811
     (home / ".gemini" / ".env").write_text("BASH_ENV=inert\n")
     fake = _install(monkeypatch, [(_sid(), 0, "")])
     monkeypatch.setattr(execution_env.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError(13, "denied")))
@@ -235,6 +235,9 @@ async def test_a_file_that_cannot_be_cleaned_refuses_the_turn(runtime, monkeypat
 
     assert refused.value.status_code == 503 and ".gemini/.env" in refused.value.detail
     assert "inert" not in refused.value.detail and fake.calls == []
+    # The answer names the error class; its text is in the log only.
+    assert "PermissionError" in refused.value.detail and "denied" not in refused.value.detail
+    assert "denied" in caplog.text
 
 
 # ---------------------------------------------------------------------------
