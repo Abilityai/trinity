@@ -1336,9 +1336,9 @@ def _run_printed_steps(inst: Instance, env: dict, printed: str, **extra: str) ->
                                        "REDIS_URL": "redis://backend:pw@localhost:6379/0", **extra})
 
 
-def _run_steps_with_fake_tools(tmp_path: Path, stderr: str, rc: int, **extra: str):
+def _run_steps_with_fake_tools(tmp_path: Path, stderr: str, rc: int, refused=None, **extra: str):
     pytest.importorskip("sqlalchemy")
-    inst, env, printed = _refused_pg_rollback(tmp_path)
+    inst, env, printed = refused or _refused_pg_rollback(tmp_path)
     _fake_bin(tmp_path, "psql", _FAKE_PSQL)
     fakebin = _fake_bin(tmp_path, "pg_restore", _FAKE_PG_RESTORE)
     (tmp_path / "stderr.txt").write_text(stderr)
@@ -1417,6 +1417,73 @@ def test_a_schema_that_cannot_be_emptied_is_not_restored_into(tmp_path):
     assert "what the server said" in proc.stderr
     assert "--no-owner" not in log
     assert inst.version() == "1.1.0"
+
+
+# --- no recorded copy (--skip-backup): the database decides the step (#5576) ---
+
+_PG_BY_DEFAULT = "${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}"
+_SQLITE_BY_DEFAULT = "${DATABASE_URL:-}"  # every release before PostgreSQL became the default
+_OWN_COPY = "/data/my-own-copy"
+
+
+def _refused_without_a_copy(tmp_path: Path, compose: str, default: str, env_line: str,
+                            **shell: str) -> tuple[Instance, dict, str]:
+    """Updated with --skip-backup to a release whose backend does not come up, then
+    refused a rollback. Nobody can be asked which database it was; only the release
+    that was running and its .env can tell. The target's compose files name none."""
+    (tmp_path / "i").mkdir()
+    inst = Instance(tmp_path / "i", enterprise=False)
+    (inst.root / compose).write_text(
+        f"services:\n  backend:\n    environment:\n      - DATABASE_URL={default}\n")
+    _git(inst.root, "commit", "-qam", "the release that is running")
+    with (inst.root / ".env").open("a") as fh:
+        fh.write(env_line)
+    f = _schema(inst, "before01")
+    env = {**_no_ent(inst, STUB_SCHEMA_FILE=str(f)), "STUB_CONFIG_FILES": inst.config_files(compose), **shell}
+    inst.run("--yes", "--skip-backup", env=env)
+    assert inst.version() == "1.1.0"
+    _schema(inst, None)
+    refused = inst.run("--rollback", "--yes", env=env)
+    assert refused.returncode != 0
+    assert "/data/backups/" not in refused.stderr, "no copy was taken, so none may be named"
+    return inst, env, refused.stderr
+
+
+_A_PG_URL = "postgresql://trinity:pw@db:5432/trinity"
+
+
+@pytest.mark.parametrize("compose,default,env_line,shell", [
+    (_PROD, _SQLITE_BY_DEFAULT, f"DATABASE_URL={_A_PG_URL}\n", {}),
+    (_PROD, _SQLITE_BY_DEFAULT, "DATABASE_URL=\n", {"DATABASE_URL": _A_PG_URL}),
+    (_PROD, _PG_BY_DEFAULT, "", {}),
+    ("docker-compose.yml", _PG_BY_DEFAULT, "", {}),
+], ids=["set-in-env-file", "set-in-the-shell", "bundled-by-default", "bundled-by-default-dev"])
+def test_postgres_steps_without_a_recorded_copy_restore_the_operators_own(tmp_path, compose, default, env_line, shell):
+    inst, env, printed = _refused_without_a_copy(tmp_path, compose, default, env_line, **shell)
+    assert "/data/trinity.db" not in printed, "a PostgreSQL backend never reads that file"
+    _, proc, log = _run_steps_with_fake_tools(
+        tmp_path, "", 0, refused=(inst, env, printed.replace("<BACKUP>", _OWN_COPY)))
+    assert f"restored from {_OWN_COPY}" in proc.stdout, proc.stdout + proc.stderr
+    assert log.count(_OWN_COPY) == 2, "checked, then restored"
+
+
+@pytest.mark.parametrize("default,env_line", [
+    (_SQLITE_BY_DEFAULT, ""),
+    (_PG_BY_DEFAULT, "DATABASE_URL=\n"),
+    (_PG_BY_DEFAULT, "DATABASE_URL=sqlite:////data/trinity.db\n"),
+], ids=["by-default", "empty-in-env", "sqlite-url"])
+def test_sqlite_steps_without_a_recorded_copy_restore_the_operators_own(tmp_path, default, env_line):
+    _, _, printed = _refused_without_a_copy(tmp_path, _PROD, default, env_line)
+    assert "update-db.py" not in printed
+    payload = re.search(r"^\s*'(cp /data/trinity\.db .*)'$", printed, re.MULTILINE).group(1)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "trinity.db").write_text("live")
+    (data / "my-own-copy").write_text("backup")
+    proc = subprocess.run(["sh", "-c", payload.replace("<BACKUP>", _OWN_COPY).replace("/data", str(data))],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert (data / "trinity.db").read_text() == "backup"
 
 
 def test_restore_mode_refuses_a_sqlite_install(tmp_path):
