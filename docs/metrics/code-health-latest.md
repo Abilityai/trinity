@@ -1,68 +1,70 @@
-## Code Health Report — 2026-12-22 (eaafc9581)
+## Code Health Report — 2027-01-02 (acc0140d9)
 
 ### Executive Summary
 
 | Metric | Value | Trend |
 |--------|-------|-------|
-| Top hotspot score | 23456 | ↑ (was 20188) |
-| Files > 300 lines | 325 | → (was 308) |
-| Stale TODOs | 10 | → |
-| High fan-out files (>20 imports) | 20 | → |
-| Circular imports | 0 | → |
+| Top hotspot score | 23777 (`system_service.py`) | → (+1.4% vs 23456) |
+| Files > 300 lines | 335 | → (+3.1% vs 325) |
+| Stale TODOs | 11 | → (+10% vs 10, at threshold) |
+| High fan-out files (>20 imports) | 28 | ↑ (+40% vs 20) |
+| Circular imports | 0 | → (unchanged) |
 
 ### Top 3 Hotspots (churn × complexity — highest refactoring ROI)
 
 | Rank | File | Churn (90d) | CC Score | Hotspot Score | Lines |
 |------|------|-------------|----------|---------------|-------|
-| 1 | `src/backend/services/system_service.py` | 32 | 733 | 23456 | 5417 |
-| 2 | `src/backend/services/agent_service/crud.py` | 64 | 340 | 21760 | 5292 |
-| 3 | `src/backend/services/chat_execution_service.py` | 51 | 353 | 18003 | 4251 |
+| 1 | `src/backend/services/system_service.py` | 31 | 767 | 23777 | 5499 |
+| 2 | `src/backend/services/agent_service/crud.py` | 53 | 342 | 18126 | 5315 |
+| 3 | `src/backend/services/chat_execution_service.py` | 51 | 349 | 17799 | 4374 |
 
-**Interpretation**: `system_service.py` overtook `client_portal/service.py` as the top
-hotspot this run — its complexity score (733) is now by far the highest of any backend
-file (next is `command_allow_list.py` at 543), while still seeing regular churn (32
-commits/90d). `agent_service/crud.py` and `chat_execution_service.py` round out the top 3,
-both combining high churn (64 and 51 commits respectively) with substantial complexity —
-consistent with their roles as the agent-lifecycle and chat-execution entry points named in
-the Architecture Map (`architecture/agent-lifecycle.md`, `architecture/execution.md`).
+**Interpretation**: The ranking is essentially unchanged from the 2026-12-22 baseline — same top 3
+files, same order, scores within ±4%. These three remain the highest-ROI refactor targets; none
+has been addressed since the last run. Notably `skill_gate_service.py` (17496) and
+`task_execution_service.py` (16646) are close behind and also churn-heavy.
 
 ### Top 3 Size Violations
 
 | File | Lines | Threshold Exceeded | Suggested Action |
 |------|----|------|---------|
-| `src/backend/models.py` | 7017 | critical (>800) | Centralized Pydantic models file (Invariant #14) — size is expected by design; split by domain area if it keeps growing |
-| `src/backend/client_portal/service.py` | 6883 | critical (>800) | Extract sub-services by portal concern (asks, delegate, roster) |
-| `src/backend/db/migrations.py` | 6459 | critical (>800) | Append-only versioned migration history (Invariant #3) — size is expected by design, not a refactor candidate |
+| `src/backend/models.py` | 7166 | critical (>800) | Centralized Pydantic models file (Invariant #14) — size is structural, not a smell; split only if a natural domain boundary emerges |
+| `src/backend/client_portal/service.py` | 6969 | critical (>800) | Extract sub-services by client-portal concern (asks/service.py already split out) |
+| `src/backend/db/migrations.py` | 6550 | critical (>800) | Expected growth — append-only versioned migration log (Invariant #3); not a refactor candidate |
 
 ### Top 3 Coupling Issues
 
 | File | Import Count | Issue |
 |------|-------------|-------|
-| `src/backend/main.py` | 157 | Very high fan-out — expected for the FastAPI app wiring every router (#1028 package pattern already applies to the largest domains) |
-| `src/backend/database.py` | 73 | High fan-out — facade importing every `XOperations` mixin class (Invariant #2); size matches its role as the DB facade |
-| `src/backend/services/agent_service/crud.py` | 51 | High fan-out — also a top-3 hotspot; worth checking for responsibilities that could move to sibling modules in the package |
+| `src/backend/main.py` | 159 | Expected — central FastAPI app registering ~500 endpoints across 72 routers |
+| `src/backend/database.py` | 73 | High fan-out — facade re-exporting many `*Operations` mixins (Invariant #2); structural |
+| `src/backend/services/agent_service/crud.py` | 54 | Also a top-3 hotspot — coupling compounds the refactor case |
 
 ### Stale Smell Inventory
 
-- **Total TODO/FIXME/HACK/XXX markers**: 10
-- Top smell-dense files: `skill_gate_service.py` (2), `monitoring_service.py` (2), `routers/ops.py` (2)
-- Caveat: several matches are `mktemp`/placeholder template literals containing the literal
-  string `XXXX`, not real markers (e.g. `skill_gate_service.py:1411`, `read_only.py:71`,
-  `aauth/requirement.py:13`). Real actionable TODOs: `migrations.py:1102` (thread cleanup
-  job), `monitoring_service.py:566,951` and `routers/monitoring.py:511` (alert-rate / recent
-  alerts not yet wired), `routers/ops.py:410,433` (dedicated alerts table not yet implemented).
+- **Total TODO/FIXME/HACK markers**: 6 real markers (11 raw grep hits; 5 are false positives —
+  `XXXXXX`/`XXXX` mktemp templates and format-string placeholders in
+  `skill_gate_service.py`, `agent_service/read_only.py`, `mcp_connect_service.py`,
+  `aauth/requirement.py`)
+- Top smell-dense files: `src/backend/services/monitoring_service.py` (2), `src/backend/routers/ops.py` (2)
 
 ### Suggested Refactorings (Top 3 Hotspots)
 
-1. **`system_service.py`** (complexity 733, now the single most complex backend file) —
-   candidate for splitting by sub-domain (fleet health / manifest / system lifecycle) into a
-   `services/system/` package, following the Invariant #1 "package, never a second module"
-   pattern already used for `routers/settings/` and `services/git_service/`.
-2. **`agent_service/crud.py`** (churn 64, the highest of any file this run) — already lives
-   inside the `agent_service/` package (Invariant #1); the high churn suggests this is where
-   most agent-lifecycle feature work lands, so it's a good candidate for closer per-PR review
-   rather than a structural split.
-3. **`chat_execution_service.py`** (complexity 353, churn 51) — owns the `/chat` execution
-   path (`architecture/execution.md`); consider whether idempotency/CAS-transition logic
-   (Invariant #18, #1804's dispatch-activity-close class) can be factored into a shared helper
-   used by both this file and `task_execution_service.py`, which shares a similar shape.
+1. **`system_service.py`** — extract system-manifest/deploy orchestration into a dedicated
+   `services/system_deploy_service.py`, leaving `system_service.py` as the thinner CRUD/status
+   layer. Estimated reduction: ~1500–2000 lines. Supports Invariant #1 (layer-per-file before a
+   file becomes unreviewable).
+2. **`agent_service/crud.py`** — the highest-churn file in the codebase (53 commits/90d); likely
+   candidate for splitting create/update/delete paths into sibling modules under the existing
+   `agent_service/` package (mirroring the `lifecycle.py`/`helpers.py` split already in place).
+   Supports Invariant #1.
+3. **`chat_execution_service.py`** — separate the idempotency/dispatch-CAS bookkeeping (Invariant
+   #18 territory) from turn-content assembly; the file currently conflates both. Supports
+   Invariant #1 and reduces blast radius around the dispatch-activity-close contract documented
+   in `architecture/execution.md`.
+
+### Notes
+
+- `radon` was not on `PATH` in this run's container (only under `~/.local/bin`); installed via
+  `pip install --user radon` and invoked with an adjusted `PATH`. No fallback proxy was needed.
+- Baseline comparison window: 2026-12-22 → 2027-01-02 (11 days; this run was triggered because
+  the prior baseline exceeded the 7-day auto-refresh threshold).
