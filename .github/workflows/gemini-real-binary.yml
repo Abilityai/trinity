@@ -1,0 +1,90 @@
+name: Gemini turn (real binary)
+
+# abilityai/trinity-enterprise#1772: the last test of
+# `test_ent1772_gemini_own_dotenv.py` skips wherever the pinned Gemini CLI or its
+# root-owned settings file is absent, which is every other lane. This one
+# installs both as the agent base image does and fails when either is missing,
+# so a turn started by the agent server is checked on the real CLI on Linux.
+# The model is a stand-in on 127.0.0.1.
+#
+# Runs on pull requests only, with a read-only token, no secret and no cache.
+
+on:
+  pull_request:
+    paths:
+      # Holds the Gemini CLI and Node versions this job installs.
+      - 'docker/base-image/Dockerfile'
+      - 'docker/base-image/hooks/gemini-system-settings.json'
+      - 'docker/base-image/agent_server/services/execution_env.py'
+      - 'docker/base-image/agent_server/services/gemini_*.py'
+      - 'tests/unit/test_ent1772_gemini_own_dotenv.py'
+      - 'tests/unit/test_2971_gemini_runtime.py'
+      - 'tests/unit/conftest.py'
+      - 'tests/requirements-test.txt'
+      - '.github/workflows/gemini-real-binary.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-real-binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-binary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_MAJOR: '24'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the base image's pins
+        id: pins
+        run: |
+          set -euo pipefail
+          file=docker/base-image/Dockerfile
+          gemini="$(sed -nE 's/^RUN npm install -g @google\/gemini-cli@([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$file")"
+          node="$(sed -nE 's/.*nodesource\.com\/setup_([0-9]+)\.x.*/\1/p' "$file")"
+          if [ -z "$gemini" ]; then
+            echo "::error file=$file::no @google/gemini-cli pin found"; exit 1
+          fi
+          if [ "$node" != "$NODE_MAJOR" ]; then
+            echo "::error file=$file::the image installs Node '$node', this workflow '$NODE_MAJOR'"; exit 1
+          fi
+          echo "gemini=$gemini" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the Gemini CLI and its settings file as the base image does
+        env:
+          GEMINI_CLI_VERSION: ${{ steps.pins.outputs.gemini }}
+        run: |
+          set -euo pipefail
+          npm install -g "@google/gemini-cli@${GEMINI_CLI_VERSION}"
+          test "$(gemini --version | tr -d '\r' | tail -n1)" = "$GEMINI_CLI_VERSION"
+          sudo install -D -o root -g root -m 0444 \
+            docker/base-image/hooks/gemini-system-settings.json /etc/gemini-cli/settings.json
+
+      - name: Install test dependencies
+        run: pip install -r tests/requirements-test.txt
+
+      - name: Run the Gemini .env tests on the real binary
+        env:
+          TRINITY_REQUIRE_GEMINI_BIN: '1'
+          REDIS_URL: redis://backend:ci-not-a-real-password@localhost:6379/0
+          SECRET_KEY: ci-not-a-real-secret
+        run: |
+          set -euo pipefail
+          export CREDENTIAL_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          cd tests
+          python -m pytest unit/test_ent1772_gemini_own_dotenv.py -v --timeout=180

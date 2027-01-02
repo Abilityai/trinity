@@ -83,6 +83,10 @@ _WORKFLOW_IMAGE = {
 # Workflows that pin Node but answer to no image, with the reason. Empty on
 # purpose: every entry is a job whose runtime nothing checks.
 _EXEMPT: dict[str, str] = {
+    "gemini-real-binary.yml": (
+        "answers to docker/base-image/Dockerfile, which installs Node from NodeSource and has no "
+        "`FROM node:` line; the job's own pins step fails when the two majors differ"
+    ),
     "opencode-managed-real-binary.yml": (
         "answers to docker/base-image/Dockerfile, which installs Node from NodeSource and has no "
         "`FROM node:` line; the job's own pins step fails when the two majors differ"
