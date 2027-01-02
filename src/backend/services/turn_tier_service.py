@@ -33,8 +33,8 @@ setting cannot be read, trinity-enterprise#978). A shared person's turn never
 gets it (ruling 2026-10-19). A visitor's turn cannot set up standing work
 (work that later runs as the owner), whatever the switch says
 (`restricts_standing_work`). With the switch on, though, a visitor can run
-commands, and so can leave work behind (a process, or a run it starts on the
-agent) that sets up standing work after the turn has ended.
+commands, and so can leave work behind (a process that keeps running) that sets
+up standing work after the turn has ended.
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -51,7 +51,10 @@ no account or for a visitor, a wake for an ask that recorded no turn, the
 approved replay of a request held from such a turn, a trigger added later. Who
 drove it cannot be told from the row, so it is a shared `person` with nobody
 behind it. A visitor's own turn at the door keeps what `visitor_shell` gives
-it; what that turn sends on does not.
+it; what that turn sends on does not. A run an agent's key starts without naming
+a running turn, while a turn that is not the owner's own runs on its agent, is
+recorded for nobody, so it is one of these rows (`dispatching_turn`,
+abilityai/trinity-enterprise#1803).
 
 A schedule run can also carry a person. A schedule's automatic retry
 (`retry`, RETRY-001) copies the person of the run it retries (#1970) as a
@@ -176,7 +179,7 @@ lookup that can raise must not become a 500 there.
 import logging
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 from utils import request_memo
@@ -202,6 +205,9 @@ DELEGATED = "delegated"
 # (the shell, the owner's MCP servers, a non-Claude runtime); the agent key's
 # platform reach stays the person's (`held_to_person`).
 SEAT = "seat"
+
+# A turn nobody can be named for: a shared person with no account behind it.
+NOBODY_BEHIND_IT = (SHARE, PERSON, None)
 
 # Every execution-row column `turn_actor` and `persons_conversation_turn` read.
 # `db.get_running_turn_attribution` (the ledger path) must select each of them,
@@ -286,6 +292,12 @@ DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 # the people at these doors, not for work nobody can attribute.
 SKILL_RUN_TRIGGER = "skill_run"
 VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
+
+# The labels a request's own headers or route put on a row (`/task` without a
+# calling agent is `manual` or `mcp`, `/chat` is `mcp`, the A2A door is `a2a`).
+# On a row an agent's key sent and that names nobody they say nothing about who
+# is behind it (`_agents_key_names_nobody`).
+_LABELS_A_REQUEST_CHOOSES = frozenset({"manual", "mcp", "a2a"})
 
 # The key scopes that are not an agent's (`_sent_with_an_agents_key`): a
 # person's own key, and the system agent's, which acts on the whole fleet.
@@ -700,6 +712,22 @@ def _sent_with_an_agents_key(db, execution) -> bool:
         return db.get_mcp_key_scope(key_id) not in _NOT_AN_AGENTS_KEY
     except Exception:  # noqa: BLE001 - fail closed
         logger.warning("[ent#1857] could not read whose key started a turn", exc_info=True)
+        return True
+
+
+def _agents_key_names_nobody(db: Any, execution: Any, trigger: str) -> bool:
+    """For a row that names nobody: did an agent's key send it under a label its
+    request chose (abilityai/trinity-enterprise#1803)? Then neither the owner nor
+    a visitor at a door is behind the label. `_sent_with_an_agents_key`, but a
+    connector key's turn is a visitor's (#5227). Reminders, loops, schedule runs
+    and event deliveries are not asked: no request writes their labels."""
+    key_id = _field(execution, "source_mcp_key_id")
+    if trigger not in _LABELS_A_REQUEST_CHOOSES or not key_id or is_sign_in_grant(key_id):
+        return False
+    try:
+        return db.get_mcp_key_scope(key_id) not in _NOT_AN_AGENTS_KEY | {"connector"}
+    except Exception:  # noqa: BLE001 - fail closed
+        logger.warning("[ent#1803] could not read whose key started a turn", exc_info=True)
         return True
 
 
@@ -1759,6 +1787,8 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
                 return SHARE, PERSON, None
             return _person_tier(db, person, agent_name)
         trigger = (_field(execution, "triggered_by") or "").lower()
+        if _agents_key_names_nobody(db, execution, trigger):
+            return NOBODY_BEHIND_IT
         if trigger in OWNER_CONFIGURED_TRIGGERS:
             return OWNER, None, None
         if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
@@ -1943,11 +1973,10 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     (schedules, loops, reminders, events, event subscriptions)? Every turn that
     is not the owner's, whatever `visitor_shell` says
     (abilityai/trinity-enterprise#1624). This judges the turn only: with the
-    switch on, a visitor's turn can run commands, and work it leaves behind (a
-    process, or a run it starts on the agent, rated as the owner's) can still
-    set up standing work after the turn has ended. Where the platform matches
-    a visitor to an account, the turn is rated as that account before this is
-    asked. A seated person's turn too, though it is owner tier and has the
+    switch on, a visitor's turn can run commands, and a process it leaves
+    behind can still set up standing work after the turn has ended. Where the
+    platform matches a visitor to an account, the turn is rated as that account
+    before this is asked. A seated person's turn too, though it is owner tier and has the
     shell (trinity-enterprise#1318, merge-train ruling 2026-11-21): a schedule
     the key creates is recorded as the owner's, so its runs would be the
     owner's own and outlive the seat."""
@@ -2146,6 +2175,53 @@ def acting_turn(db, principal) -> Optional[Tuple[str, Optional[str], Optional[in
     return result
 
 
+def dispatching_turn(db: Any, principal: Any) -> Optional[Tuple[str, Optional[str], Optional[int]]]:
+    """The rating of the turn a run this caller starts comes from: `acting_turn`,
+    or `NOBODY_BEHIND_IT` when an agent's key names no RUNNING turn of its agent
+    while a turn that is not the owner's own runs there
+    (abilityai/trinity-enterprise#1803).
+
+    The key resolves to the agent's owner, so a request that names no running
+    turn (no id, `manual`, an ended, queued, foreign or made-up one) would start
+    the owner's own run. Who is behind it cannot be told, so none of the people
+    running there is named either: a run is recorded for, and shown to, nobody
+    who may not have started it.
+
+    Asked about the key's agent, never the target: a run started on another
+    agent names nobody either, and so does what that one starts in turn. Turns
+    that cannot be read count as not the owner's. A request that names a running
+    turn keeps that turn's rating, whatever runs beside it.
+
+    Decided once per request: a start that is held for an approval or carried on
+    in the background records one answer, whatever ends meanwhile."""
+    acting = acting_turn(db, principal)
+    agent = getattr(principal, "agent_name", None)
+    if getattr(principal, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent):
+        return acting
+    decided = getattr(principal, "_dispatching_turn_cache", None)
+    if decided is not None:
+        kept: Optional[Tuple[str, Optional[str], Optional[int]]] = decided[0]
+        return kept
+    run = getattr(principal, "_acting_execution_id", None)
+    result = acting
+    try:
+        turns = list(_rated_rows(db, agent, db.get_running_turn_attribution(agent)))
+        beside = [actor for row, actor in turns if is_not_the_owners_own(actor)]
+        named = bool(run) and any(_field(row, "id") == run for row, _ in turns)
+        if beside and not named:
+            result = NOBODY_BEHIND_IT
+    except Exception:  # noqa: BLE001 - fail closed: nobody's run, never the owner's
+        logger.warning("[ent#1803] could not read the turns running on %s", agent, exc_info=True)
+        result = NOBODY_BEHIND_IT
+    if result is NOBODY_BEHIND_IT:
+        logger.info("event=dispatch_names_no_running_turn agent=%s rated=shared_person", agent)
+    try:
+        principal._dispatching_turn_cache = (result,)
+    except (AttributeError, ValueError):  # a stand-in principal that will not take it
+        pass
+    return result
+
+
 def seat_turn_schedule_person(db, principal) -> Optional[int]:
     """The seated person an agent key may create a schedule as, or None
     (trinity-enterprise#1623).
@@ -2207,7 +2283,9 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     would run as the owner. It carries that person instead, or no user for a
     visitor or a person with no account, so the child turn is no higher than its
     parent (ruling 2026-10-19): a row that names nobody and did not come in
-    through a visitor's door is a shared person with nobody behind it.
+    through a visitor's door is a shared person with nobody behind it. No user
+    either for a request that names no running turn while a turn that is not the
+    owner's own runs on the key's agent (`dispatching_turn`).
 
     A connector key carries no user (#5227). The key is one shared secret that
     proves no one's identity, so its turn is not the minting user's: the row
@@ -2215,7 +2293,7 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     answers a visitor."""
     if is_connector_key(principal):
         return None
-    acting = acting_turn(db, principal)
+    acting = dispatching_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
     return acting[2]
@@ -2235,14 +2313,15 @@ def turn_origin_is_unnamed_person(db, principal) -> bool:
     behind it (trinity-enterprise#1392): a person who has no account, and every
     other turn whose row names nobody and did not come in through a visitor's
     door (a task the agent sent while acting for such a person or for a
-    visitor, a wake for an ask that recorded no turn, whoever answered). A
-    visitor's own turn at the door is not one.
+    visitor, a wake for an ask that recorded no turn, whoever answered), or
+    names no running turn beside one that is not the owner's own
+    (`dispatching_turn`). A visitor's own turn at the door is not one.
 
     `turn_origin_user_id` answers None for such a turn, as it does for a
     visitor's, and the row it stamps is rated a shared person with nobody
     behind it (`_rate`), never a visitor. A producer that must not act for a
     person it cannot name (placing a phone call) asks this first and refuses."""
-    acting = acting_turn(db, principal)
+    acting = dispatching_turn(db, principal)
     return (
         acting is not None
         and not _is_the_owners_own(acting)
@@ -2347,7 +2426,7 @@ def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
     connector key (#5227)."""
     if is_connector_key(principal):
         return None
-    acting = acting_turn(db, principal)
+    acting = dispatching_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return default
     person = acting[2]

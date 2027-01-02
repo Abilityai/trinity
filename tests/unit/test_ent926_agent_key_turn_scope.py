@@ -309,16 +309,17 @@ def test_a_child_with_nobody_on_it_is_not_the_owners():
 
 def test_no_row_is_stamped_with_the_bare_caller_id():
     """Every site that stamps a new turn goes through turn_origin_user_id; a new
-    `source_user_id=current_user.id` would let an agent key dispatch as the owner."""
+    `source_user_id=current_user.id`, or `getattr(current_user, "id", …)`, would
+    let an agent key dispatch as the owner."""
     import ast
+    import re
     from pathlib import Path
     root = Path(dep.__file__).resolve().parent
     offenders = []
     for path in list((root / "services").rglob("*.py")) + list((root / "routers").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             if (isinstance(node, ast.keyword) and node.arg == "source_user_id"
-                    and isinstance(node.value, ast.Attribute) and node.value.attr == "id"
-                    and isinstance(node.value.value, ast.Name) and node.value.value.id == "current_user"):
+                    and re.match(r"(current_user\.id$|getattr\(current_user, 'id')", ast.unparse(node.value))):
                 offenders.append(f"{path.relative_to(root)}:{node.value.lineno}")
     assert offenders == [], f"use turn_tier_service.turn_origin_user_id: {offenders}"
 

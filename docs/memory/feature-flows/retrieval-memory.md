@@ -76,7 +76,10 @@ at its end get the same answer. Work the key starts after such a turn has
 ended is judged as the owner's own. The fires of a reminder or a loop the key set up are never
 affected: setting one up is standing work, which the standing-work fence refuses
 to the key while any turn that may not set up standing work runs, so each fire
-is the owner's work. **What this costs the owner:** nothing on a default agent.
+is the owner's work. **What this costs the owner:** nothing on a default agent,
+except for a start that names no running turn while a turn that is not the
+owner's own runs there: it is recorded for nobody, rated a shared person and so
+uses no shared memory (abilityai/trinity-enterprise#1803).
 On an agent with `visitor_shell` on, or with a seat, and only for rows started
 or running while such a turn runs, the owner's self-tasks, fan-outs and calls
 into other agents started by that agent's key get no retrieval memory (nothing captured, nothing

@@ -274,9 +274,9 @@ def test_the_batch_opens_only_legs_that_name_the_agent_and_carry_its_key(client,
 def test_the_list_holds_no_run_dispatched_for_the_turns_person(client, world):
     """By id only: outside such a turn the list on the target holds the key
     owner's runs, and in it none, for the person cannot open the target."""
+    own = _dispatch(client, world, None)                       # outside a turn: the owner's own run
     turn = _delegated_turn(world)
     run = _dispatch(client, world, turn)
-    own = _dispatch(client, world, None)                       # outside a turn: the owner's own run
     assert own.source_user_id == world.owner.id
     for expected in (set(), {own.id}):
         rows = get(client, world.key, f"/api/agents/{world.t}/executions").json()

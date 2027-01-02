@@ -68,8 +68,12 @@ def _row(trigger, **fields):
     return SimpleNamespace(**base)
 
 
+# The connector key of the DOORS below; any other key a row names is an agent's.
+KEYS = {"k1": "connector"}
+
+
 def _rated(row, visitor_shell):
-    db_ = World(executions={"e1": row}, visitor_shell=visitor_shell)
+    db_ = World(executions={"e1": row}, visitor_shell=visitor_shell, key_scopes=KEYS)
     tier, kind, person = T.turn_actor(db_, AGENT, "e1")
     return (tier, kind, person), db_
 
@@ -381,7 +385,8 @@ def _call_from(row, visitor_shell, monkeypatch):
         placed.update(kw)
         return {"call_id": "voip_x", "status": "ringing", "to_number": kw["to_number"]}
 
-    monkeypatch.setattr(voip, "db", World(executions={"e1": row}, visitor_shell=visitor_shell))
+    monkeypatch.setattr(voip, "db", World(executions={"e1": row}, visitor_shell=visitor_shell,
+                                         key_scopes=KEYS))
     monkeypatch.setattr(voip, "_require_enabled", lambda: None)
     monkeypatch.setattr(voip, "assert_tool_allowed", lambda *a, **k: None)
     monkeypatch.setattr(voip.voip_service, "place_outbound_call", _place)
@@ -419,7 +424,7 @@ def test_a_visitors_own_turn_at_the_door_places_the_call_for_nobody(row, visitor
 
 
 def _running(*rows):
-    db_ = World(visitor_shell=True)
+    db_ = World(visitor_shell=True, key_scopes=KEYS)
     db_.get_running_turn_attribution = lambda agent: list(rows)
     return db_
 

@@ -189,9 +189,11 @@ def shared_memory_turn(execution: Any) -> SharedMemoryTurn:
         tier, kind, person = turn_tier_service.turn_actor(db, agent_name or "", execution=execution)
         if turn_tier_service.restricts_standing_work(db, agent_name, tier, kind):
             return SharedMemoryTurn(False, person)
-        # Only a row rated as the owner's own (no person behind it) is the
-        # shape a key request that names no turn produces; a row that carries
-        # a person (delegated, member) was rated as that person's.
+        # Only a row rated as the owner's own (no person behind it). A start that
+        # names no running turn beside such a turn is nobody's already
+        # (`turn_tier_service.dispatching_turn`); this also covers a turn that
+        # began after the row did. A row that carries a person (delegated,
+        # member) was rated as that person's.
         if kind is None and _started_by_a_key_beside_a_shell_turn(db, execution):
             return SharedMemoryTurn(False, None)
         return SharedMemoryTurn(True, None)

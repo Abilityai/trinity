@@ -614,6 +614,9 @@ class User(BaseModel):
     _acting_execution_id: Optional[str] = PrivateAttr(default=None)
     # The turn_tier_service answer for it, computed once per request.
     _acting_turn_cache: Optional[tuple] = PrivateAttr(default=None)
+    # abilityai/trinity-enterprise#1803: `turn_tier_service.dispatching_turn`'s
+    # answer, as a one-item tuple, so every record of one request agrees.
+    _dispatching_turn_cache: Optional[tuple] = PrivateAttr(default=None)
     # trinity-enterprise#872: `dependencies.principal_reach`'s per-request memo of
     # an agent key's fleet reach. Private, never serialized; None until read.
     _fleet_reach: Optional[set] = PrivateAttr(default=None)
