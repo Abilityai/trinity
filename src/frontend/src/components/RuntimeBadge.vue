@@ -65,6 +65,20 @@
       <polyline points="16 9 19 12 16 15" />
     </svg>
 
+    <!-- OpenCode (the "O" of its logo) -->
+    <svg
+      v-else-if="isOpenCodeRuntime"
+      class="w-3.5 h-3.5"
+      viewBox="0 0 16 20"
+      fill="currentColor"
+    >
+      <path d="M12 16H4V8H12V16Z" opacity="0.4" />
+      <path d="M12 4H4V16H12V4ZM16 20H0V0H16V20Z" />
+    </svg>
+
+    <!-- A runtime this badge does not know: where the label is off, the icon is all there is -->
+    <CpuChipIcon v-else class="w-3.5 h-3.5" />
+
     <!-- Label -->
     <span v-if="showLabel">{{ label }}</span>
   </span>
@@ -72,6 +86,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { CpuChipIcon } from '@heroicons/vue/24/outline'
 
 const props = defineProps({
   runtime: {
@@ -105,10 +120,15 @@ const isCodexRuntime = computed(() => {
   return props.runtime === 'codex'
 })
 
+const isOpenCodeRuntime = computed(() => {
+  return props.runtime === 'opencode'
+})
+
 const label = computed(() => {
   if (isClaudeRuntime.value) return 'Claude'
   if (isGeminiRuntime.value) return 'Gemini'
   if (isCodexRuntime.value) return 'Codex'
+  if (isOpenCodeRuntime.value) return 'OpenCode'
   return props.runtime
 })
 
@@ -116,6 +136,7 @@ const tooltipText = computed(() => {
   if (isClaudeRuntime.value) return 'Anthropic Claude Code Runtime'
   if (isGeminiRuntime.value) return 'Google Gemini CLI Runtime'
   if (isCodexRuntime.value) return 'OpenAI Codex CLI Runtime'
+  if (isOpenCodeRuntime.value) return 'OpenCode Runtime'
   return `Runtime: ${props.runtime}`
 })
 
@@ -129,6 +150,7 @@ const badgeClasses = computed(() => {
   if (isCodexRuntime.value) {
     return 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
   }
+  // OpenCode too: its own logo is black, white and gray.
   return 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-600'
 })
 </script>
