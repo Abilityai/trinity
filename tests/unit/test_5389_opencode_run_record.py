@@ -630,3 +630,56 @@ def test_a_source_that_refuses_the_saved_model_leaves_it_named(source, monkeypat
     monkeypatch.setattr(msp._provider.__class__, "resolve_model", refuse)
     assert _run_model(PIN, "opencode") == (PIN, "schedule")
     assert _run_model(None, "opencode") == (None, "agent")
+
+
+# --------------------------------------------------------------------------- #
+# The schedule routes: the response names the model its runs use
+# --------------------------------------------------------------------------- #
+def _schedule_routes(runtime, saved):
+    """The real list and get routes, with a real JWT, on an agent whose runtime
+    is on record, over one schedule saved with ``saved``. The #4281 harness."""
+    import uuid
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from database import db
+    from db_models import ScheduleCreate, UserCreate
+    from dependencies import create_access_token
+    from routers import schedules as schedules_router
+
+    username = f"p5389-{uuid.uuid4().hex[:8]}@example.com"
+    db.create_user(UserCreate(username=username, email=username, role="creator", password="x"))
+    agent = f"a5389-{uuid.uuid4().hex[:8]}"
+    db.register_agent_owner(agent, username)
+    db.set_recorded_runtime(agent, runtime, "")
+    sid = db.create_schedule(agent, username, ScheduleCreate(
+        name=f"brief-{uuid.uuid4().hex[:8]}", cron_expression="0 9 * * 1",
+        message="Weekly brief", timezone="UTC", model=saved)).id
+    app = FastAPI()
+    app.include_router(schedules_router.router)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': username})}"}
+
+    def read():
+        listed = client.get(f"/api/agents/{agent}/schedules", headers=headers)
+        opened = client.get(f"/api/agents/{agent}/schedules/{sid}", headers=headers)
+        assert listed.status_code == opened.status_code == 200, (listed.text, opened.text)
+        row = next(r for r in listed.json() if r["id"] == sid)
+        return {surface: (body["run_model"], body["run_model_source"])
+                for surface, body in (("list", row), ("get", opened.json()))}
+    return read
+
+
+@pytest.mark.parametrize("runtime,saved,answered", [
+    ("opencode", PIN, (LEVEL, "agent")),                      # the reported case
+    ("opencode", "included-small", ("included-small", "schedule")),
+    ("opencode", None, (LEVEL, "agent")),
+    *[(r, PIN, (None, None)) for r in OTHERS],
+])
+def test_the_schedule_routes_answer_the_model_the_runs_use(source, monkeypatch, runtime, saved, answered):
+    """The wiring `schedule_run_model` → `_schedule_response` → the response:
+    an OpenCode schedule's row names the agent's model, not the saved Claude one."""
+    monkeypatch.setattr(_Source, "is_managed", lambda self, agent_name: True)
+    read = _schedule_routes(runtime, saved)
+    assert read() == {"list": answered, "get": answered}
