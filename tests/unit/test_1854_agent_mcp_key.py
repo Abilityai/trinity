@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -761,14 +762,16 @@ def test_19d_container_env_outranks_usage_derived_health(keys_db, monkeypatch):
     health table, so leaving them unreachable ships the panel half-blind."""
     from database import db
     from services import agent_mcp_key_service as svc
-    from utils.helpers import utc_now_iso
+    from utils.helpers import to_utc_iso, utc_now_iso
 
     url = "http://mcp-server:8080/mcp"
     _mk_agent("scout")
     live = db.create_agent_mcp_api_key("scout", "owner")
     # Make the usage-derived classifier say `active`, so only the env can fail it.
+    # The status reads the newest active key, so this row has to be newer than
+    # `live`, which was created just now: a fixed date stops being so (#5582).
     _mk_key("k-used", "scout", last_used_at=utc_now_iso(),
-            created_at="2030-01-01T00:00:00Z")
+            created_at=to_utc_iso(datetime.now(timezone.utc) + timedelta(days=1)))
 
     monkeypatch.setattr(svc, "get_agent_container", lambda name: _container({}))
     assert svc.get_agent_mcp_key_status("scout").health == "env_absent"

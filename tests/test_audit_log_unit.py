@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import tempfile
 import types
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -1055,10 +1055,13 @@ def test_export_entries_by_time_range(audit_service, audit_ops):
             actor_user=types.SimpleNamespace(id=1, email="a@b"),
         )
     )
-    # Fetch with wide time range
+    # Fetch with wide time range. The entry is stamped now, so the range ends
+    # after now, not on a fixed date (#5582).
+    from utils.helpers import to_utc_iso
+
     entries = audit_ops.get_audit_entries(
         start_time="2020-01-01T00:00:00Z",
-        end_time="2030-01-01T00:00:00Z",
+        end_time=to_utc_iso(datetime.now(timezone.utc) + timedelta(days=1)),
         limit=100_000,
     )
     assert len(entries) >= 1
