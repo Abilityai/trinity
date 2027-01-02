@@ -822,6 +822,7 @@ class SchedulerService:
         origin: Optional[ExecutionOrigin] = None,
         execution=None,
         context: Optional[str] = None,
+        schedule_version: Optional[datetime] = None,
     ):
         """Execute schedule after acquiring lock.
 
@@ -839,6 +840,12 @@ class SchedulerService:
             context: A webhook caller's context (#4369), appended to the
                 message under a data-not-instructions frame. Only applied when
                 triggered_by == "webhook".
+            schedule_version: The `updated_at` of the version the pre-created
+                row was built from and the run's access was decided on (a Run
+                now that named one). Everything dispatched below (message, model, tools,
+                timeout, delivery) is read from the schedule re-read here, so a
+                schedule that is no longer that version fails the row and sends
+                nothing.
         """
         schedule = self.db.get_schedule(schedule_id)
         if not schedule:
@@ -846,6 +853,16 @@ class SchedulerService:
             # Deleted between the trigger response and this task starting.
             self._abandon_precreated_execution(
                 execution, "Schedule was deleted before the run started"
+            )
+            return
+
+        if schedule_version is not None and schedule.updated_at != schedule_version:
+            logger.info(
+                f"Schedule {schedule_id} changed between the trigger and the dispatch; "
+                "the version the run was decided on is no longer current, nothing sent"
+            )
+            self._abandon_precreated_execution(
+                execution, "The schedule changed after this run was requested, before it started"
             )
             return
 

@@ -425,7 +425,8 @@ class TestNginxForwardsTheClientScheme:
         # the scheme on one of them would mint tokens for the wrong origin.
         # 4 since ent#623: the /.well-known/aauth- discovery location forwards it too.
         # 5 since ent#873: /ws forwards the client and the scheme like the rest.
-        assert self.SERVER.count("proxy_set_header X-Forwarded-Proto $fwd_proto;") == 5
+        # 7 since ent#1752: /oauth/ and the /.well-known/oauth- documents.
+        assert self.SERVER.count("proxy_set_header X-Forwarded-Proto $fwd_proto;") == 7
         assert self.MAIN.count("proxy_set_header") == 0
 
     def test_hsts_still_reads_the_incoming_header_directly(self):

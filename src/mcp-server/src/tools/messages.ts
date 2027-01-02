@@ -9,8 +9,10 @@ import { z } from "zod";
 import { ApiError, TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
+import { ROLE_ID_TEACHING, ROLE_RUN_NOTE, roleAddress } from "./role_address.js";
 import { DELEGATION_RULE } from "../delegation_contract.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields } from "./intent_key.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 /** What the agent is told after a Workspace delivery (ent#1221). */
 const WORKSPACE_INBOX_NOTE =
@@ -26,11 +28,15 @@ function structuredRefusal(error: unknown): Record<string, unknown> | null {
   try {
     const detail = (JSON.parse(error.body) as { detail?: unknown }).detail;
     if (detail && typeof detail === "object" && typeof (detail as { code?: unknown }).code === "string") {
-      const d = detail as { code: string; message?: unknown; channels?: unknown };
+      const d = detail as { code: string; role?: unknown; message?: unknown; channels?: unknown };
+      // trinity-enterprise#1853: for a role id the refusal also covers a seat an
+      // agent holds that the sender may not call, so it never says "unfilled".
+      const roleId = typeof d.role === "string" && d.role.startsWith("role:");
       const flag =
         error.status === 403 ? { not_authorized: true }
         : error.status === 404 ? { recipient_not_found: true }
-        : d.code === "role_unassigned" ? { seat_unfilled: true }
+        : error.status === 429 ? { rate_limited: true }
+        : d.code === "role_unassigned" && !roleId ? { seat_unfilled: true }
         : {};
       return {
         success: false,
@@ -115,8 +121,11 @@ export function createMessageTools(
         "`chat_with_agent`'s description)." +
         INTENT_KEY_TEACHING,
       parameters: z.object({
-        to: z.enum(["primary", "approver", "viewer"]).optional()
-          .describe("The role to message. The platform resolves the person. Use this, not recipient_email."),
+        to: roleAddress(["primary", "approver", "viewer"]).optional()
+          .describe(
+            "The role to message: primary, approver, viewer, or role:<id>. The platform resolves who " +
+            "receives it. Use this, not recipient_email. " + ROLE_ID_TEACHING
+          ),
         recipient_email: z.string().email().optional()
           .describe(
             "Deprecated — use `to`. The verified email address of the recipient. " +
@@ -154,7 +163,7 @@ export function createMessageTools(
       execute: async (
         params: {
           recipient_email?: string;
-          to?: "primary" | "approver" | "viewer";
+          to?: string;
           text: string;
           channel?: "auto" | "telegram" | "slack" | "web";
           reply_to_thread?: boolean;
@@ -217,10 +226,10 @@ export function createMessageTools(
             dedup_label: params.dedup_label,
             idempotency_key: params.idempotency_key,
             idempotency_ttl: params.idempotency_ttl,
-          });
+          }, authContext?.executionId);
 
           if (result.success) {
-            return JSON.stringify({
+            const body = {
               success: true,
               agent_name: agentName,
               // A role is echoed as the role — never the person it resolved to.
@@ -229,13 +238,21 @@ export function createMessageTools(
               message_id: result.message_id,
               ...((result as { delivery?: string }).delivery === "workspace_inbox"
                 ? { delivery: "workspace_inbox", note: WORKSPACE_INBOX_NOTE }
-                : {}),
+                : result.delivery
+                  // trinity-enterprise#1853: handed to the agent that holds the seat.
+                  ? { delivery: result.delivery,
+                      ...(result.delivery === "waiting_for_approval" ? {} : { note: ROLE_RUN_NOTE }) }
+                  : {}),
               ...intentResultFields(result as Record<string, unknown>),
-            }, null, 2);
+            };
+            // ent#1760: held for an approval, so nothing has reached the seat's holder yet.
+            return result.delivery === "waiting_for_approval" ? toolUnsure(context, body) : JSON.stringify(body, null, 2);
           } else {
             return JSON.stringify({
               success: false,
               error: result.error || "Unknown error sending message",
+              ...(result.delivery ? { delivery: result.delivery } : {}),
+              ...(result.delivery_reason ? { delivery_reason: result.delivery_reason } : {}),
             }, null, 2);
           }
         } catch (error) {
@@ -246,7 +263,7 @@ export function createMessageTools(
           // substring check below can misclassify it.
           const refusal = structuredRefusal(error);
           if (refusal) {
-            return JSON.stringify(refusal, null, 2);
+            return toolFailed(context, refusal);
           }
 
           // Parse specific error types.

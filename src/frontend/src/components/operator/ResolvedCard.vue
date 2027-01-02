@@ -89,7 +89,7 @@ import { computed } from 'vue'
 import { useOperatorQueueStore } from '../../stores/operatorQueue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentNameTooltip } from '../../utils/agentName'
-import { queueSyncBadge, queueEnding, queueEndingText, queueReaskBadges, decisionLabel } from '../../utils/operatorQueue'
+import { queueSyncBadge, queueEnding, queueEndingBy, queueEndingText, queueReaskBadges, decisionLabel } from '../../utils/operatorQueue'
 import { formatLocalDateTime } from '../../utils/timestamps'
 import AgentAvatar from '../AgentAvatar.vue'
 import BaseBadge from '../base/BaseBadge.vue'
@@ -129,7 +129,8 @@ const endedAtAbsolute = computed(() => (ending.value?.when ? formatLocalDateTime
 // An answer's "who" rides beside its time; a cancel / expiry names it in its label.
 const endingMeta = computed(() => {
   const parts = []
-  if (ending.value?.kind === 'answered' && ending.value.who) parts.push(`by ${ending.value.who}`)
+  const by = ending.value?.kind === 'answered' ? queueEndingBy(ending.value) : ''
+  if (by) parts.push(by)
   if (ending.value?.when) parts.push(timeAgo(ending.value.when))
   return parts.join(' · ')
 })

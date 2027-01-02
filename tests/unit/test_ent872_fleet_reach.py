@@ -796,6 +796,13 @@ _ALLOW = {
         "an ask's ending is person-only at every route (reject_non_person_principal)",
     ("services/person_mention_service.py", "_room_access_row"):
         "decides about the PERSON row being mentioned (looked up by email), never a principal's fleet",
+    ("services/system_service.py", "_owner_is_admin"):
+        "reads the role of an apply member's recorded OWNER (a username from the ownership row) to "
+        "predict whether that owner can open a member the run creates; selects no fleet, and the "
+        "apply route is require_person (trinity#4985)",
+    ("services/turn_tier_service.py", "_is_admin"):
+        "asks whether the PERSON on a run's row is an admin, to take the role away from a turn their "
+        "agent sent; selects no fleet (trinity-enterprise#1857)",
     ("services/ws_identity_service.py", "resolve_ws_identity"):
         "a /ws ticket subject is a person (the ticket route is require_person)",
     ("services/guardrail_event_service.py", "fleet_agent_names"):
@@ -838,6 +845,12 @@ _ALLOW = {
     ("services/turn_tier_service.py", "schedule_run_cause"):
         "#4281: the role compared is a schedule creator's user row, never the caller's, and only to "
         "keep the cause from contradicting the tier; selects no roster",
+    ("services/turn_tier_service.py", "_lost_access"):
+        "trinity-enterprise#1623: the role compared is a schedule creator's user row, never the "
+        "caller's, to tell whether that person can still open the agent; selects no roster",
+    ("services/turn_tier_service.py", "_preload_access"):
+        "trinity-enterprise#1623: RunTierLookups' preload of _lost_access's rule for schedule "
+        "creators (user rows), never the caller's; selects no roster",
     ("services/ws_identity_service.py", "event_stream_identity"):
         "an agent key returns agent_reach_names as a non-admin slot before the role compare",
     ("services/ws_identity_service.py", "accessible_agents_for"):
@@ -1043,6 +1056,23 @@ _DB_EXEMPT = {
     ("services/client_roster_service.py", "revoke_client"):
         "unshares a channel client as the owner; its only caller, POST /{agent_name}/clients/revoke, "
         "is require_person + OwnedAgentByName (trinity-enterprise#21)",
+    ("services/event_dispatch_service.py", "permission_block_reason"):
+        "owner_can_use_edge takes two AGENT names and rates the subscriber's recorded OWNER, never "
+        "a requesting principal; it narrows delivery and names why on a row, it grants nothing "
+        "(trinity#4577, trinity#4986)",
+    ("services/metric_access_service.py", "can_read_agent_metrics"):
+        "owner_can_use_edge takes two AGENT names and rates the reader's recorded OWNER, never a "
+        "requesting principal; it narrows the metric grant, it grants nothing (trinity#4577)",
+    ("services/agent_service/permissions.py", "_refuse_unusable_target"):
+        "owner_can_use_edge takes two AGENT names and rates the source's recorded OWNER; its only "
+        "caller, add_agent_permission_logic, runs it after the can_user_share_agent + "
+        "agent_may_reach(manage=True) gate on a require_person route (trinity#4577)",
+    ("services/peer_skill_policy.py", "drift_report"):
+        "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
+        "requesting principal; it drops pairs a grant could not unblock from an admin-only report (trinity#4577)",
+    ("services/peer_skill_policy.py", "peer_sources"):
+        "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
+        "requesting principal; it narrows the inbound set, it grants nothing (trinity#4577)",
 }
 
 

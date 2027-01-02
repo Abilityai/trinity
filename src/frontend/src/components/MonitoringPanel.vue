@@ -227,13 +227,22 @@
             </div>
 
             <div class="flex items-center gap-4">
-              <!-- Issues list -->
-              <div v-if="agent.issues && agent.issues.length > 0" class="text-right">
-                <div class="text-sm text-status-danger-600 dark:text-status-danger-400">
+              <!-- Issues list. #4893: while monitoring is off, `reading_note` gives
+                   the reading's age; it is information, not an issue, so it is
+                   never counted. It is shown under the issue line too, so a
+                   days-old issue is not read as current. -->
+              <div v-if="agent.issues?.length || agent.reading_note" class="text-right">
+                <div v-if="agent.issues?.length" class="text-sm text-status-danger-600 dark:text-status-danger-400">
                   {{ agent.issues.length }} issue{{ agent.issues.length > 1 ? 's' : '' }}
                 </div>
-                <div class="text-xs text-gray-500 dark:text-gray-400 max-w-xs truncate">
-                  {{ agent.issues[0] }}
+                <div class="text-xs text-gray-500 dark:text-gray-400 max-w-xs">
+                  <div v-if="agent.issues?.length" class="truncate">{{ agent.issues[0] }}</div>
+                  <div
+                    v-if="agent.reading_note"
+                    class="truncate"
+                    :title="agent.reading_note"
+                    data-testid="reading-note"
+                  >{{ agent.reading_note }}</div>
                 </div>
               </div>
 

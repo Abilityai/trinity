@@ -8,9 +8,9 @@ decides the match at dispatch, right after its own access gate, and records the
 matched account on the row (`schedule_executions.source_matched_user_id`); the
 row is then rated as that account by the normal rules: the owner and an admin
 are `owner`, a shared person is a shared `person`. Anything unverified,
-multi-party or unmatched stays a visitor, and so does every Slack sender: a
-Slack profile address is the Slack workspace's word, not a code the platform
-sent.
+multi-party or unmatched stays a visitor, and so does a Slack sender known by
+the profile address only: that is the Slack workspace's word, not a code the
+platform sent (a redeemed one matches, abilityai/trinity-enterprise#1688).
 
 Every test drives the real door: the channel router's `_handle_message_inner`
 with the real Slack, Telegram and WhatsApp adapters' identity code, the public
@@ -222,7 +222,7 @@ def channel(world, monkeypatch):
     monkeypatch.setattr(mr, "build_public_channel_caller_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "build_voice_capability_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "format_user_memory_block", lambda *a, **k: None)
-    monkeypatch.setattr(mr.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mr.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
 
     async def _resolve(self, adapter, message, channel):
         return AGENT, "bot-token"
@@ -286,18 +286,31 @@ def _slack_dm(team=TEAM):
 
 
 @pytest.mark.parametrize("who", [OWNER, ADMIN, MATE])
-def test_slack_dm_from_a_confirmed_full_member_stays_a_visitor(world, channel, monkeypatch, who):
-    """Slack is parked: the address `users.info` reports for a confirmed full
-    member of the connected workspace still lets the sender in, but it is the
-    workspace's word, not a code the platform sent, so the turn is never rated
-    as the account it names, not even the owner's or an admin's."""
+def test_slack_dm_with_only_a_profile_address_stays_a_visitor(world, channel, monkeypatch, who):
+    """The address `users.info` reports for a confirmed full member of the
+    connected workspace still lets the sender in, but it is the workspace's
+    word, not a code the platform sent, so the turn is never rated as the
+    account it names, not even the owner's or an admin's."""
     adapter = _slack(monkeypatch, _slack_user(EMAIL[who]))
     eid = _turn(channel, adapter, _slack_dm())
     # The real identity path resolved the address (so the visitor below is the
-    # park, not a profile that failed to read).
+    # rule, not a profile that failed to read).
     assert channel.calls[-1]["source_channel_client"] == EMAIL[who].lower()
     assert _rated(world, eid) == VISITOR
     assert not _matched(eid)
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+])
+def test_slack_dm_of_a_sender_who_redeemed_a_code_is_rated_as_the_account(world, channel, monkeypatch, who, expected):
+    """abilityai/trinity-enterprise#1688: the sign-in decides, whatever the profile says."""
+    world.db.set_slack_sign_in(TEAM, "U0FAKE1", EMAIL[who])
+    eid = _turn(channel, _slack(monkeypatch, _slack_user(STRANGER_EMAIL)), _slack_dm())
+    assert _rated(world, eid) == expected(world)
 
 
 # -- Telegram ----------------------------------------------------------------
@@ -460,7 +473,7 @@ def public(world, monkeypatch):
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed", lambda: True)
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed_for", lambda email: True)
     monkeypatch.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
-    monkeypatch.setattr(pcs.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(pcs.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
     background = []
 
     async def _background(**kwargs):
@@ -575,16 +588,16 @@ def test_public_link_seated_person_is_matched_only_through_the_seat_answer(world
 
 
 @pytest.mark.parametrize("who", [SUSPENDED, ADMIN, OWNER])
-def test_public_link_suspended_account_is_never_matched(world, public, who):
-    """This door has no suspended-account check of its own (an open-access agent
-    lets the address through); the match refuses it."""
+def test_public_link_suspended_account_is_refused_before_the_match(world, public, who):
+    """trinity#5226: the door reads the account's suspension itself, on every
+    request that carries a session, so a session minted before the suspension
+    reaches neither the dispatch nor the match (the match's own refusal is
+    pinned by `test_door_match_refuses_a_suspended_admin`)."""
     tok = _session(public, EMAIL[who])
     _suspend(who)
     r = _public_chat(public, tok)
-    assert r.status_code == 200, r.text
-    eid = public.dispatch.ids[-1]
-    assert not _matched(eid)
-    assert _rated(world, eid) == VISITOR
+    assert r.status_code == 401, r.text
+    assert public.dispatch.ids == []
 
 
 def test_public_link_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, public, monkeypatch):
@@ -919,7 +932,8 @@ def test_the_column_counts_only_on_a_door_trigger(world, trigger):
     if not _has_column():
         pytest.fail("no source_matched_user_id column")
     eid = _door_row(world, trigger, OWNER, OWNER_EMAIL)
-    expected = OWNER_TIER if trigger == "schedule" else VISITOR
+    expected = (OWNER_TIER if trigger == "schedule"
+                else VISITOR if trigger in ("a2a", "paid") else ("share", "person", None))
     assert _rated(world, eid) == expected
 
 
@@ -963,14 +977,14 @@ def test_a_child_turn_of_a_visitor_turn_carries_nobody(world):
 
 @pytest.mark.parametrize("who,expected", [
     (MATE, lambda w: ("owner", "delegated", w.ids[MATE])),
-    (None, lambda w: VISITOR),
+    (None, lambda w: ("share", "person", None)),
 ])
 def test_a_matched_persons_call_into_a_sibling_they_cannot_open_follows_the_delegation_rule(world, who, expected):
     """A matched shared person's door turn calls another agent of the same
     owner, one the person cannot open. The child carries the person, as a
     Workspace person's child does, so the existing delegation rule runs it at
     that agent's owner tier with the person named. A visitor's child carries
-    nobody and stays a visitor there."""
+    nobody, and is a shared person with nobody behind it there."""
     from db.write_params import TaskExecutionFields
     from models import User
     T, callee = _tts(), "zq1625-callee"
@@ -1390,6 +1404,8 @@ _ALLOWED = {
     ("db/schedules/executions.py", "_row_to_schedule_execution"),
     ("db/schedules/executions.py", "get_running_turn_attribution"),
     ("db/schedules/executions.py", "get_turn_attribution"),
+    # the pull claim reads it back, so the claimed row rates as the pushed one
+    ("db/schedules/queue.py", "claim_next_queued"),
     # the rating
     ("services/turn_tier_service.py", "<module>"),
     ("services/turn_tier_service.py", "_door_person"),

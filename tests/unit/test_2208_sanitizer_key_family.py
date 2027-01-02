@@ -73,3 +73,14 @@ def test_short_sk_tokens_are_left_alone(sanitizers, copy_name):
     unreadable."""
     text = "locale sk-SK selected; ticket sk-42 closed"
     assert sanitizers[copy_name].sanitize_text(text) == text
+
+
+@pytest.mark.parametrize("copy_name", ["backend", "agent_server"])
+@pytest.mark.parametrize("head", ["trinity_sit_a_", "trinity_sit_r_", "trinity_sic_"])
+def test_a_sign_in_token_is_redacted_whole(sanitizers, copy_name, head):
+    """An access token, a refresh token and a code of the MCP sign-in
+    (abilityai/trinity-enterprise#1752). `-` and `_` belong to the secret part."""
+    secret = head + "0123456789abcdef" * 2 + "_" + "a-B_" * 10 + "c-1"
+    out = sanitizers[copy_name].sanitize_text(f"refused {secret}, request req_123")
+    assert "a-B_" not in out and "c-1" not in out and "req_123" in out, out
+    assert "trinity_sit_tokens" in sanitizers[copy_name].sanitize_text("table trinity_sit_tokens")

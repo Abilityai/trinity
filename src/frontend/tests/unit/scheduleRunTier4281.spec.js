@@ -13,6 +13,8 @@ import {
   deliveryDecision,
   takeOverBody,
   takeOverRefusalText,
+  runNowBody,
+  runNowRefusalText,
   restrictedTurnOf,
   restrictedRunSentence,
 } from '../../src/utils/scheduleRunTier'
@@ -77,6 +79,25 @@ describe('warnsOnRunNow: an owner-tier person on a shared_person schedule', () =
 
   it('never tells a share holder the run has owner access', () => {
     expect(warnsOnRunNow(shared(), false)).toBe(false)
+    expect(warnsOnRunNow(shared({ run_now_lifts: true }), false)).toBe(false)
+  })
+
+  it('the read decides when it says: a seated person’s schedule rated owner is reviewed too', () => {
+    expect(warnsOnRunNow(shared({ runs_as: 'owner', run_now_lifts: true }), true)).toBe(true)
+    expect(warnsOnRunNow(shared({ run_now_lifts: false }), true)).toBe(false)
+  })
+})
+
+describe('the Run now request', () => {
+  it('names the version reviewed, verbatim', () => {
+    expect(runNowBody(shared({ updated_at: '2026-11-01T08:00:00.123456Z' })))
+      .toEqual({ expected_updated_at: '2026-11-01T08:00:00.123456Z' })
+  })
+
+  it('a changed schedule is said in user words; an unknown or inherited key reads the fallback', () => {
+    expect(runNowRefusalText('schedule_changed_since_review', 'x')).toMatch(/changed after you opened this review/)
+    expect(runNowRefusalText('constructor', 'fallback')).toBe('fallback')
+    expect(runNowRefusalText(undefined, 'fallback')).toBe('fallback')
   })
 })
 

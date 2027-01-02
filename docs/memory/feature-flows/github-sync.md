@@ -20,9 +20,22 @@ reservation:
 | `kind=agent`, probe unverifiable | source | fail safe |
 | `kind=agent`, no token | source | nothing pushes anonymously (ent#123) |
 | `kind=agent`, only the platform-wide token (tier `global`) | source, never probed | being able to push is not owning the repo — the admin's token can write shared template repos (ent#162 class) |
+| `kind=agent`, a repo the registered repo-token provider covers (tier `app`, trinity-enterprise#1279), installation grants `contents: write`, no other agent bound to the repo, not a catalog template, probe `ok` | **working branch**, container in broker mode | `GET /user` answers 403 for an installation token, and the owner always equals the installation account, so what the installation grants and whether the repo is shared decide |
+| `kind=agent`, tier `app`, installation read-only / repo shared / catalog / probe refused | source | named reason; another agent's name is never shown |
+| explicit `source_mode=false`, tier `app`, catalog or shared repo | 400 `GITHUB_APP_SHARED_REPO` | the provider needs no credential from the creator |
+| explicit `source_mode=false`, tier `app`, installation without `contents: write` | 400 `GITHUB_APP_NO_WRITE` | every push would fail |
+| tier `app` working branch, another agent bound to the repo once the row is inserted | 409 `GITHUB_APP_SHARED_REPO` | two creates at once both pass the first check |
 | ephemeral ghost | source | its workspace is throwaway (ent#69) |
 | `kind=deployment` | source | a deployment of a codebase |
 | fork-to-own | fork's own trio | it owns its fork |
+
+Create-time GitHub reads (template, access and ref checks, push probe, avatar,
+copy snapshot) use `crud._create_time_token`: the PAT ladder, with the provider
+between the per-user and the platform tier. A covered repo whose token cannot
+be produced fails the create with 503 `GITHUB_APP_TOKEN_UNAVAILABLE` and never
+falls back to the platform PAT. An app installed on "All repositories" fails it
+with 400 `GITHUB_APP_ALL_REPOSITORIES`. A provider that does not report the
+selection is not used for the create, which gets the PAT ladder's answer. Requirements: `requirements/github.md` §11.22.
 
 The decision is logged (`[ent#705] git mode for …`) and returned as
 `git_mode` on the create response only, never on the `/ws` broadcast (#918).
@@ -361,7 +374,11 @@ This runs two `docker exec` steps inside the agent container:
    runs `git ls-files -ci --exclude-standard | xargs -0 git rm --cached`
    so files that were force-tracked before a pattern was added (e.g.
    `.cache/foo` from an old agent) are removed from the index. Working-tree
-   files are left on disk; only the index changes. Because the canonical block
+   files are left on disk; only the index changes. A file with Git's skip-worktree
+   flag goes too (`--sparse`) on an image with the untracked-file guard; without
+   the guard only Codex's login files do, because there the flag is what keeps the
+   live file. File names are read literally (`--literal-pathspecs`). The Push
+   reports the files that left the index, and logs a line when one did not. Because the canonical block
    now sits ABOVE the agent's rules, `git ls-files -ci` no longer lists a path
    an **effective** negation covers — git itself enforces "untrack only when no
    agent-authored negation covers it", with no allowlist and no second exemption
@@ -436,6 +453,40 @@ non-git `workspace/`, so the whole #462 migration silently no-op'd for them.
 fleet-wide patterns and `git rm --cached`s files that now match a rule —
 working-tree files are untouched and history is **not** rewritten, so anything
 already pushed stays in history (credential rotation is separate work).
+
+---
+
+## Hooks During Platform Syncs (trinity-enterprise#1770)
+
+No git hook runs when the platform runs git in the agent: not the repository's
+`.git/hooks`, not a `core.hooksPath` folder, not husky's `.husky/_` or the
+pre-commit framework's hook. Each platform git command that can run a hook
+carries `core.hooksPath=/dev/null` as a command-line option (`-c`) or as
+`GIT_CONFIG_PARAMETERS` in the exec's own environment, which outranks every
+config file (an included one too) and the environment the command inherits.
+Commands that touch no ref and no index (`rev-parse`, `ls-files`,
+`remote get-url`, ...) run no hook and do not carry it.
+
+| Where | Git it runs | How the setting rides |
+|-------|-------------|-----------------------|
+| Agent server, `utils/registered_run.py::run_registered` | auto-sync cycle, scheduled pull, git status, maintenance, the `clean` pull, every git child it spawns | `GIT_NO_HOOKS` spliced into the child's argv |
+| Agent server, `routers/git.py` | `sync_to_github`, `pull_from_github`, `_git` (reset-to-main) | `*GIT_NO_HOOKS` on each `subprocess.run` argv |
+| `startup.sh` GitHub block | clone, fetch, checkout, push at container start | a `git` shell function with `-c`, unset after the block |
+| Backend `git_service/provisioning.py` | enabling GitHub sync: init, first commit, push, working branch | `environment=gitignore.GIT_NO_HOOKS_ENV` on the execs |
+| Backend `git_service/remotes.py` | the bind-to-your-repository push | `-c` (the exec's `GIT_CONFIG_*` already carry the credential) |
+| Backend sweeps (`gitignore.py`, `gitignore_clone.py`, `personal_files.py`), `skill_service.py`, `script_playbook_service.py` | `git rm --cached`, `git update-index` (the freeze of people's files), `git status` | `-c` |
+| Backend `gitignore.CONTAINER_ONLY_SETTINGS_GUARD`, `git_credential_helper` scrub script | `git reset`/`git rm` of `.claude/settings.json`; the scrub's `git` wrapper | `-c` |
+
+Git the agent runs in a turn, and git an owner runs in the terminal, is
+unchanged: the agent server's own environment does not carry the setting, and
+`startup.sh` removes its `git` function before it starts the agent server.
+
+Tests: `tests/unit/test_ent1770_platform_git_no_hooks.py` (agent server and
+`startup.sh`, real repositories), `tests/unit/test_ent1770_backend_git_no_hooks.py`
+(the backend's in-container git, run for real on a local repository), and
+`tests/unit/test_ent1770_git_no_hooks_guard.py` (reads the base image's Python
+and shell scripts and the backend; fails when a git call that can run a hook
+lacks the option).
 
 ---
 
@@ -994,6 +1045,11 @@ short-lived token per git operation, so the platform PAT is never written to it.
 A container that cannot be read may be one of these: it is listed under `failed`
 and gets no token.
 
+**`skipped_app_working_branch`** (trinity-enterprise#1279): a working branch
+created through the GitHub App (`agent_git_config.via_token_provider`) never
+holds the platform PAT, including while its repo is not covered. A running agent
+whose git config cannot be read is listed under `failed` and gets no token.
+
 **`skipped_env_unreadable`** (trinity-enterprise#1073): the agent did not hand
 `.env` back as text (non-UTF-8 bytes, a read error, or an image too old to
 report the file absent), so step 3's whole-file write is skipped rather than
@@ -1140,6 +1196,8 @@ Returns git configuration including source mode settings:
   "sync_enabled": true
 }
 ```
+
+**Below the owner tier, while the owner keeps files for themselves (trinity-enterprise#1636):** `git/status` and `git/pull` leave those paths out of every list, `output` is dropped, and git's own words (`message` of a pull, `last_error_summary` and `last_pull_error` in the status, `git/sync-state` and `GET /api/agents/sync-health`) are replaced by one sentence, because they can name any file. `architecture/security.md` §5h.
 
 ### POST /api/agents/{name}/git/pull
 
@@ -1638,6 +1696,7 @@ Working - credential-free remotes + git credential helper (trinity-enterprise#61
 
 | Date | Changes |
 |------|---------|
+| 2026-12-23 | trinity-enterprise#1770: the platform's own git runs no repository hook (agent server, `startup.sh`, the backend's in-container git); see [Hooks During Platform Syncs](#hooks-during-platform-syncs-trinity-enterprise1770). Git in a turn is unchanged. |
 | 2026-09-27 | trinity-enterprise#706 (journey impact): the sync-health dot and the schedule freeze change their definition of "failing". A work agent diverged from origin for more than 24 h is now red and, when its owner opted in, has its schedules paused, not only one whose pushes failed 3 times; the dot renders a backend-owned state and reason. Details: [git-sync-health.md](git-sync-health.md) §2b, §5. |
 | 2026-09-22 | #2957: git status reads porcelain -z; first unstaged path no longer loses its first character; rename path = new path + additive orig_path; quoted paths returned raw; decoded with `errors="backslashreplace"` so a non-UTF-8 filename (raw under `-z`) cannot 500 the status. |
 | 2026-09-13 | ent#615: remote URLs carry no credential; the `trinity` git credential helper resolves it per operation; conditional restart rewrite + fleet remediation sweep. |

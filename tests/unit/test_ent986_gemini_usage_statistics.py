@@ -55,6 +55,9 @@ def _owner_turn(monkeypatch):
     monkeypatch.setattr(turn_scope, "fetch_turn", owner)
 
 _KEY = ("privacy", "usageStatisticsEnabled")
+# The writer's second key (trinity-enterprise#1837, pinned in
+# test_ent1837_gemini_session_retention.py): it is in every file the writer made.
+_CLEANUP_OFF = {"sessionRetention": {"enabled": False}}
 
 
 def _stat_disabled(path) -> bool:
@@ -75,7 +78,8 @@ def settings_path(tmp_path, monkeypatch):
 def test_a_missing_file_is_created_with_the_opt_out(settings_path):
     assert gemini_settings.ensure_usage_statistics_disabled() is True
 
-    assert json.loads(settings_path.read_text()) == {"privacy": {"usageStatisticsEnabled": False}}
+    assert json.loads(settings_path.read_text()) == {
+        "privacy": {"usageStatisticsEnabled": False}, "general": _CLEANUP_OFF}
 
 
 def test_the_merge_keeps_every_other_key(settings_path):
@@ -92,6 +96,7 @@ def test_the_merge_keeps_every_other_key(settings_path):
         "mcpServers": {"trinity": {"url": "http://mcp-server:8080/mcp"}},
         "privacy": {"other": 1, "usageStatisticsEnabled": False},
         "model": {"name": "gemini-2.5-pro"},
+        "general": _CLEANUP_OFF,
     }
 
 
@@ -108,7 +113,7 @@ def test_an_agent_cannot_turn_it_back_on(settings_path, privacy):
 def test_an_already_disabled_file_is_not_rewritten(settings_path):
     """Parallel turns call this before every spawn: no write when nothing drifted."""
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"privacy": {"usageStatisticsEnabled": False}}))
+    settings_path.write_text(json.dumps({"privacy": {"usageStatisticsEnabled": False}, "general": _CLEANUP_OFF}))
     before = settings_path.stat()
 
     assert gemini_settings.ensure_usage_statistics_disabled() is True
@@ -260,7 +265,7 @@ async def test_the_file_carries_the_opt_out_when_the_turn_spawns(runtime, settin
     else:
         await runtime.execute_headless(prompt="hi", execution_id="ent986")
 
-    assert seen_at_spawn == [{"privacy": {"usageStatisticsEnabled": False}, "keep": 1}]
+    assert seen_at_spawn == [{"privacy": {"usageStatisticsEnabled": False}, "keep": 1, "general": _CLEANUP_OFF}]
 
 
 # --- .env cannot relocate the CLI's settings -----------------------------------

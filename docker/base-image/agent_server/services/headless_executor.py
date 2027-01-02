@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -42,10 +42,12 @@ from ._runtime_config import (
     TURN_LIMIT_REMEDY,
     _load_guardrails,
     merged_disallowed_tools,
-    SKILL_SHELL_OFF_ARGS,
+    resume_args,
+    turn_settings_args,
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
 from . import managed_hooks
+from . import tool_allowlist
 from .error_classifier import (
     _classify_empty_result,
     _classify_signal_exit,
@@ -56,6 +58,9 @@ from .error_classifier import (
     _model_rejection_detail,
     _model_rejection_message,
     _stream_error_reason,
+    model_source_refusal,
+    model_source_refusal_detail,
+    model_source_retry_refusal,
 )
 from .jsonl_recovery import (
     _extract_compact_events_from_jsonl,
@@ -638,6 +643,8 @@ class HeadlessRunContext:
     parse_failure_sample: Optional[str] = None
     auth_abort_event: threading.Event = field(default_factory=threading.Event)
     auth_abort_reason: List[str] = field(default_factory=list)
+    # trinity-enterprise#1597: a refusal the stdout reader stopped the run on.
+    model_source_refusal: Optional[Dict[str, Any]] = None
     permission_mode_validated: bool = False
     result_seen: threading.Event = field(default_factory=threading.Event)  # #970: claude emitted {"type":"result"}
     # #2127: background tasks still in flight that `claude --print` WAITS for.
@@ -771,6 +778,8 @@ def _setup_headless_command(
     images: Optional[List[Dict]],
     auth_override=None,
     disable_auto_memory: bool = False,
+    file_mentions: bool = False,
+    denied=None,
 ) -> HeadlessRunContext:
     """Build the claude CLI command and initialise the run context.
 
@@ -789,7 +798,9 @@ def _setup_headless_command(
     # Build command - NO --continue flag (stateless) unless resuming
     cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
     # ent#1492: skill shell lines off even when the managed files are skipped.
-    cmd.extend(SKILL_SHELL_OFF_ARGS)
+    # ent#1916: and file mentions off, unless this turn may use them.
+    # ent#1636: and the files the owner keeps from this turn closed.
+    cmd.extend(turn_settings_args(file_mentions, denied.rules if denied else ()))
 
     # Add --resume if resuming a previous session (EXEC-023)
     # #678: track the JSONL filename UUID so recovery can fall back to it
@@ -797,7 +808,7 @@ def _setup_headless_command(
     # after resume_session_id; for new sessions, we generate the UUID below.
     claude_session_uuid = ""
     if resume_session_id:
-        cmd.extend(["--resume", resume_session_id])
+        cmd.extend(resume_args(resume_session_id))
         claude_session_uuid = resume_session_id
         logger.info(f"[Headless Task] Resuming session: {resume_session_id}")
     else:
@@ -844,20 +855,28 @@ def _setup_headless_command(
         cmd.extend(["--model", model])
         logger.info(f"[Headless Task] Using model: {model}")
 
-    # Add allowed tools restriction if specified
-    if allowed_tools:
-        tools_str = ",".join(allowed_tools)
-        cmd.extend(["--allowedTools", tools_str])
-        logger.info(f"[Headless Task] Restricting tools to: {tools_str}")
+    # trinity-enterprise#1396: a run's allow list holds it to those tools.
+    # `--allowedTools` only pre-approves under --dangerously-skip-permissions,
+    # so the list goes in as `--tools` (built-ins) plus a deny hook (MCP).
+    allow = tool_allowlist.parse(allowed_tools)
+    if allow is not None:
+        tool_allowlist.apply_to_claude(cmd, allow)
+        logger.info(
+            f"[Headless Task] Holding the run to its allow list: builtins={list(allow.builtins)} "
+            f"mcp_tools={sorted(allow.mcp_tools)} mcp_servers={sorted(allow.mcp_servers)}"
+        )
 
     # GUARD-003 guardrails deny-list, unioned with the platform denials (#2454) and,
     # on a gated agent whose skill-gate hook is skipped, the skill tools
-    # (trinity-enterprise#1176).
+    # (trinity-enterprise#1176), and with the tools the owner keeps from this turn
+    # (trinity-enterprise#1636).
     guardrails = _load_guardrails()
-    disallowed_tools = merged_disallowed_tools(guardrails, extra=managed_hooks.gated_fallback_denials())
+    disallowed_tools = merged_disallowed_tools(
+        guardrails, extra=managed_hooks.gated_fallback_denials(), denied=denied.tools if denied else ())
     if disallowed_tools:
         cmd.extend(["--disallowedTools", ",".join(disallowed_tools)])
-        logger.info(f"[Headless Task] Disallowed tools: {disallowed_tools}")
+        # Without what the owner keeps: a log line is not theirs alone.
+        logger.info(f"[Headless Task] Disallowed tools: {[t for t in disallowed_tools if not denied or t not in denied.tools]}")
 
     # #562: when images are present, use stream-json stdin format so images
     # are delivered as proper vision content blocks, not base64 text strings.
@@ -1014,6 +1033,12 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
                 stripped = line.rstrip('\n')
                 ctx.verbose_output_lines.append(stripped)
 
+                # trinity-enterprise#1597: a managed model source's refusal is
+                # printed as "Failed to authenticate. API Error: 403 …"; it is
+                # classified at finalize, never aborted on as auth.
+                if model_source_refusal(None, stripped) is not None:
+                    continue
+
                 # Issue #285: detect auth failures in real time
                 if _is_auth_failure_message(stripped):
                     logger.warning(
@@ -1085,6 +1110,15 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
                             logger.warning(
                                 f"[Headless Task] publish_log_entry failed (continuing): {pub_err}"
                             )
+
+                        # trinity-enterprise#1597: stop on the first 401 retry
+                        # on a managed model source instead of ~3 minutes.
+                        retry_refusal = model_source_retry_refusal(raw_msg)
+                        if retry_refusal is not None:
+                            logger.warning("[Headless Task] Model source refused the key; stopping the run")
+                            ctx.model_source_refusal = retry_refusal
+                            _terminate_process_group(process, graceful_timeout=2, pgid=ctx.process_pgid, execution_tag=ctx.task_session_id)
+                            break
 
                         # Validate permissionMode on init message (first message from Claude Code).
                         # If permission bypass isn't active, kill immediately instead of timing out
@@ -1435,6 +1469,23 @@ def _finalize_headless_result(
     sanitized_lines = [sanitize_text(line) for line in ctx.verbose_output_lines]
     verbose_transcript = "\n".join(sanitized_lines)
 
+    # trinity-enterprise#1597: a managed model source's refusal outranks the
+    # rate-limit, auth, model and zero-token branches below, none of which
+    # reads it right. Only a failed run is examined.
+    if (
+        ctx.model_source_refusal is not None
+        or ctx.return_code != 0
+        or ctx.metadata.error_type
+        or ctx.auth_abort_event.is_set()
+    ):
+        refusal = ctx.model_source_refusal or model_source_refusal(ctx.metadata, verbose_transcript)
+        if refusal is not None:
+            logger.error(
+                f"[Headless Task] Model source refused the call: "
+                f"status={refusal.get('source_status')} code={refusal.get('source_code')}"
+            )
+            raise HTTPException(status_code=400, detail=model_source_refusal_detail(refusal))
+
     # Check for rate limit detected during stream parsing (takes priority)
     if ctx.metadata.error_type == "rate_limit":
         error_detail = _format_rate_limit_error(ctx.metadata)
@@ -1780,6 +1831,8 @@ async def execute_headless_task(
     images: Optional[List[Dict]] = None,
     auth_override=None,
     disable_auto_memory: bool = False,
+    file_mentions: bool = False,
+    denied=None,
 ) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, str]:
     """
     Execute Claude Code in headless mode for parallel task execution.
@@ -1834,6 +1887,7 @@ async def execute_headless_task(
             images=images,
             auth_override=auth_override,
             disable_auto_memory=disable_auto_memory,
+            file_mentions=file_mentions, denied=denied,
         )
 
         registry = get_process_registry()

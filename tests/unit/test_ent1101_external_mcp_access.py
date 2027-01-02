@@ -245,10 +245,10 @@ class TestInternalRoute:
     def test_with_the_secret_returns_the_verdict(self, client, store):
         h = {"X-Internal-Secret": "unit-secret"}
         assert client.get("/api/internal/mcp-external-access", headers=h).json() == {
-            "enabled": False, "source": "default"}
+            "enabled": False, "source": "default", "sign_in": []}
         store[KEY] = "true"
         assert client.get("/api/internal/mcp-external-access", headers=h).json() == {
-            "enabled": True, "source": "settings"}
+            "enabled": True, "source": "settings", "sign_in": []}
 
 
 # ---------------------------------------------------------------------------

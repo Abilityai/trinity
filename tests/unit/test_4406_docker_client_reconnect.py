@@ -163,6 +163,24 @@ def test_an_importer_reaches_the_reconnected_client(docker_down):
     state["client"].containers.get.assert_called_once_with("agent-alpha")
 
 
+def test_the_shared_folder_sweep_starts_the_reconnect_itself(docker_down):
+    """The sweep lists containers without docker_utils in between. With no other
+    caller, its own read starts the connect and the next read uses the client.
+    None means Docker could not be asked."""
+    import services.shared_folder_mount_sweep as sweep
+
+    clock, state = docker_down
+    container = MagicMock(attrs={"Names": ["/agent-alpha"]})
+    state["client"].containers.list.return_value = [container]
+
+    assert sweep._running_agent_summaries() is None  # booted with Docker down
+    state["up"] = True
+    clock.now += ds._DOCKER_RETRY_MAX_S
+    sweep._running_agent_summaries()  # starts the attempt, which connects
+
+    assert sweep._running_agent_summaries() == [{"Names": ["/agent-alpha"]}]
+
+
 def test_a_reconnect_attempt_never_blocks_the_caller(docker_down, monkeypatch):
     """`docker.from_env` can block for a TCP timeout. Called on the event loop,
     get_docker_client() must return at once and leave the attempt to its own

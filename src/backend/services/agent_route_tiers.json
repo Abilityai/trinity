@@ -209,6 +209,11 @@
   "path": "/api/agents/{agent_name}/timeout",
   "tier": "owner"
  },
+ "agent_config.py::clear_agent_denied_access": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/denied-access",
+  "tier": "owner"
+ },
  "agent_config.py::set_agent_tool_access": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/tool-access",
@@ -451,7 +456,8 @@
  "agent_files.py::share_agent_file": {
   "method": "POST",
   "path": "/api/agents/{agent_name}/shared-files",
-  "tier": "owner"
+  "tier": "owner",
+  "asks_the_list": "allow: create_share asks the owner's list about the very file (trinity-enterprise#1636)"
  },
  "agent_files.py::update_agent_file_endpoint": {
   "method": "PUT",
@@ -529,6 +535,21 @@
   "path": "/api/agents/{agent_name}/retrieval-memory",
   "tier": "owner"
  },
+ "agent_opencode_provider.py::clear_agent_opencode_provider": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
+ "agent_opencode_provider.py::get_agent_opencode_provider": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
+ "agent_opencode_provider.py::set_agent_opencode_provider": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
  "agent_rename.py::rename_agent_endpoint": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/rename",
@@ -597,7 +618,7 @@
  "agents.py::get_agent_logs_endpoint": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/logs",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "agents.py::get_agent_queue_status": {
@@ -822,7 +843,7 @@
  "chat.py::clear_agent_activity": {
   "method": "DELETE",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::close_chat_session": {
@@ -839,19 +860,19 @@
  "chat.py::get_agent_activity": {
   "method": "GET",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_activity_detail": {
   "method": "GET",
   "path": "/api/agents/{name}/activity/{tool_id}",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_history": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/history",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_session": {
@@ -863,7 +884,7 @@
  "chat.py::get_agent_chat_sessions": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/sessions",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "chat.py::get_agent_model": {
@@ -886,7 +907,7 @@
  "chat.py::get_persistent_chat_history": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/history/persistent",
-  "reason": "ent#875: already the caller's own rows (user_id filtered before the limit, #629)",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "chat.py::reset_agent_chat_history": {
@@ -1169,6 +1190,12 @@
   "reason": "internal router, shared-secret authenticated (agent-to-backend)",
   "tier": "internal"
  },
+ "internal.py::internal_agent_restart": {
+  "method": "POST",
+  "path": "/api/internal/agents/{agent_name}/restart",
+  "reason": "internal router, shared-secret authenticated (host operator, #5450); refuses the system agent, ephemeral agents and an agent that is not running, and audits each restart",
+  "tier": "internal"
+ },
  "internal.py::internal_agent_run_state": {
   "method": "GET",
   "path": "/api/internal/agents/{agent_name}/run-state",
@@ -1221,6 +1248,12 @@
   "method": "GET",
   "path": "/api/monitoring/agents/{agent_name}/history",
   "reason": "legacy",
+  "tier": "accessor"
+ },
+ "monitoring.py::get_agent_health_buckets": {
+  "method": "GET",
+  "path": "/api/monitoring/agents/{agent_name}/history/buckets",
+  "reason": "#4686: the hourly aggregate of the history read beside it; same reach as that read",
   "tier": "accessor"
  },
  "monitoring.py::trigger_health_check": {
@@ -1391,20 +1424,20 @@
  "reminders.py::cancel_reminder_endpoint": {
   "method": "POST",
   "path": "/api/agents/{name}/reminders/{reminder_id}/cancel",
-  "reason": "legacy",
+  "reason": "accessor gate, then the viewer tier: a person cancels the reminders they set, the owner and an admin any",
   "tier": "accessor"
  },
  "reminders.py::create_reminder_endpoint": {
   "method": "POST",
   "path": "/api/agents/{name}/reminders",
-  "reason": "legacy",
+  "reason": "accessor gate: a person sets a reminder as themselves, and a repeated request is matched with their own",
   "standing_work": true,
   "tier": "accessor"
  },
  "reminders.py::list_reminders_endpoint": {
   "method": "GET",
   "path": "/api/agents/{name}/reminders",
-  "reason": "legacy",
+  "reason": "accessor gate, then the viewer tier: a person lists the reminders they set, the owner and an admin all",
   "tier": "accessor"
  },
  "reports.py::create_report": {
@@ -1428,13 +1461,14 @@
   "method": "POST",
   "path": "/api/agents/{name}/schedules",
   "reason": "legacy",
+  "seat_turn_records_person": true,
   "standing_work": true,
   "tier": "accessor"
  },
  "schedules.py::delete_schedule": {
   "method": "DELETE",
   "path": "/api/agents/{name}/schedules/{schedule_id}",
-  "reason": "the schedule's creator or admin (db.delete_schedule)",
+  "reason": "the schedule's creator, the agent's owner (a person) or admin (db.delete_schedule_with_outcome)",
   "tier": "resource"
  },
  "schedules.py::disable_schedule": {
@@ -1574,37 +1608,37 @@
  "sessions.py::create_session": {
   "method": "POST",
   "path": "/api/agents/{name}/session",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::delete_session": {
   "method": "DELETE",
   "path": "/api/agents/{name}/sessions/{session_id}",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::get_session_with_messages": {
   "method": "GET",
   "path": "/api/agents/{name}/sessions/{session_id}",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::list_sessions": {
   "method": "GET",
   "path": "/api/agents/{name}/sessions",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::reset_session_memory": {
   "method": "POST",
   "path": "/api/agents/{name}/sessions/{session_id}/reset",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::send_session_message": {
   "method": "POST",
   "path": "/api/agents/{name}/sessions/{session_id}/message",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sharing.py::block_channel_client_endpoint": {

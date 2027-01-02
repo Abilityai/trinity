@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div data-analytics-block>
     <!-- Agent not running guard -->
     <div v-if="agentStatus !== 'running'" class="text-center py-12">
       <svg class="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -330,6 +330,7 @@ import { useAgentsStore } from '../stores/agents'
 import { useNotification } from '../composables/useNotification'
 import FileTreeNode from './file-manager/FileTreeNode.vue'
 import FilePreview from './file-manager/FilePreview.vue'
+import { track, fileKind } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -369,6 +370,9 @@ const showHidden = ref(localStorage.getItem('filesPanel.showHidden') === 'true')
 // ent#820: what the server says this caller may do. `tier` is owner | share |
 // key; `hiddenWithheld` is true below the owner tier.
 const tier = ref(null)
+// trinity-enterprise#1579: `{ cause, message }` when the agent's whole home is
+// held below the owner tier, and why; null otherwise.
+const runHold = ref(null)
 const hiddenWithheld = ref(false)
 const HIDDEN_WITHHELD_NOTE = "Hidden files are shown only to the agent's owner or an admin"
 
@@ -457,7 +461,9 @@ const restrictionNote = computed(() => {
   if (selectedFile.value.type === 'link') return 'This is a link. Open the file it points to.'
   if (tier.value === 'owner') return 'This is a protected system file and cannot be changed here.'
   if (LOCK_NOTES[selectedFile.value.restricted_rule]) return LOCK_NOTES[selectedFile.value.restricted_rule]
-  return "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config, its instructions and its scripts folder."
+  const share = "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config, its instructions, its scripts folder and the other files it runs."
+  // trinity-enterprise#1579: when the whole home is held, say why.
+  return runHold.value?.message ? `${share} ${runHold.value.message}` : share
 })
 
 // A refusal's detail is either a string or `{ code, message }` (ent#819/#820).
@@ -494,6 +500,7 @@ const loadFiles = async () => {
     const data = await agentsStore.listAgentFiles(props.agentName, '/home/developer', showHidden.value)
     fileTree.value = data.tree || []
     tier.value = data.tier || null
+    runHold.value = data.run_hold || null
     hiddenWithheld.value = !!data.hidden_withheld
   } catch (e) {
     error.value = errorText(e)
@@ -533,6 +540,7 @@ const loadPreview = async (file) => {
   try {
     const data = await agentsStore.getFilePreviewBlob(props.agentName, file.path)
     previewData.value = data
+    track('file_opened', { kind: fileKind(data?.type || data?.mime || '') })  // trinity-enterprise#1872: the kind only, never the name
   } catch (e) {
     previewError.value = errorText(e)
   } finally {

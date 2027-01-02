@@ -62,6 +62,7 @@ import {
   connectorOnly,
   anonymousOnly,
   connectorOrAnonymous,
+  connectorOrSignedIn,
 } from "./server.js";
 
 /** The old, vulnerable predicate — kept to prove the fix actually changes behaviour. */
@@ -166,10 +167,22 @@ describe("#848 operator tool-visibility gate", () => {
     assert.equal(connectorOrAnonymous(undefined), false);
   });
 
+  it("a person signed in from an app sees the connector tools and is no operator (trinity-enterprise#1753)", () => {
+    const person = { scope: "oauth" };
+    assert.equal(connectorOrSignedIn(person), true);
+    assert.equal(connectorOrAnonymous(person), true);
+    assert.equal(operatorOnly(person), false);
+    assert.equal(anonymousOnly(person), false, "the email sign-in tools are not for them");
+    assert.equal(connectorOrSignedIn({ scope: "connector" }), true);
+    for (const auth of [{ scope: "anonymous" }, { scope: "user" }, { scope: "agent" }, {}, undefined]) {
+      assert.equal(connectorOrSignedIn(auth), false, JSON.stringify(auth));
+    }
+  });
+
   it("operator and connector gates are mutually exclusive for every scope", () => {
-    for (const scope of ["user", "agent", "system", "connector", "anonymous", "nonsense"]) {
+    for (const scope of ["user", "agent", "system", "connector", "oauth", "anonymous", "nonsense"]) {
       assert.equal(
-        operatorOnly({ scope }) && connectorOnly({ scope }),
+        operatorOnly({ scope }) && connectorOrSignedIn({ scope }),
         false,
         `scope '${scope}' must not satisfy both gates`
       );

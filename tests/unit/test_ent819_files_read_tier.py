@@ -158,16 +158,24 @@ PATTERN_INSTANCES = {
     "/dev/*": "/dev/fd/7",
     ".trinity/git-credential": ".trinity/git-credential",
     ".trinity/backup/*": ".trinity/backup/2026-10-06T000000Z/snapshot.tar",
+    # trinity-enterprise#1863: the agent's run records, OpenCode's runtime folder
+    ".trinity/retained-results/*": ".trinity/retained-results/run-1.json",
+    ".trinity/pending-results/*": ".trinity/pending-results/run-1.json",
+    ".trinity/pending-pull-results/*": ".trinity/pending-pull-results/run-1.json",
+    ".tmp/opencode/*": ".tmp/opencode/turns/run-1/x",
     ".kube/config": ".kube/config",
     ".netrc": ".netrc",
     ".git-credentials": ".git-credentials",
     ".docker/config.json": ".docker/config.json",
     ".config/gh/hosts.yml": ".config/gh/hosts.yml",
     ".gemini/oauth_creds.json": ".gemini/oauth_creds.json",
+    ".codex/auth.json": ".codex/auth.json",
+    ".codex/.credentials.json": ".codex/.credentials.json",
     ".claude/projects/*.jsonl": ".claude/projects/-home-developer/9f2c.jsonl",
     ".claude/history.jsonl": ".claude/history.jsonl",
     ".codex/sessions/*": ".codex/sessions/2026/10/16/rollout.jsonl",
-    ".gemini/tmp/*/chats/*": ".gemini/tmp/h4sh/chats/session-1.json",
+    ".codex/history.jsonl": ".codex/history.jsonl",
+    ".gemini/tmp/*": ".gemini/tmp/h4sh/tool-outputs/session-1/shell_1.txt",
     ".config/gcloud/*": ".config/gcloud/application_default_credentials.json",
     # ent#949: tokens and shell history
     ".npmrc": ".npmrc",
@@ -199,6 +207,22 @@ def test_a_shared_user_is_refused_every_owner_tier_pattern(agent, fn, pattern, p
         "path": files._normalize_user_path(path),
     }
     assert agent.sent.await_count == 0
+
+
+# trinity-enterprise#1863: every folder of OpenCode's runtime folder, and a new one.
+@pytest.mark.parametrize("fn", LOGIC)
+@pytest.mark.parametrize("folder", ["cache", "config", "data", "state", "turns/run-1", "added-later"])
+def test_opencodes_runtime_folder_is_the_owners(agent, fn, folder):
+    path = f".tmp/opencode/{folder}/x"
+    with pytest.raises(HTTPException) as exc:
+        _call(fn, path, shared_user())
+    assert exc.value.status_code == 403 and exc.value.detail["code"] == "owner_tier_path"
+    assert agent.sent.await_count == 0
+    assert _body(_call(fn, path, owner_jwt())) == b"FILE-BODY"
+    # Unlike the credential files, the owner may also change what is in it.
+    for tier, allowed in (("owner", True), ("share", False), ("key", False)):
+        for verb in ("read", "write", "delete"):
+            assert files._policy.decide(tier, verb, path).allowed is allowed, (tier, verb)
 
 
 def test_the_refusal_tells_a_teammate_whom_to_ask(agent):
@@ -276,6 +300,7 @@ def test_the_owner_and_an_admin_still_read(agent, fn, user, path):
         ".git/HEAD",
         "certs/ca.crt",
         "project/.kube/config",
+        ".tmp/opencode-notes.md",
     ],
 )
 def test_other_paths_stay_at_the_accessor_tier(agent, fn, path):

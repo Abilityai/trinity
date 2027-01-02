@@ -430,6 +430,8 @@ function toggleHistory() {
                   <BaseButton variant="secondary" size="sm" data-testid="run-reject-keep" @click="confirmingReject = false">Keep it waiting</BaseButton>
                 </div>
               </div>
+              <!-- trinity-enterprise#1749: the starter is told why they cannot approve, in a line they see. -->
+              <p v-if="decision.starter_text" class="mt-3 text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-starter">{{ decision.starter_text }}</p>
               <p v-if="!decision.may_decide && (decision.waits_for_text || decision.why_not_text)" class="mt-3 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="[decision.waits_for_text, decision.why_not_text].filter(Boolean).join(' ')" data-testid="run-decision-waits-for">{{ decision.waits_for_text || decision.why_not_text }}</p>
               <span v-if="decision.why_not_text" class="sr-only" data-testid="run-approve-text">{{ decision.why_not_text }}</span>
             </BaseCard>

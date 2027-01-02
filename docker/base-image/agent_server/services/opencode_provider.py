@@ -16,11 +16,12 @@ it and a base URL to reach it::
 **Where it is emitted.** Here, in the runtime, not in ``startup.sh``. The turn
 config is already built per turn by
 ``opencode_runtime._prepare_turn_config`` — so the provider block is computed
-from the environment the turn actually runs with. That matters because the
-agent's ``.env`` is re-read at every spawn (#1999): pointing an agent at a
-different Ollama host takes effect on the next turn, with no container restart
-and no file edited by hand inside the container. A block baked once by
-``startup.sh`` would be stale from the first change onward.
+from the environment the turn actually runs with (the agent's ``.env`` is
+re-read at every spawn, #1999), so a changed model list or key takes effect on
+the next turn. A provider's address and driver are not taken from ``.env``
+(trinity-enterprise#1385): the agent can write that file, so those names come
+from the container environment only, and a changed address reaches the agent
+when its container is recreated.
 
 **Where the values come from.**
 
@@ -60,7 +61,9 @@ model can never be missing from a config an operator has customised.
 
 **Any provider is configuration** (Abilityai/lilu#653). The Ollama block above
 is one instance of a general grammar, read from the SAME spawn env the
-``opencode`` child gets (the agent's ``.env`` over the container baseline)::
+``opencode`` child gets (the agent's ``.env`` over the container baseline; the
+``BASE_URL`` and ``NPM`` fields, and ``OPENCODE_OLLAMA_BASE_URL``, from the
+container baseline only, see ``execution_env.RUNTIME_ENV_ALLOW``)::
 
     OPENCODE_PROVIDER_<ID>_BASE_URL   absolute http(s) URL of the endpoint
     OPENCODE_PROVIDER_<ID>_API_KEY    -> provider.<id>.options.apiKey
@@ -74,7 +77,8 @@ remain as aliases of ``<ID>=OLLAMA`` (the canonical name wins on a base URL;
 model lists are unioned). For ``ollama`` only, the base URL falls back to
 ``OPENCODE_DEFAULT_PROVIDER_BASE_URL`` — the platform setting the backend
 injects into the container env at create/recreate — and then to the derived
-gateway, so the order is ``.env`` > platform > gateway.
+gateway, so the order is the agent's own address (container env) > platform >
+gateway.
 
 ``openrouter/…`` needs no block: it is a built-in OpenCode provider and reads
 ``OPENROUTER_API_KEY`` from the child env. A turn on it with no key anywhere is
@@ -96,9 +100,10 @@ import os
 import re
 import socket
 import struct
-from typing import Dict, Iterable, List, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
+from ..model_context import resolve_context_window
 from ._runtime_config import opencode_images_override
 
 logger = logging.getLogger(__name__)
@@ -125,6 +130,59 @@ SEEDED_NPM_DRIVERS = frozenset({OPENAI_COMPATIBLE_NPM})
 #: ``OPENCODE_PROVIDER_<ID>_<FIELD>`` — the general per-provider grammar.
 ENV_PROVIDER_PREFIX = "OPENCODE_PROVIDER_"
 PROVIDER_ENV_FIELDS = ("BASE_URL", "API_KEY", "MODELS", "NPM")
+
+#: Said with every "no address" refusal (trinity-enterprise#1385): an address
+#: written in the agent's `.env` is ignored (`execution_env` refuses
+#: `OPENCODE_PROVIDER_<ID>_BASE_URL` / `_NPM` and `OPENCODE_OLLAMA_BASE_URL`
+#: there), so a provider declared in `.env` can read as unset when its line is
+#: present.
+ADDRESS_NOT_FROM_ENV = (
+    "A provider's address and driver are not taken from the agent's .env: "
+    "the agent can write that file."
+)
+
+#: Where the owner sets the agent's own provider (trinity-enterprise#1385), the
+#: provider names that setting takes and the ones it refuses: copies of
+#: ``PROVIDER_ID_RE`` and ``RESERVED_PROVIDER_IDS`` in the backend's
+#: ``agent_opencode_provider_service``, which this image cannot import (tests
+#: compare them).
+OWNER_PROVIDER_SETTING = "Settings -> General -> Your own model provider"
+OWNER_PROVIDER_ID_RE = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+OWNER_PROVIDER_RESERVED_IDS = frozenset({"anthropic", "openai", "openrouter", "opencode", "managed"})
+
+
+def owner_provider_step(provider_id: str) -> str:
+    """What the owner does to give ``provider_id`` an address: nothing in the
+    agent's ``.env`` is carried over, because the agent could have written it.
+    Never names a step the setting would refuse."""
+    names = f"{ENV_PROVIDER_PREFIX}{provider_id.upper()}_*"
+    if provider_id in OWNER_PROVIDER_RESERVED_IDS:
+        return (
+            f"The agent's {OWNER_PROVIDER_SETTING} does not take {provider_id!r}, which Trinity "
+            f"sets up itself. Remove the {names} lines from the agent's .env to use it as Trinity "
+            "sets it up. For an endpoint of your own, pick another name, use it in the model id's "
+            "prefix and in those lines, and the agent's owner enters it with the endpoint's "
+            "address in that setting, then stops and starts the agent."
+        )
+    if OWNER_PROVIDER_ID_RE.fullmatch(provider_id):
+        name = f"the name {provider_id!r}"
+    else:
+        name = (
+            f"a name of lower-case letters, digits and '_' (that setting does not "
+            f"take {provider_id!r}; change the model id's prefix and the {names} names "
+            "in the agent's .env to match)"
+        )
+    step = (
+        f"The agent's owner enters {name} and the endpoint's address under the "
+        f"agent's {OWNER_PROVIDER_SETTING}, then stops and starts the agent."
+    )
+    if provider_id != OLLAMA_PROVIDER_ID:
+        step += (
+            " That setting holds one provider: to keep another one that is set there, "
+            f"remove the {names} lines from the agent's .env instead."
+        )
+    return step
+
 
 #: Platform-tier Ollama base URL, injected by the backend from the
 #: ``opencode_default_provider_base_url`` setting. A distinct name (not the
@@ -475,6 +533,32 @@ def require_ollama_base_url(
     raise OpenCodeProviderConfigError(_unresolvable_base_url_reason(route_path))
 
 
+def require_provider_address(
+    model: Optional[str], *, env: Mapping[str, str], refused: Iterable[str]
+) -> None:
+    """Raise if this turn's provider has an address only in the agent's `.env`.
+
+    ``refused`` holds the names `.env` sets that no run takes
+    (``execution_env.refused_env_set``). An address line was enough to declare
+    a provider, so an agent may have that line and nothing else; with it ignored
+    (trinity-enterprise#1385) no declaration is left, and without this check the
+    turn would start with no provider block. A no-op for a provider that has an
+    address in ``env``, for ``ollama`` (:func:`require_ollama_base_url`) and for
+    a provider in :data:`BUILTIN_PROVIDER_IDS`, which has its own address.
+    """
+    provider_id = model_provider(model=model, env=env)
+    if not provider_id or provider_id == OLLAMA_PROVIDER_ID or provider_id in BUILTIN_PROVIDER_IDS:
+        return
+    ignored = provider_env(dict.fromkeys(refused, "set")).get(provider_id, {})
+    if "BASE_URL" not in ignored or "BASE_URL" in provider_env(env).get(provider_id, {}):
+        return
+    raise OpenCodeProviderConfigError(
+        f"OpenCode provider {provider_id!r} has no address: "
+        f"{provider_env_name(provider_id, 'BASE_URL')} in the agent's .env is ignored. "
+        f"{ADDRESS_NOT_FROM_ENV} {owner_provider_step(provider_id)}"
+    )
+
+
 def _unresolvable_base_url_reason(route_path: str) -> str:
     """One reason text for every "no base URL" exit, naming the env var.
 
@@ -486,9 +570,10 @@ def _unresolvable_base_url_reason(route_path: str) -> str:
         f"OpenCode provider 'ollama' has no base URL: "
         f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')}, {ENV_BASE_URL} "
         f"and {ENV_PLATFORM_BASE_URL} are unset and no default gateway could "
-        f"be read from {route_path}. Set "
-        f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')} (e.g. "
-        "'http://10.0.0.5:11434') in the agent's .env."
+        f"be read from {route_path}. {ADDRESS_NOT_FROM_ENV} "
+        f"{owner_provider_step(OLLAMA_PROVIDER_ID)} Or an admin sets the platform's "
+        "Ollama address (e.g. 'http://10.0.0.5:11434') under Settings -> "
+        "Integrations -> OpenCode provider; the agent gets it when it is restarted."
     )
 
 
@@ -551,7 +636,8 @@ def _build_env_provider(
             f"OpenCode provider {provider_id!r} is declared "
             f"({', '.join(provider_env_name(provider_id, f) for f in sorted(fields))}) "
             f"but {provider_env_name(provider_id, 'BASE_URL')} is unset. A "
-            "custom provider needs the URL of its OpenAI-compatible endpoint."
+            "custom provider needs the URL of its OpenAI-compatible endpoint. "
+            f"{ADDRESS_NOT_FROM_ENV} {owner_provider_step(provider_id)}"
         )
     elif fields.get("NPM"):
         _checked_npm(fields["NPM"], source=provider_env_name(provider_id, "NPM"))
@@ -708,6 +794,118 @@ def require_openrouter_key(
         "platform setting 'openrouter_api_key' is empty. Set one of them; the "
         "turn is refused rather than run on another provider's credentials."
     )
+
+
+# ---------------------------------------------------------------------------
+# A managed model source (trinity-enterprise#1350)
+# ---------------------------------------------------------------------------
+#
+# The platform writes the source into the container baseline as generic facts.
+# This is the only reader, and it is given the baseline, never the spawn env or
+# `.env`: the general grammar above keeps refusing every other driver.
+
+#: The one provider a managed turn has.
+MANAGED_PROVIDER_ID = "managed"
+#: Its driver, bundled in the pinned binary and seeded in the image.
+MANAGED_NPM = "@ai-sdk/anthropic"
+
+ENV_SOURCE_BASE_URL = "TRINITY_MODEL_SOURCE_BASE_URL"
+ENV_SOURCE_API_KEY = "TRINITY_MODEL_SOURCE_API_KEY"
+ENV_SOURCE_MODELS = "TRINITY_MODEL_SOURCE_MODELS"
+ENV_SOURCE_MODEL = "TRINITY_MODEL_SOURCE_MODEL"
+ENV_SOURCE_SMALL_MODEL = "TRINITY_MODEL_SOURCE_SMALL_MODEL"
+ENV_SOURCE_HEADERS = "TRINITY_MODEL_SOURCE_HEADERS"
+
+#: OpenCode asks for at most this many output tokens itself (1.18.32).
+_SOURCE_OUTPUT_LIMIT = 32_000
+_LEVEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+_HEADER_RE = re.compile(r"([A-Za-z0-9-]+)\s*:\s*(\S.*)")
+
+
+class ManagedSource(NamedTuple):
+    """What the baseline says about the source. Holds no key: the key stays in
+    the env and is referenced by name."""
+
+    base_url: str
+    models: Tuple[str, ...]
+    model: str
+    small_model: str
+    headers: Dict[str, str]
+
+
+def managed_source(baseline: Mapping[str, str]) -> ManagedSource:
+    """Read the source from the container baseline, or raise naming the value
+    that is missing or unusable. Never a guess: a turn that cannot be sent to
+    the source is refused, not sent somewhere else."""
+
+    def refuse(name: str) -> None:
+        raise OpenCodeProviderConfigError(
+            "This agent runs on a managed model source, but its container does not hold a "
+            f"usable {name}, which the platform sets. Restart the agent."
+        )
+
+    def level(name: str) -> str:
+        value = (baseline.get(name) or "").strip()
+        if value not in models:
+            refuse(name)
+        return value
+
+    base_url = (baseline.get(ENV_SOURCE_BASE_URL) or "").strip().rstrip("/")
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        refuse(ENV_SOURCE_BASE_URL)
+    # The driver appends `/messages`, so the address ends in exactly one `/v1`
+    # whichever way the platform wrote it. Decided here only.
+    while base_url.endswith("/v1"):
+        base_url = base_url[:-len("/v1")].rstrip("/")
+    base_url += "/v1"
+    if not (baseline.get(ENV_SOURCE_API_KEY) or "").strip():
+        refuse(ENV_SOURCE_API_KEY)
+    models = tuple(dict.fromkeys(
+        part.strip() for part in (baseline.get(ENV_SOURCE_MODELS) or "").split(",") if part.strip()))
+    if not models or not all(_LEVEL_RE.fullmatch(name) for name in models):
+        refuse(ENV_SOURCE_MODELS)
+    headers: Dict[str, str] = {}
+    for line in (baseline.get(ENV_SOURCE_HEADERS) or "").splitlines():
+        if not line.strip():
+            continue
+        match = _HEADER_RE.fullmatch(line.strip())
+        if not match:
+            refuse(ENV_SOURCE_HEADERS)
+        headers[match.group(1)] = match.group(2)
+    return ManagedSource(base_url, models, level(ENV_SOURCE_MODEL),
+                         level(ENV_SOURCE_SMALL_MODEL), headers)
+
+
+def build_managed_provider(
+    source: ManagedSource, key_reference: str, turn_level: Optional[str] = None,
+) -> Dict[str, object]:
+    """The literal ``provider.managed`` value. The model catalogue is off, so
+    each level declares what OpenCode would otherwise look up; without a window
+    a long session is never compacted.
+
+    Only the agent's own level, its small one and the one this turn was asked
+    for are listed: OpenCode runs no other, so a workspace agent or command
+    that names a dearer level cannot use it."""
+    listed = {source.model, source.small_model, turn_level}
+    options: Dict[str, object] = {"baseURL": source.base_url, "apiKey": key_reference}
+    if source.headers:
+        options["headers"] = dict(source.headers)
+    return {
+        "npm": MANAGED_NPM,
+        "options": options,
+        "models": {
+            name: {
+                "name": name,
+                "limit": {"context": resolve_context_window(name), "output": _SOURCE_OUTPUT_LIMIT},
+                "tool_call": True,
+                "reasoning": True,
+                "attachment": True,
+                "modalities": {k: list(v) for k, v in IMAGE_MODALITIES.items()},
+            }
+            for name in source.models if name in listed
+        },
+    }
 
 
 def configured_models(config: Optional[Mapping[str, object]]) -> List[str]:

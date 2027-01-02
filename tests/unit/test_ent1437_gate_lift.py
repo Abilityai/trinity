@@ -308,7 +308,7 @@ def test_the_lift_reads_the_answer_itself_not_only_who_gave_it(world):
     record = db.get_gate_request(rid)
     row = dict(db.get_operator_queue_item_for_agent_by_request_id(world.agent, rid))
     row["responded_by_id"] = str(world.ids[OWNER])
-    assert _GATE.approver_lift(record, {**row, "response": _GATE.APPROVE}) == world.ids[OWNER]
+    assert _GATE.approver_lift(record, {**row, "response": _GATE.APPROVE}).person == world.ids[OWNER]
     assert _GATE.approver_lift(record, {**row, "response": "Reject"}) is None
     assert _GATE.approver_lift(record, {**row, "response": None}) is None
 

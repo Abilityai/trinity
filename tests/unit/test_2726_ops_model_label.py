@@ -67,6 +67,9 @@ def catalog_ids():
         ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
         ("claude-fable-5-2", "Claude Fable 5.2"),
         ("claude-haiku-5-5", "Claude Haiku 5.5"),
+        # #5403: the two 5.6 ids.
+        ("claude-opus-5-6", "Claude Opus 5.6"),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
         # Unchanged neighbours — proof the new entry swallowed nothing.
         ("claude-fable-5", "Claude Fable 5"),
         ("claude-opus-5", "Claude Opus 5"),

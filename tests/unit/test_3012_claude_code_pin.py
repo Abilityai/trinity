@@ -66,3 +66,10 @@ def test_opus_5_5_declares_its_minimum():
 def test_the_4528_models_declare_their_minimum(model_id, minimum):
     entry = next(m for m in MODEL_CATALOG if m.id == model_id)
     assert entry.min_claude_code == minimum
+
+
+@pytest.mark.parametrize("model_id", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_the_5_6_models_declare_their_minimum(model_id):
+    # The Claude Code release whose changelog adds both ids.
+    entry = next(m for m in MODEL_CATALOG if m.id == model_id)
+    assert entry.min_claude_code == "2.1.354"

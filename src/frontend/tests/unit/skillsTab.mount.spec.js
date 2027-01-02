@@ -434,6 +434,40 @@ describe('the stated total (ent#660: the count stays in view)', () => {
   })
 })
 
+describe('skills the runtime refuses to run (trinity-enterprise#1382)', () => {
+  const total = (w) => tid(w, 'skills-tab-total').text()
+  const withRefusals = (...names) => ({ data: { ...LIVE,
+    skills: LIVE.skills.map((s) => (names.includes(s.name) ? { ...s, run_refusal: 'shell_line' } : s)) } })
+
+  it('the stated total names how many, in the line it already reserves, and the card says which', async () => {
+    respond({ playbooks: withRefusals('daily-report') })
+    const { w } = await mountTab()
+    expect(total(w)).toBe("2 own · 1 shared · 1 skill won't run on OpenCode")
+    const line = tid(w, 'skills-run-refusal-warning')
+    expect(line.classes()).toContain('text-status-warning-700')
+    expect(line.attributes('title')).toMatch(/^\/daily-report: This skill has a shell line/)
+    expect(tid(w, 'skills-tab-total').classes()).toContain('h-5')
+    expect(card(w, 'own', 'daily-report').find('[data-testid="skill-run-refusal-daily-report"]').text())
+      .toContain("won't run on OpenCode")
+    expect(card(w, 'own', 'pay-invoice').find('[data-testid="skill-run-refusal-pay-invoice"]').exists()).toBe(false)
+  })
+
+  it('counts a shared skill too, and every one, whatever the filter shows', async () => {
+    respond({ playbooks: withRefusals('daily-report', 'shared-one') })
+    const { w } = await mountTab()
+    await tid(w, 'skills-filter').setValue('pay')
+    await flush()
+    expect(total(w)).toBe("2 own · 1 shared · 1 shown · 2 skills won't run on OpenCode")
+    expect(tid(w, 'skills-run-refusal-warning').attributes('title')).toMatch(/^\/daily-report, \/shared-one: /)
+  })
+
+  it('an agent that says nothing (another runtime, an older image) shows nothing', async () => {
+    const { w } = await mountTab()
+    expect(tid(w, 'skills-run-refusal-warning').exists()).toBe(false)
+    expect(total(w)).toBe('2 own · 1 shared')
+  })
+})
+
 describe('sets on the Shared head', () => {
   it('a failed sets read is named on the head with a retry — never a silently missing line', async () => {
     respond({ sets: { response: { status: 500, data: { detail: 'boom' } } } })

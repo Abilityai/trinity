@@ -39,7 +39,7 @@ from agent_server.services.headless_executor import execute_headless_task
 from agent_server.services.process_registry import get_process_registry
 from agent_server.state import agent_state
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("no_orphan_sweep")]  # #5297
 
 M1 = "claude-sentinel-m1-2958"
 M2 = "claude-sentinel-m2-2958"

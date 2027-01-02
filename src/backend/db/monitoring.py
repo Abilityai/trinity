@@ -12,14 +12,14 @@ both SQLite and PostgreSQL. Queries are built from the table handles in
 
 import json
 import secrets
-from datetime import datetime, timedelta
-from typing import Optional, List, Dict, Any
+from datetime import datetime, timedelta, timezone
+from typing import Optional, List, Dict, Any, Tuple
 
-from sqlalchemy import select, insert, delete, func, and_, text
+from sqlalchemy import select, insert, delete, func, and_, case, text
 
 from .engine import get_engine, make_insert
 from .tables import agent_health_checks, monitoring_alert_cooldowns
-from utils.helpers import iso_cutoff, utc_now_iso
+from utils.helpers import iso_cutoff, to_utc_iso, utc_now_iso
 
 
 def _health_check_prune_predicate(cutoff: str):
@@ -153,6 +153,110 @@ class MonitoringOperations:
             rows = conn.execute(stmt).mappings().all()
         return [self._row_to_health_check(row) for row in rows]
 
+    def get_agent_health_history_page(
+        self,
+        agent_name: str,
+        check_type: str,
+        hours: int,
+        limit: int,
+    ) -> Tuple[List[Dict], bool]:
+        """The newest `limit` checks in the window, and whether older ones were cut (#4686).
+
+        Same filter and order as `get_agent_health_history`; one extra row is
+        fetched so the caller can say the read was truncated instead of letting
+        a capped read pass for the whole window.
+        """
+        rows = self.get_agent_health_history(agent_name, check_type, hours, limit + 1)
+        return rows[:limit], len(rows) > limit
+
+    def get_agent_reachability_buckets(
+        self,
+        agent_name: str,
+        hours: int,
+        *,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Hourly reachability and latency over `[now - hours, now]` (#4686).
+
+        The row read is capped at its newest rows (about 8 hours at the default
+        cadence), so a week of checks can only be read as an aggregate. One SQL
+        aggregate over the agent's `network` rows, grouped by the UTC clock-hour
+        (`substr` of the ISO-Z string, the ent#433 technique — portable across
+        SQLite and PostgreSQL, Invariant #16 bounds bound as parameters).
+
+        The result is DENSE and oldest first: every clock-hour the window
+        touches, `hours + 1` buckets, the first and last partial. An hour with
+        no rows is `checks: 0` — it means nothing was recorded (monitoring off,
+        or older than the install keeps), never that the agent was down.
+
+        Per bucket: `checks` counts rows that measured reachability,
+        `reachable` those that found the agent, `latency_samples` the rows that
+        carry a latency (a failed check carries none) and `avg_latency_ms` their
+        mean, so a coarser roll-up weights latency by `latency_samples`.
+
+        `now` is a test seam; it defaults to the wall clock.
+        """
+        end = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        start = end - timedelta(hours=hours)
+        window_start, window_end = to_utc_iso(start), to_utc_iso(end)
+
+        t = agent_health_checks.c
+        rows_in_window = (
+            select(
+                func.substr(t.checked_at, 1, 13).label("hour"),  # YYYY-MM-DDTHH
+                t.reachable,
+                t.latency_ms,
+            )
+            .where(
+                and_(
+                    t.agent_name == agent_name,
+                    t.check_type == "network",
+                    t.checked_at >= window_start,
+                    # Upper bound too: a row written after `now` was taken
+                    # belongs to the next read, not this one.
+                    t.checked_at <= window_end,
+                )
+            )
+            .subquery()
+        )
+        r = rows_in_window.c
+        stmt = select(
+            r.hour,
+            func.count(r.reachable).label("checks"),
+            # SUM(CASE ...), not SUM(boolean): PostgreSQL has no sum(boolean).
+            func.sum(case((r.reachable == 1, 1), else_=0)).label("reachable"),
+            func.count(r.latency_ms).label("latency_samples"),
+            func.avg(r.latency_ms).label("avg_latency_ms"),
+        ).group_by(r.hour)
+        with get_engine().connect() as conn:
+            found = {row["hour"]: row for row in conn.execute(stmt).mappings().all()}
+
+        buckets: List[Dict[str, Any]] = []
+        total = 0
+        hour = start.replace(minute=0, second=0, microsecond=0)
+        while hour <= end:
+            row = found.get(hour.strftime("%Y-%m-%dT%H"))
+            checks = int(row["checks"] or 0) if row else 0
+            samples = int(row["latency_samples"] or 0) if row else 0
+            avg = row["avg_latency_ms"] if row and samples else None
+            buckets.append({
+                "bucket_start": to_utc_iso(hour),
+                "checks": checks,
+                "reachable": int(row["reachable"] or 0) if row else 0,
+                "latency_samples": samples,
+                "avg_latency_ms": round(float(avg), 3) if avg is not None else None,
+            })
+            total += checks
+            hour += timedelta(hours=1)
+
+        return {
+            "window_start": window_start,
+            "window_end": window_end,
+            "bucket_seconds": 3600,
+            "checks": total,
+            "buckets": buckets,
+        }
+
     def get_all_latest_health_checks(
         self,
         agent_names: Optional[List[str]] = None,
@@ -232,31 +336,42 @@ class MonitoringOperations:
 
         return summary
 
-    def calculate_uptime_percent(
-        self,
-        agent_name: str,
-        hours: int = 24
-    ) -> Optional[float]:
-        """Calculate uptime percentage for an agent over the specified period."""
-        history = self.get_agent_health_history(agent_name, "aggregate", hours, limit=1000)
-        if not history:
-            return None
+    def get_health_window_figures(self, agent_name: str, hours: int = 24) -> Dict[str, Any]:
+        """Uptime and average latency over the last `hours`, and how many checks each is from.
 
-        healthy_count = sum(1 for h in history if h["status"] in ["healthy", "degraded"])
-        return (healthy_count / len(history)) * 100 if history else None
+        #4686: over EVERY check in the window, not the newest 1000 rows (about
+        8 hours at the default cadence). #4893: one statement with one cutoff,
+        so a count is exactly the rows its figure was computed from.
 
-    def calculate_avg_latency(
-        self,
-        agent_name: str,
-        hours: int = 24
-    ) -> Optional[float]:
-        """Calculate average latency for an agent over the specified period."""
-        history = self.get_agent_health_history(agent_name, "network", hours, limit=1000)
-        if not history:
-            return None
-
-        latencies = [h["latency_ms"] for h in history if h.get("latency_ms") is not None]
-        return sum(latencies) / len(latencies) if latencies else None
+        `uptime_percent` is the healthy or degraded share of the `checks`
+        aggregate rows; `avg_latency_ms` is the mean over the `latency_samples`
+        network rows that carry a latency (a failed check carries none). A
+        figure is `None` when nothing was measured; a measured 0 stays 0 (#4685).
+        """
+        t = agent_health_checks.c
+        is_aggregate = t.check_type == "aggregate"
+        latency = case((t.check_type == "network", t.latency_ms))
+        stmt = select(
+            func.count(case((is_aggregate, 1))).label("checks"),
+            func.count(case((and_(is_aggregate, t.status.in_(["healthy", "degraded"])), 1))).label("up"),
+            func.count(latency).label("latency_samples"),
+            func.avg(latency).label("avg_latency_ms"),
+        ).where(
+            and_(
+                t.agent_name == agent_name,
+                t.check_type.in_(["aggregate", "network"]),
+                t.checked_at >= iso_cutoff(hours),
+            )
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().one()
+        checks, avg = int(row["checks"]), row["avg_latency_ms"]
+        return {
+            "uptime_percent": int(row["up"]) / checks * 100 if checks else None,
+            "checks": checks,
+            "avg_latency_ms": float(avg) if avg is not None else None,
+            "latency_samples": int(row["latency_samples"]),
+        }
 
     def count_health_check_candidates(self, days: int, limit: int) -> int:
         """#1644: how many rows `cleanup_old_records(days)` would DELETE.

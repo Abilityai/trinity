@@ -34,6 +34,7 @@ from database import db
 from models import TaskExecutionStatus
 from services import channel_completion_report
 from services import event_dispatch_service
+from services import file_mentions
 from services import schedule_tier_alerts
 from services.execution_integrity import with_restricted_turn
 from services import subscription_auto_switch
@@ -42,6 +43,7 @@ from services.platform_prompt_service import (
     ExecutionContext,
     compose_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from services.slot_service import SLOT_TTL_BUFFER
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -109,6 +111,7 @@ def _compose_pull_system_prompt(
     source_user_email: Optional[str] = None,
     source_agent_name: Optional[str] = None,
     source_mcp_key_name: Optional[str] = None,
+    source_mcp_key_id: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     schedule_context: Optional[dict] = None,
     attempt: Optional[int] = None,
@@ -139,6 +142,7 @@ def _compose_pull_system_prompt(
             source_user_email=source_user_email,
             source_agent_name=source_agent_name,
             source_mcp_key_name=source_mcp_key_name,
+            source_mcp_key_id=source_mcp_key_id,
             timeout_seconds=timeout_seconds,
             attempt=attempt,
             schedule_name=schedule_context.get("name"),
@@ -160,7 +164,8 @@ def _compose_pull_system_prompt(
             "(caller prompt only): %s",
             agent_name, e,
         )
-        return caller_prompt
+        # #5156: the turn-context marker is the platform's alone, here too.
+        return without_turn_context_marker(caller_prompt) if caller_prompt else caller_prompt
 
 
 # Platform-authored constant banner (#1629 / #1402): the model otherwise cannot
@@ -490,6 +495,16 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
     nested = meta.get("task_overrides")
     if isinstance(nested, dict):
         overrides.update({k: v for k, v in nested.items() if v is not None})
+    # trinity-enterprise#1396: the allow list reaches the agent only while the
+    # instance applies it (one switch, `allowed_tools_policy`), as on push.
+    if "allowed_tools" in overrides:
+        from services import allowed_tools_policy
+
+        applied = allowed_tools_policy.for_agent(overrides["allowed_tools"])
+        if applied is None:
+            overrides.pop("allowed_tools")
+        else:
+            overrides["allowed_tools"] = applied
     if cap is not None:
         limit, shortened_from = _turn_limit(overrides.get("timeout_seconds"), cap)
         overrides["timeout_seconds"] = limit
@@ -509,6 +524,7 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
         source_user_email=row.get("source_user_email"),
         source_agent_name=row.get("source_agent_name"),
         source_mcp_key_name=row.get("source_mcp_key_name"),
+        source_mcp_key_id=row.get("source_mcp_key_id"),
         timeout_seconds=overrides.get("timeout_seconds"),
         schedule_context=meta.get("schedule_context") if isinstance(meta.get("schedule_context"), dict) else None,
         attempt=meta.get("attempt"),
@@ -523,6 +539,9 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
     if redelivery_count > 0:
         base_message = payload.get("message") or ""
         payload["message"] = f"{_redelivery_banner(redelivery_count)}\n\n{base_message}"
+    # Last, on the text the agent gets: a banner in front makes a slash command a
+    # plain message. Same rule as the push wire (abilityai/trinity-enterprise#1916).
+    payload = file_mentions.payload_for_agent(db, row.get("agent_name"), eid, payload)
 
     envelope = {
         "id": message_id,
@@ -584,6 +603,14 @@ def _context_used(metadata: Dict[str, Any], tokens: Optional[int]) -> Optional[i
 _SWITCH_FAILURE_KINDS = {"billing": "rate_limit", "auth": "auth"}
 
 
+def _is_resume_not_found(error_text: str) -> bool:
+    """True for the CLI's "session file is gone" answer (#5265). Lazy import:
+    session_turn_service pulls in the docker and database layers."""
+    from services.session_turn_service import is_resume_not_found
+
+    return is_resume_not_found(error_text)
+
+
 def _switch_failure_kind(
     error_code: Optional[str], error_text: str = ""
 ) -> Optional[str]:
@@ -599,12 +626,16 @@ def _switch_failure_kind(
     """
     from services.failure_classifier import (
         is_model_rejection,
+        is_model_source_refusal,
         is_prompt_too_long,
         is_turn_check_unavailable,
         is_turn_limit,
     )
 
     if is_model_rejection(error_text):
+        return None
+    # trinity-enterprise#1597: a managed model source's refusal, whatever the code.
+    if is_model_source_refusal(error_text):
         return None
     # #3984 / #3849: a worker reports the agent's prompt-length 503 as `auth`;
     # no credential changes a turn cap or a prompt's length.
@@ -614,7 +645,21 @@ def _switch_failure_kind(
     # whose turn this is" (a 503) as `auth`.
     if is_turn_check_unavailable(error_text):
         return None
+    # #5265: a missing --resume session file is not a credential fault either.
+    if _is_resume_not_found(error_text):
+        return None
     return _SWITCH_FAILURE_KINDS.get((error_code or "").strip().lower())
+
+
+def _pull_error_text(agent_name: str, error_code: str, text: str) -> str:
+    """The FAILED row's error text: ``[code] text``; a managed model source's
+    refusal is stored in the provider's words under its tag
+    (trinity-enterprise#1597, ruling T-9: at once, for every code)."""
+    if (error_code or "").strip().lower() == "model_source_refused":
+        from services.model_source_provider import refusal_row_text
+
+        return refusal_row_text(agent_name, text or "")
+    return f"[{error_code}] {text}".strip()
 
 
 def _recode_credential_independent_auth(error_code: str, error_text: str) -> str:
@@ -628,16 +673,24 @@ def _recode_credential_independent_auth(error_code: str, error_text: str) -> str
     """
     from services.failure_classifier import (
         is_model_rejection,
+        is_model_source_refusal,
         is_prompt_too_long,
         is_turn_check_unavailable,
     )
 
+    if is_model_source_refusal(error_text):
+        return "model_source_refused"
     if is_model_rejection(error_text):
         return "model_unsupported"
     if is_prompt_too_long(error_text):
         return "agent_error"
     if is_turn_check_unavailable(error_text):
         return "turn_check_unavailable"
+    # #5265: the agent server answers a failed --resume 503 (non-zero exit, zero
+    # tokens), which the worker labels `auth`. The cold retry in
+    # session_turn_service handles it; no credential changes it.
+    if _is_resume_not_found(error_text):
+        return "agent_error"
     return error_code
 
 
@@ -877,7 +930,7 @@ def apply_task_result(
             # #3618: the text the terminate route writes; the reply stays in `response`.
             err_text = "Execution terminated by user"
         if error_code:
-            err_text = f"[{error_code}] {err_text}".strip()
+            err_text = _pull_error_text(execution.agent_name, error_code, err_text)
         if (error_code or "").strip().lower() == "timeout":
             # #2846: name the setting to change when the claim clamped the limit.
             err_text += _shortened_note(execution)

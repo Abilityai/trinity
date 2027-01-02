@@ -22,7 +22,7 @@ from database import (
     PublicChatResponse,
     PublicChatMessage
 )
-from dependencies import get_current_user, get_optional_user, workspace_route
+from dependencies import conversation_user_id, get_current_user, get_optional_user, workspace_route
 from models import ClearSessionResponse, PublicChatHistoryResponse, User
 from routers.auth import check_login_rate_limit, record_login_attempt, get_redis_client
 from services import agent_skills_listing, canvas_share_service, login_policy_gate, rate_limiter
@@ -272,6 +272,16 @@ def _validate_public_link(token: str) -> dict:
     return link
 
 
+def _validated_session(link_id: str, session_token: str):
+    """`(valid, email)` for a visitor's session, through the one check every
+    route that takes a session shares (`public_chat_service.validate_public_session`,
+    which also refuses a suspended account's session, trinity#5226)."""
+    try:
+        return public_chat_service.validate_public_session(link_id, session_token)
+    except PublicChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail, headers=e.headers)
+
+
 
 
 
@@ -509,6 +519,18 @@ async def confirm_verification_code(
         record_login_attempt(client_ip, success=False, account=account)
         return VerificationResponse(verified=False, error="invalid_code")
 
+    # trinity#5226: a suspended account gets no session. Refused before
+    # redeeming, with the answer and the failed attempt a wrong code gets, so
+    # nothing tells the account's state. A lookup that fails is an outage: 503,
+    # and no attempt is counted against the address.
+    try:
+        suspended = public_chat_service.email_account_suspended(confirmation.email)
+    except PublicChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    if suspended:
+        record_login_attempt(client_ip, success=False, account=account)
+        return VerificationResponse(verified=False, error="invalid_code")
+
     # Verify the code
     success, error, session_data = db.verify_code(
         link_id=link["id"],
@@ -587,7 +609,7 @@ async def get_agent_intro(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -675,7 +697,7 @@ async def get_public_chat_history(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -755,7 +777,7 @@ async def clear_public_session(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -828,7 +850,7 @@ def _visitor_execution(link: dict, execution_id: str, session_token: str = None)
             raise HTTPException(
                 status_code=401, detail="Session token required for this link"
             )
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -1081,7 +1103,7 @@ async def get_public_link_sessions(
 
     sessions = db.get_agent_chat_sessions(
         agent_name=agent_name,
-        user_id=current_user.id,
+        user_id=await asyncio.to_thread(conversation_user_id, current_user),
     )
     page = sessions[:limit]
 
@@ -1119,11 +1141,12 @@ async def get_public_link_session_detail(
     # One answer for a session that does not exist, a session on another agent
     # and a session that is another person's (Invariant #8). Strict-self: the
     # admin role opens nobody else's session here.
+    whose = await asyncio.to_thread(conversation_user_id, current_user)
     session = db.get_chat_session(session_id)
     if (
         not session
         or session.agent_name != agent_name
-        or session.user_id != current_user.id
+        or session.user_id != whose
     ):
         raise HTTPException(status_code=404, detail="Session not found")
 

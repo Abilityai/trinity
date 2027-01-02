@@ -67,6 +67,8 @@ SENTINELS = (
     # trinity-enterprise#901: withdraw a moot ask instead of closing it out with a replace.
     "withdraw_ask",
     "ask_ended",
+    # trinity-enterprise#1631: a "yes" written in a conversation answers nothing.
+    "Words in a conversation are not an answer",
 )
 
 # The pre-#1402 wording that invited in-turn polling. Must not reappear.
@@ -159,6 +161,29 @@ def test_operator_section_teaches_the_native_tools_by_bare_name():
         assert name in section, f"operator section does not teach {name}"
     assert section.index("`ask_operator`") < section.index("~/.trinity/operator-queue.json")
     assert "fallback" in section and "two releases" in section
+
+
+def test_words_in_a_conversation_are_not_an_answer():
+    """abilityai/trinity-enterprise#1631: an agent that reads "approved" in a chat
+    while its ask still waits must not act on it: the recorded answer may run the
+    proposal itself, so the action would run twice. The rule says where an answer
+    is given, what not to do, where to send the person, and why."""
+    section = _operator_section(PLATFORM_INSTRUCTIONS)
+    rules = [p for p in section.split("\n\n")
+             if p.startswith("**Words in a conversation are not an answer.**")]
+    assert len(rules) == 1
+    for part in ("only on its card", "`get_my_ask`", "still pending", "whoever writes it",
+                 "do not do the proposed action", "do not treat the ask as answered",
+                 "`/approvals`", "end your turn", "twice"):
+        assert part in rules[0], f"the rule does not say {part!r}"
+
+
+def test_no_example_asks_for_the_decision_in_a_chat_message():
+    """abilityai/trinity-enterprise#1631: the resume example may ask for a message
+    AFTER the answer, never for the decision itself in a message."""
+    for text in (PLATFORM_INSTRUCTIONS, META_PROMPT_PATH.read_text(encoding="utf-8"),
+                 AGENT_GUIDE_PATH.read_text(encoding="utf-8")):
+        assert "message with your decision" not in text
 
 
 # ---------------------------------------------------------------------------

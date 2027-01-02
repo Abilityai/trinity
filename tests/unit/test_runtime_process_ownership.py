@@ -21,7 +21,7 @@ from agent_server.services import headless_executor as headless
 from agent_server.services import process_registry as registry_module
 from agent_server.utils import subprocess_pgroup
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_orphan_sweep")]  # #5297
 
 
 @pytest.fixture

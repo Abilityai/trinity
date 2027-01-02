@@ -11,6 +11,7 @@ the credential scanner are NOT overridable from env.
 """
 import json
 import os
+import re
 import sys
 
 BASELINE_PATH = "/opt/trinity/guardrails-baseline.json"
@@ -20,9 +21,18 @@ OVERRIDABLE_NUMBERS = {"max_turns_chat", "max_turns_task", "execution_timeout_se
 OVERRIDABLE_STRING_LISTS = {"extra_bash_deny", "extra_path_deny", "disallowed_tools"}
 # trinity-enterprise#1637: must equal `command_allow_list.LIST_PATH` (unit-tested).
 ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
+# trinity-enterprise#1636: must equal `denied_access.LIST_PATH` (unit-tested).
+DENIED_LIST_PATH = "/opt/trinity/denied-access.json"
 HOOKS_DIR = "/opt/trinity/hooks"
 MAX_STRING_LEN = 256
 MAX_LIST_LEN = 50
+# ent#1597 (F2): key prefixes the platform names in the container env, the
+# same list and rule the agent server's response sanitizer reads
+# (`utils/credential_sanitizer.py`). Read here, as root at boot, because the
+# output scanner runs under `env -i`; the agent cannot change the container env
+# or this file. Never taken from AGENT_GUARDRAILS.
+EXTRA_SECRET_PREFIXES_ENV = "TRINITY_EXTRA_SECRET_PREFIXES"
+_EXTRA_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
 
 
 def _sanitise_string_list(value) -> list:
@@ -32,6 +42,17 @@ def _sanitise_string_list(value) -> list:
     for item in value[:MAX_LIST_LEN]:
         if isinstance(item, str) and item and len(item) <= MAX_STRING_LEN:
             out.append(item)
+    return out
+
+
+def _extra_secret_prefixes(raw) -> list:
+    """The valid prefixes in a comma-separated list, in order; a blank or
+    too-short prefix would redact ordinary text, so it is dropped."""
+    out = []
+    for prefix in (raw or "").split(","):
+        prefix = prefix.strip()
+        if _EXTRA_PREFIX_RE.fullmatch(prefix) and prefix not in out:
+            out.append(prefix)
     return out
 
 
@@ -66,6 +87,23 @@ def seed_allowed_commands(override) -> None:
         print(f"guardrails: allowed commands not written: {e}", file=sys.stderr)
 
 
+def seed_denied_access(override) -> None:
+    """Put the files and tools the owner keeps for themselves in place, the same
+    way and for the same reason (trinity-enterprise#1636). A value of the wrong
+    shape leaves no file: the platform then names a revision this container does
+    not hold, and a turn that is not the owner's does not start."""
+    if os.path.exists(DENIED_LIST_PATH):
+        return
+    try:
+        sys.path.insert(0, HOOKS_DIR)
+        import denied_access as rules
+        held = override.get(rules.CONFIG_KEY)
+        if held is not None and not rules.write(held, DENIED_LIST_PATH)["written"]:
+            print("guardrails: the owner's own files and tools were not written", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - no file: a bound turn does not start
+        print(f"guardrails: the owner's own files and tools were not written: {e}", file=sys.stderr)
+
+
 def main() -> int:
     raw = os.environ.get("AGENT_GUARDRAILS", "").strip()
     override = {}
@@ -79,6 +117,7 @@ def main() -> int:
     # below: without this file the listed folders are not locked in the agent.
     if isinstance(override, dict):
         seed_allowed_commands(override)
+        seed_denied_access(override)
 
     try:
         with open(BASELINE_PATH) as f:
@@ -100,6 +139,12 @@ def main() -> int:
             for field in OVERRIDABLE_STRING_LISTS:
                 if field in override:
                     config[field] = _sanitise_string_list(override[field])
+
+    prefixes = _extra_secret_prefixes(os.environ.get(EXTRA_SECRET_PREFIXES_ENV))
+    if prefixes:
+        config["extra_secret_prefixes"] = prefixes
+    else:
+        config.pop("extra_secret_prefixes", None)
 
     os.makedirs(os.path.dirname(RUNTIME_PATH), exist_ok=True)
     tmp_path = RUNTIME_PATH + ".tmp"

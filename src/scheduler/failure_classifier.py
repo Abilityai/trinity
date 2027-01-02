@@ -168,6 +168,33 @@ def is_turn_check_unavailable(error_message: str) -> bool:
     return any(text.startswith(marker) for marker in TURN_CHECK_UNAVAILABLE_MARKERS)
 
 
+# trinity-enterprise#1597: a managed model source refused the call (a level off
+# the plan, a spent allowance, a busy caller, the source unreachable). The agent
+# answers 400 typed `model_source_refused` with "Model source refused the call
+# (<status>, <code>): <sentence>", and the platform stores it as
+# "[model_source_refused] <sentence>". The sentence is a person's and may carry
+# any auth word, so the class is read from the tag or the agent's own prefix,
+# anchored at the start (after an optional `[code] ` tag), never from the words.
+MODEL_SOURCE_REFUSED_TAG = "[model_source_refused]"
+MODEL_SOURCE_REFUSAL_PREFIXES = [
+    "model source refused the call",
+]
+
+
+def is_model_source_refusal(error_message: str) -> bool:
+    """Return True if `error_message` is a managed model source's refusal
+    (trinity-enterprise#1597) — never a subscription's or a key's fault."""
+    if not error_message:
+        return False
+    text = error_message.lower().lstrip()
+    if text.startswith(MODEL_SOURCE_REFUSED_TAG):
+        return True
+    tag = _CODE_TAG.match(text)
+    if tag:
+        text = text[tag.end():]
+    return any(text.startswith(prefix) for prefix in MODEL_SOURCE_REFUSAL_PREFIXES)
+
+
 def is_prompt_too_long(error_message: str) -> bool:
     """Return True if `error_message` is the API rejecting the prompt's length
     — no credential can fix it, so SUB-003 must not switch on it (#3849). The
@@ -190,6 +217,8 @@ def is_auth_failure(error_message: str) -> bool:
     if any(marker in error_lower for marker in NON_AUTH_KILL_MARKERS):
         return False
     if is_model_rejection(error_message):
+        return False
+    if is_model_source_refusal(error_message):
         return False
     if is_turn_limit(error_message) or is_prompt_too_long(error_message):
         return False

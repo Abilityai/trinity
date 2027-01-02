@@ -80,7 +80,7 @@ Creating the admin also deploys the built-in system agent (`trinity-system`) in 
 
 ### Step 3: Connect Claude
 
-The first-run setup opens on the Dashboard. **Connect Claude** is the one required step: paste a subscription token from `claude setup-token` or an Anthropic API key. Trinity checks it with Anthropic before saving it. Because the install recorded `aws-script`, the setup also offers **Secure this instance**: a domain, then a Cloudflare Tunnel. See [First-Time Setup](../../getting-started/setup.md) and [Hardening a Marketplace Install](hardening.md).
+The first-run setup opens on the Dashboard. **Connect a model** is the one required step: paste a subscription token from `claude setup-token` or an Anthropic API key. Trinity checks it with Anthropic before saving it. An OpenRouter key or a local model also finishes the step. Because the install recorded `aws-script`, the setup also offers **Secure this instance**: a domain, then a Cloudflare Tunnel. See [First-Time Setup](../../getting-started/setup.md) and [Hardening a Marketplace Install](hardening.md).
 
 ## Verify
 

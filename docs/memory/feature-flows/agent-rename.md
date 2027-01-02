@@ -398,7 +398,7 @@ Both main WebSocket manager and filtered Trinity Connect manager receive the eve
 | `container_stop()` | Stops container if running |
 | `container_rename()` | Changes container name from `agent-{old}` to `agent-{new}` |
 
-Note: Container is NOT auto-restarted, and its env and labels are unchanged. Volumes are never renamed (#1664). The next start recreates the container (`check_agent_auth_token_env_matches` fires on the stale token), and `recreate_container_with_updated_config()` re-bakes `TRINITY_AGENT_AUTH_TOKEN`, `AGENT_NAME` and the `trinity.agent-name` label from the new name (#3813). The agent server reads `AGENT_NAME` for `/health`, heartbeat, pull worker ids (`<name>#wN`), the result callback and git auto-sync. `check_agent_name_env_matches` repairs an agent still carrying the old name on its next cold start.
+Note: Container is NOT auto-restarted, and its env and labels are unchanged. Volumes are never renamed (#1664). The next start recreates the container (`check_agent_auth_token_env_matches` fires on the stale token), and `recreate_container_with_updated_config()` re-bakes `TRINITY_AGENT_AUTH_TOKEN`, `AGENT_NAME` and the `trinity.agent-name` label from the new name (#3813). The shared-out and public folders are re-mounted by that recreate, from the volumes the old container had: `services/agent_service/folder_volumes.py` resolves them by the mount first, then a volume under the current name (agents renamed before #1669), then the pinned base. Nothing is copied; when an earlier rename left files in another volume, the recreate logs its name. The agent server reads `AGENT_NAME` for `/health`, heartbeat, pull worker ids (`<name>#wN`), the result callback and git auto-sync. `check_agent_name_env_matches` repairs an agent still carrying the old name on its next cold start.
 
 ---
 
@@ -413,6 +413,9 @@ Note: Container is NOT auto-restarted, and its env and labels are unchanged. Vol
 | Name too long | 400 | "Agent name too long (max 63 characters)" |
 | Invalid after sanitize | 400 | "Invalid agent name after sanitization" |
 | Name taken | 409 | "Agent with name '{name}' already exists" |
+| Volume base claimed | 409 | "Name '{name}' is unavailable: its data volumes still belong to another agent ..." (#1671) |
+| Folder volume in use | 409 | "Name '{name}' is unavailable: a folder volume under that name is still in use ({volume}). Pick a different name." A shared or public volume exists under the new name and is neither under this agent's pinned name nor mounted by its container (#1669) |
+| Docker cannot say | 503 | "Could not check the new name's volumes; nothing was changed. Retry." (#1669) |
 | Agent not found | 404 | "Agent not found" |
 | Database failure | 500 | "Failed to update database" |
 | Docker failure | 500 | "Failed to rename agent ({ExceptionClass} — details in backend logs)" (the full exception is logged with its traceback) |

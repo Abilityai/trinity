@@ -172,6 +172,11 @@ class TestRaise:
         pytest.param("TRINITY_MCP_API_KEY", id="platform-written"),
         pytest.param("ANTHROPIC_API_KEY", id="platform-auth"),
         pytest.param("CLAUDE_CODE_OAUTH_TOKEN", id="subscription-token"),
+        pytest.param("GITHUB_PAT", id="platform-injected"),
+        pytest.param("GIT_CONFIG_PARAMETERS", id="platform-injected-family"),
+        pytest.param("EDITOR", id="not-a-secret"),
+        pytest.param("ANTHROPIC_AUTH_TOKEN", id="runtime-account"),
+        pytest.param("GITHUB_TOKEN", id="gh-account"),
     ])
     def test_a_name_the_agent_cannot_take_is_refused_and_nothing_is_written(self, ask, name):
         context = {} if name is None else {"credential_name": name}
@@ -180,6 +185,62 @@ class TestRaise:
         # the refusal names the rule, never echoes a value
         assert "credential_name" in info.value.message
         assert ask.db.get_operator_queue_item_for_agent_by_request_id(self.AGENT, "cred-bad") is None
+
+    @pytest.mark.parametrize("name", ["EDITOR", "PIP_INDEX_URL", "KUBECONFIG", "DATABASE_URL"])
+    def test_a_name_that_is_not_a_secret_is_refused_and_the_refusal_says_who_sets_it(self, ask, name):
+        """A credential ask fills a secret. Any other variable is the owner's
+        to set, and the refusal the agent relays says so."""
+        with _rejected(ask, 422, "invalid_credential_name") as info:
+            _raise(ask, self.AGENT, _body("cred-setting", context={"credential_name": name}))
+        assert info.value.extra == {"reason": "not_a_credential_name"}
+        assert "owner" in info.value.message and "_TOKEN" in info.value.message
+        assert ask.db.get_operator_queue_item_for_agent_by_request_id(self.AGENT, "cred-setting") is None
+
+    def test_a_reserved_name_is_refused_with_words_that_say_who_sets_it(self, ask):
+        with _rejected(ask, 422, "invalid_credential_name") as info:
+            _raise(ask, self.AGENT, _body("cred-reserved", context={"credential_name": "GITHUB_TOKEN"}))
+        assert info.value.extra == {"reason": "reserved"}
+        assert "owner" in info.value.message and "Settings › Credentials" in info.value.message
+
+    @pytest.mark.parametrize("runtime,name", [
+        ("codex", "OPENAI_API_KEY"),
+        ("opencode", "OPENROUTER_API_KEY"),
+        ("gemini-cli", "GOOGLE_API_KEY"),
+        ("*", "OPENAI_API_KEY"),
+    ], ids=["codex", "opencode", "gemini", "runtime-ambiguous"])
+    def test_the_model_key_of_the_agent_s_runtime_is_refused_when_it_is_raised(self, ask, runtime, name):
+        """When the raise knows the agent's runtime, the runtime's own model
+        key is refused there and then: no card opens, and the agent is told
+        why in the reply to its call."""
+        rid = f"cred-rt-{runtime.strip('*') or 'any'}"
+        with _rejected(ask, 422, "invalid_credential_name") as info:
+            ask.svc.raise_ask(self.AGENT, _body(rid, context={"credential_name": name}),
+                              raised_by="agent", channel="mcp", credential_runtime=runtime)
+        assert info.value.extra == {"reason": "reserved"}
+        assert "owner" in info.value.message
+        assert ask.db.get_operator_queue_item_for_agent_by_request_id(self.AGENT, rid) is None
+
+    @pytest.mark.parametrize("runtime", ["claude-code", None], ids=["other-runtime", "runtime-unread"])
+    def test_the_same_key_is_asked_for_on_another_runtime_or_when_the_runtime_was_not_read(
+            self, ask, runtime):
+        """An ordinary third-party key on any other runtime; and a raise that
+        could not read the runtime files the ask, leaving the answer-time
+        check to decide."""
+        rid = f"cred-rt-ok-{runtime or 'unread'}"
+        receipt = ask.svc.raise_ask(self.AGENT, _body(rid, context={"credential_name": "OPENAI_API_KEY"}),
+                                    raised_by="agent", channel="mcp", credential_runtime=runtime)
+        assert receipt["status"] == "created"
+
+    def test_a_value_for_another_trinity_is_not_judged_by_this_agent_s_runtime(self):
+        """With a destination the value lands in an agent on another Trinity,
+        which checks its own runtime when it receives it."""
+        from services import ask_service
+
+        context = {"credential_name": "OPENAI_API_KEY",
+                   "credential_destination": {"instance": "instance-x", "agent_name": "elsewhere"}}
+        ask_service._refuse_credential_name(context, runtime="codex")
+        with pytest.raises(ask_service.AskRejected):
+            ask_service._refuse_credential_name({"credential_name": "OPENAI_API_KEY"}, runtime="codex")
 
     def test_a_lower_case_name_the_agent_reader_accepts_is_accepted(self, ask):
         receipt = _raise(ask, self.AGENT, _body("cred-lower", context={"credential_name": "my_token"}))
@@ -264,6 +325,141 @@ class TestRaise:
         assert first["status"] == "created" and again["status"] == "replayed"
 
 
+class TestRaiseRouteReadsTheRuntime:
+    """`POST /api/agents/{self}/operator-queue` reads the asking agent's
+    runtime from its container (off the event loop, within a budget) for a
+    credential ask whose value lands in this agent, and hands it to
+    `raise_ask`; nothing else is read."""
+
+    AGENT = "agent-1066-route"
+
+    @pytest.fixture
+    def route(self, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+        from fastapi import Response
+        from models import OperatorAskCreate, User
+        from routers import operator_queue as r
+        from services import ask_service, credential_sink
+
+        seen, reads = {}, []
+
+        def _raise_ask(agent, body, **kw):
+            seen.clear()
+            seen.update(kw, agent=agent)
+            return {"status": "created"}
+
+        async def _runtime(agent):
+            reads.append(agent)
+            return "codex"
+
+        monkeypatch.setattr(ask_service, "raise_ask", _raise_ask)
+        monkeypatch.setattr(credential_sink, "read_runtime_off_loop", _runtime)
+        user = User(id=7, username="op", email="op@example.com", role="admin",
+                    mcp_scope="agent", agent_name=self.AGENT)
+
+        def call(body):
+            return asyncio.run(r.raise_my_ask(
+                body=OperatorAskCreate(**body), response=Response(), name=self.AGENT,
+                current_user=user, x_trinity_execution_id=None))
+
+        return SimpleNamespace(call=call, seen=seen, reads=reads)
+
+    def test_a_credential_ask_for_this_agent_is_raised_with_its_runtime(self, route):
+        route.call(_body("rt-1", context={"credential_name": "OPENAI_API_KEY"}))
+        assert route.reads == [self.AGENT]
+        assert route.seen["credential_runtime"] == "codex"
+
+    @pytest.mark.parametrize("body", [
+        _body("rt-q", type="question", context={"note": "x"}),
+        _body("rt-dest", context={"credential_name": "OPENAI_API_KEY",
+                                  "credential_destination": {"instance": "instance-x",
+                                                             "agent_name": "elsewhere"}}),
+    ], ids=["not-a-credential", "value-for-another-trinity"])
+    def test_nothing_is_read_for_any_other_ask(self, route, body):
+        route.call(body)
+        assert route.reads == []
+        assert route.seen.get("credential_runtime") is None
+
+    def test_a_value_for_another_trinity_under_this_agent_s_key_variable_reads_its_runtime(
+            self, route, monkeypatch):
+        """The older destination form names a variable in THIS agent's own
+        environment (`key_env`) for its key to the other Trinity, so this
+        agent's runtime is read for it as for a value stored here."""
+        from services import credential_sink
+
+        async def _key_state(agent, key_env):
+            return "ok"
+
+        monkeypatch.setattr(credential_sink, "key_env_state", _key_state)
+        route.call(_body("rt-key", context={
+            "credential_name": "SERVICE_TOKEN",
+            "credential_destination": {"instance_url": "https://member.example.com",
+                                       "agent_name": "elsewhere", "key_env": "OPENAI_API_KEY"}}))
+        assert route.reads == [self.AGENT]
+        assert route.seen["credential_runtime"] == "codex"
+
+    def test_a_runtime_read_that_never_returns_leaves_the_route_prompt(self, monkeypatch):
+        """#4674: the Docker read runs on a thread that is not the loop's, so a
+        daemon that never answers holds the raise for its limit only, other
+        coroutines keep running, and the ask is filed (the answer decides)."""
+        import asyncio
+        import threading
+        import time
+        from fastapi import Response
+        from models import OperatorAskCreate, User
+        from routers import operator_queue as r
+        from services import ask_service, credential_sink
+
+        seen, threads = {}, []
+        release = threading.Event()
+
+        def _raise_ask(agent, body, **kw):
+            seen.update(kw)
+            return {"status": "created"}
+
+        def _never_returns(name):
+            threads.append(threading.current_thread())
+            release.wait(3)
+            return "codex"
+
+        monkeypatch.setattr(ask_service, "raise_ask", _raise_ask)
+        monkeypatch.setattr(credential_sink, "read_runtime", _never_returns)
+        monkeypatch.setattr(credential_sink, "RUNTIME_READ_TIMEOUT_SECONDS", 0.2)
+        user = User(id=7, username="op", email="op@example.com", role="admin",
+                    mcp_scope="agent", agent_name=self.AGENT)
+
+        async def scenario():
+            ticks = 0
+            done = asyncio.Event()
+
+            async def ticker():
+                nonlocal ticks
+                while not done.is_set():
+                    await asyncio.sleep(0.005)
+                    ticks += 1
+
+            task = asyncio.create_task(ticker())
+            started = time.monotonic()
+            try:
+                await r.raise_my_ask(
+                    body=OperatorAskCreate(**_body("rt-hang", context={"credential_name": "OPENAI_API_KEY"})),
+                    response=Response(), name=self.AGENT, current_user=user,
+                    x_trinity_execution_id=None)
+            finally:
+                done.set()
+                await task
+            return ticks, time.monotonic() - started, threading.get_ident()
+
+        try:
+            ticks, elapsed, loop_thread = asyncio.run(scenario())
+        finally:
+            release.set()
+        assert seen["credential_runtime"] is None
+        assert threads and threads[0].ident != loop_thread
+        assert elapsed < 1.5 and ticks >= (elapsed / 0.005) / 4, (ticks, elapsed)
+
+
 class TestReservedNamesMirrorTheAgentImage:
     """The policy leaf lists what the agent runtime itself refuses from `.env`
     (`execution_env.PROTECTED_KEYS`, its prefixes, the routing and endpoint
@@ -300,11 +496,11 @@ class TestReservedNamesMirrorTheAgentImage:
         from services import credential_ask_policy as policy
         for name in ("TRINITY_MCP_API_KEY", "TRINITY_BACKEND_URL", "TRINITY_AGENT_NAME",
                      "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
-            assert policy.credential_name_problem(name) == "reserved", name
+            assert policy.ask_name_problem(name) == "reserved", name
 
     def test_a_plain_name_has_no_problem(self):
         from services import credential_ask_policy as policy
-        assert policy.credential_name_problem(NAME) is None
+        assert policy.ask_name_problem(NAME) is None
 
 
 # ===========================================================================

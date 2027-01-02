@@ -1,0 +1,141 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-17",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1627-owner-stops-schedule",
+  "merge_base": "36c8e69a3",
+  "issue": "abilityai/trinity-enterprise#1627",
+  "counts_as_full_run": false,
+  "docker_available": null,
+  "docker_note": "not checked: this run did not touch the Docker stack, and the diff changes no image",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8,
+    11
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "patched in this code: the new audit row reads the routed path (`request.scope[\"path\"]`), pinned by test_3102; the pin is unchanged"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "behaviour_change": "schedule PUT and DELETE resolve the agent with the access dependency first (uniform 404), so a person who lost access can no longer change the schedules they created; the agent's owner (a person) and an admin may delete a schedule someone else created; an agent or connector key may not edit or delete a schedule its owner did not create; a disable by anyone but the creator also turns the webhook off and keeps the URL, an enable turns it back on; every enable, disable and delete that changed the schedule writes an audit row; a disable or delete of someone else's schedule tells its creator in-app and, when the install's own provider can send, by mail to their account address",
+    "outbound_added": "one mail per disable or delete of someone else's schedule: fixed subject, HTML-escaped body, the schedule name cut to 120 characters, 30 s timeout, at most 5 per schedule per hour (fails open per process when Redis is down)"
+  },
+  "accepted_by_ruling": [
+    "the owner's disable is not a hold: the creator can switch the schedule on again",
+    "an agent's key may disable and enable any schedule on its agent, as before; the change is now recorded"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch (4ccc3071f)",
+      "category": "incomplete-stop-on-a-sibling-write-path",
+      "owasp_2025": "A01",
+      "asi": "ASI09",
+      "llm": null,
+      "phase": 6,
+      "file": "src/backend/db/schedules/webhooks.py",
+      "title": "a new webhook URL switched a webhook the owner had stopped back on while the schedule stayed off",
+      "exploit": "the agent's owner disables a schedule another person created, which turns its webhook off and keeps the URL; the creator (or anyone allowed to manage that webhook) makes a new URL; `generate_webhook_token` wrote `webhook_enabled = 1` unconditionally and the rotate answer said `webhook_enabled: true`, so calls to the new URL started runs (202, reproduced) of a schedule the owner's list showed as off",
+      "fix": "a rotation keeps a webhook that is off while its token is kept (the state only the owner's stop writes) off until the schedule is switched on; the rotate answer reports the stored flag; two tests, red before the fix"
+    }
+  ],
+  "hypotheses": [],
+  "pre_existing_out_of_diff": [
+    "the admin fleet pause (`POST /api/ops/schedules/pause`) switches schedules off but leaves their webhooks on, so a webhook still starts runs during a fleet pause; present at the merge base, not changed by the branch",
+    "the scheduler's webhook and manual trigger paths do not re-check `enabled` (a switched-off schedule run by URL is a supported pattern); only retries re-check it"
+  ],
+  "stated_limits": [
+    "after the owner's stop, the creator can still bring a webhook back with two deliberate calls (revoke, then make a new URL), as they can switch the schedule on: the stop is not a hold. The panel then shows the webhook on",
+    "a save that edits a field and switches the schedule writes twice; if a take-over lands between them, the edit is kept and the switch is refused with a 403",
+    "the per-schedule notice cap is kept per process when Redis is down"
+  ],
+  "coverage_gaps": [
+    "the live route census and the other tests that import the assembled app (test_2996_route_census_runtime, test_3180 live app, test_ent719 refusal audit, among others) fail on the audit host's virtualenv (a missing OpenTelemetry exporter); they run only in CI, which must show them green",
+    "no image was built: the diff changes no image",
+    "the audit host's other pinned-guard failures (Linux-only tools, version-pin parity, a newer private submodule) are the same at the branch head before and after this run's fixes"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency, lockfile, image base or workflow change in the diff)"
+  },
+  "checks": {
+    "access": "PUT/DELETE behind the access dependency (enumeration-uniform 404, test_186 green); owner delete passed for a person only and pinned in SQL to the creator read and the caller's live ownership; agent-key guard on edit and delete; admin read through the fleet-admin helper (test_ent872 green); a creator's switch pinned to the creator against a take-over",
+    "injection_and_output": "mail body HTML-escaped by `send_html`, subject fixed; notification and confirm dialog rendered as text (no v-html)",
+    "failure_direction": "key guard fails closed when the scope attribute is absent; notice and audit never raise into the request; rate cap fails open (the platform's stated rule for the limiter); webhook route refuses an off flag",
+    "logging": "audit row on every enable, disable and delete that changed the schedule, with key id and scope; no prompt or address in the row",
+    "secrets": "no credential patterns in the added lines; enterprise-docs guard pattern: 0 hits on the doc diff",
+    "tests": "43 cases in test_ent1627_owner_stops_schedule.py pass; 1950 schedule and webhook unit tests pass; pinned guards at head: no failure beyond the audit host's known set"
+  },
+  "filter_stats": {
+    "candidates": 3,
+    "reported": 1,
+    "dropped": 2,
+    "dropped_reasons": [
+      "not in the diff: the fleet pause leaves webhooks on (present at the merge base)",
+      "accepted by ruling: the creator may restart the webhook with revoke and a new URL, as they may switch the schedule on"
+    ]
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 0,
+    "open": 0,
+    "fixed_on_branch": 1
+  },
+  "verifier": "finding 1 and the fleet-pause note: independent fresh-context read given the routes, the writers and the invariant, not the producer's conclusion; both confirmed against the cited lines; finding 1 reproduced through the real routes before the fix",
+  "trend": "Diff run: no trend."
+}

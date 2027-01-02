@@ -55,7 +55,7 @@ After a scheduled task completes successfully (technical status), an optional va
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `business_status` | enum | pending_validation, validated, failed_validation, validation_unavailable, skipped |
+| `business_status` | enum | pending_validation, validated, failed_validation, validation_unavailable, not_validated_caller_access, skipped |
 | `validated_at` | timestamp | When validation completed |
 | `validation_execution_id` | FK | Points to the validation execution record |
 | `validates_execution_id` | FK | Set on validation execution, points back to original |
@@ -69,6 +69,7 @@ class BusinessStatus(str, Enum):
     FAILED_VALIDATION = "failed_validation"    # Validation failed
     SKIPPED = "skipped"                        # Validation not configured
     VALIDATION_UNAVAILABLE = "validation_unavailable"  # Empty response — nothing to inspect (#2959)
+    NOT_VALIDATED_CALLER_ACCESS = "not_validated_caller_access"  # The run had the starter's access, not the schedule's
 ```
 
 ## Key Files
@@ -136,6 +137,7 @@ The service parses validation responses with fallback:
 1. **Scheduler completes execution** successfully (status=completed)
 2. **Check `validation_enabled`** on schedule
 3. **Call backend** `POST /api/internal/validate-execution`
+   - **A run with the access of the person who started it** (a reviewed Run now, rated differently from the schedule's own runs: `turn_tier_service.run_has_caller_access`, which answers True when the rating or the row read fails): record `business_status = not_validated_caller_access` and stop, before the referee and the empty-response check. The switch and prompt are read when the run ends and the validation turn has the schedule's own access, so it does not follow such a run. Test: `tests/unit/test_schedule_run_now_validation.py`
    - **Empty response** (empty or whitespace-only): record `business_status = validation_unavailable` and stop — no referee, no validator execution, no operator-queue item. It is never a pass and never `failed_validation` (#2959, maintainer decision)
 4. **Backend creates** validation execution record (linked via `validates_execution_id`)
 5. **Build auditor prompt** with original message + execution response

@@ -139,6 +139,9 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     turns = Array(10).fill(DROPPED)
     const store = await send()
     expect(posted()).toHaveLength(6)
-    expect(store.sendError).toBe("Couldn't reach the assistant. Check your connection and try again.")
+    // ent#1528: it may have reached Trinity on any of those tries, so it is offered again as itself.
+    expect(store.sendError).toBe('The connection dropped before the answer arrived. '
+      + 'Trinity may already have your message. Send it again to get its answer.')
+    expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
   })
 })

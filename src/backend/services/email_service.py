@@ -211,6 +211,12 @@ class EmailService:
             logger.warning("[email] relay failed for a %s mail: %s", kind, type(e).__name__)
             return False
 
+    def own_provider_can_deliver(self) -> bool:
+        """Can a provider of this install's OWN deliver an email right now?
+        The relay is not counted: a mail its sender gives no ``relay`` kind is
+        never relayed (trinity-enterprise#1627)."""
+        return self._provider_can_deliver()
+
     def _provider_can_deliver(self) -> bool:
         """Can a provider of this install's own deliver an email right now? (#3655)
 

@@ -131,7 +131,22 @@ DETACHING = ("CLAUDE_CODE_MANAGED_SETTINGS_PATH", "CLAUDE_CODE_DISABLE_ADMIN_ENV
 # New since 2.1.281: the startup warm-up (`HEAD /api/hello`) is gone under the
 # opt-out. Not reproduced on either version: the third-party log intake, and an
 # MCP tool call under the opt-out (not run).
-_CLI_VERIFIED = "2.1.322"
+# Re-captured on 2.1.355 (#5403), with 2.1.322 beside it, the same way (here
+# through a local intercepting proxy with its own CA). Both releases read the
+# same. With the drop-in the only first-party requests are the model call and
+# two GETs under /api/claude_code/ (`settings`, `policy_limits`: the
+# server-managed settings and policy fetches, not telemetry); OTLP still
+# receives `claude_code.cost.usage` and `claude_code.token.usage`. With the
+# drop-in removed: bootstrap, feature-flag and event-logging requests appear
+# and `tengu_file_operation` carries `contentHash` equal to the file's SHA-256
+# (inside the event's base64 `additional_metadata`). The agent blanking the
+# three names in its user, project and local settings changes nothing. Both
+# detaching names are dropped from settings `env` while an ordinary name in the
+# same file reaches the Bash tool; `claude --version` makes no request. Not
+# run on 2.1.355: the process-env cancel case, the managed-path resolver
+# re-read (the binary was not re-read), the third-party log intake, an MCP
+# tool call under the opt-out.
+_CLI_VERIFIED = "2.1.355"
 
 
 def _instructions() -> list[str]:

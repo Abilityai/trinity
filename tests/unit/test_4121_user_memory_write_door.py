@@ -212,16 +212,28 @@ class TestNoOtherLiveTurnResolvesElsewhere:
         assert write(client, agent, ann).status_code == 200
 
     def test_scope_is_not_person_the_owner_shares_the_agent_scope(self, client, agent):
-        """The filed rule compares SCOPES, and `scope_for` folds the owner into the
-        agent scope a headless run also resolves to. So a headless run beside the
+        """The filed rule compares SCOPES, and the owner's own turn shares the
+        agent scope a headless run also uses. So a headless run beside the
         owner's live turn is NOT ambiguous, though notes are stored per address: a
         headless run can name that turn and write the owner's notes. Pinned so a
         change here is a decision, not a drift (write-user-memory.md, Security
-        Considerations)."""
-        owners_turn = run(agent.name, email=agent.owner)
+        Considerations). The owner's turn is written as the public link writes
+        it, with the account its door matched (abilityai/trinity-enterprise#1625)."""
+        owner = db.get_user_by_username(agent.owner)
+        owners_turn = db.create_task_execution(agent.name, "hello", "public", fields=TaskExecutionFields(
+            source_user_email=agent.owner, source_matched_user_id=owner["id"])).id
         run(agent.name, "schedule", email=None)
         assert write(client, agent, owners_turn).status_code == 200
         assert notes(agent, agent.owner) == NOTE
+
+    def test_the_owners_address_on_a_turn_not_rated_as_the_owner_is_another_scope(self, client, agent):
+        """A turn that carries the owner's address but that the platform does
+        not rate as the owner (no account matched at its door) uses no memory
+        scope, so beside a headless run of the owner's it is ambiguous."""
+        owners_address = run(agent.name, email=agent.owner)
+        run(agent.name, "schedule", email=None)
+        refused(write(client, agent, owners_address), 422, "memory_turn_ambiguous")
+        assert notes(agent, agent.owner) == ""
 
     def test_an_unreadable_ledger_refuses_the_write(self, client, agent, monkeypatch):
         """An unknown neighbour is a neighbour: the ledger read fails closed."""

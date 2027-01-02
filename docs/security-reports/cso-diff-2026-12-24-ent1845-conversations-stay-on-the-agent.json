@@ -1,0 +1,136 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-24",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "fix/1845-gemini-conversation-growth",
+  "merge_base": "aa5365b85",
+  "issue": "abilityai/trinity-enterprise#1845",
+  "counts_as_full_run": false,
+  "docker_available": null,
+  "docker_note": "not checked: this run did not touch the Docker stack",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "outbound_added": 0,
+    "behaviour_change": "the backend runs a conversation prune in the agent's container and gives one platform alert a new wording"
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "category": "agent-text-in-platform-alert",
+      "owasp_2025": [],
+      "asi": [
+        "ASI09"
+      ],
+      "llm": [],
+      "phase": 7,
+      "file": "src/backend/services/sync_health_service.py",
+      "symbol": "_observe_sync_failing",
+      "title": "An agent could put its own words into a platform alert",
+      "resolution": "fixed on the branch",
+      "fix": "the question is a fixed sentence; the excerpt stays in the details, cut at 240 characters",
+      "tests": [
+        "test_a_forged_error_puts_no_words_into_the_alert"
+      ]
+    },
+    {
+      "id": 2,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "category": "agent-text-blocks-event-loop",
+      "owasp_2025": [
+        "A10"
+      ],
+      "asi": [],
+      "llm": [],
+      "phase": 9,
+      "file": "src/backend/services/git_service/personal_files.py",
+      "symbol": "explain_kept_file_refusal",
+      "title": "A crafted error text could hold the backend's event loop on every health poll",
+      "resolution": "fixed on the branch",
+      "fix": "only the first 8 KB is searched; the file name is cut at 200 characters; the pull error keeps its 500-character limit",
+      "tests": [
+        "test_only_the_start_of_an_error_is_searched",
+        "test_the_name_in_the_sentence_is_cut",
+        "test_the_recorded_pull_error_keeps_its_limit"
+      ]
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "no independent reviewer for this report; both findings were proved by running the code"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none: no dependency changed"
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 0,
+    "open": 0
+  },
+  "trend": "first run on this branch"
+}

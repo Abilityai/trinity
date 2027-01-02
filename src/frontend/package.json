@@ -2,6 +2,7 @@
   "name": "claude-agent-manager-frontend",
   "version": "1.0.0",
   "scripts": {
+    "predev": "node scripts/ensure-deps.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
@@ -29,6 +30,7 @@
     "mermaid": "^12.2.0",
     "monaco-editor": "^0.57.0",
     "pinia": "^4.1.0",
+    "posthog-js": "1.464.2",
     "qrcode": "^1.5.4",
     "uplot": "^1.6.32",
     "vue": "^3.5.44",
@@ -45,7 +47,7 @@
     "jsdom": "^29.1.1",
     "postcss": "^8.5.32",
     "tailwindcss": "^3.4.19",
-    "vite": "^8.3.5",
+    "vite": "^8.4.5",
     "vitest": "^5.0.5"
   },
   "optionalDependencies": {
@@ -53,6 +55,7 @@
     "@rollup/rollup-linux-arm64-musl": "^4.67.3"
   },
   "overrides": {
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.4.17",
+    "minimatch": "^11.0.10"
   }
 }

@@ -289,18 +289,21 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
         if not isinstance(credentials, list):
             credentials = None  # the legacy map form: unknown, warned, dropped (above)
         if credentials is not None:
-            # trinity-enterprise#1109: names only, each one a variable a
-            # credential ask may fill (so a value pasted here is refused by
-            # shape, and a reserved name by policy).
+            # trinity-enterprise#1109: names only, each one a variable the
+            # platform can set in an agent (so a value pasted here is refused
+            # by shape, and a name the platform writes by policy). The list is
+            # read, never written from: a name the owner sets rather than a
+            # credential ask is listed like any other.
             from services import credential_ask_policy
             for position, entry in enumerate(credentials, start=1):
                 problem = credential_ask_policy.credential_name_problem(entry)
                 if problem is not None:
                     # Named by POSITION, never echoed: a value pasted where a
                     # name belongs would otherwise come back in the error.
+                    words = credential_ask_policy.fill_refusal_message(problem)
                     raise ValueError(
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
-                        f"name the platform can set ({problem})")
+                        f"name the platform can set ({problem}): {words[0].lower()}{words[1:]}")
 
         # trinity-enterprise#1512: refused by name (field and bounds), the
         # same bounds the guardrails route enforces.
@@ -593,7 +596,7 @@ async def _preview_member_names(
     """#4889: each member name as the real create will see it. A refused name
     is appended to `preview_failed` with create's own sentence; a deleted
     agent's name the caller will take back is returned as a warning."""
-    from services.agent_service import name_claims
+    from services.agent_service import crud, name_claims
 
     warnings: List[str] = []
     for short_name, final_name in agent_names.items():
@@ -616,6 +619,27 @@ async def _preview_member_names(
                 reason=claim.message, status_code=409))
         elif claim.reusable:
             warnings.append(f"{final_name}: {claim.message}")
+        else:
+            # #4918: create refuses a leftover volume through this function
+            # (#1667, #4889), as apply's snapshot already asks. A reused
+            # deleted name is not probed: its volumes move to the archive
+            # name before create looks.
+            try:
+                refusal = await crud.create_volume_refusal(final_name)
+            except Exception as e:  # noqa: BLE001 — unknown is never "free"
+                logger.warning("[#4918] volume check for %s failed: %s", final_name, e)
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=("Could not check whether the name has a leftover data volume "
+                            f"({type(e).__name__} — details in backend logs). Retry."),
+                    status_code=503))
+                continue
+            if refusal is not None:
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=refusal.detail, status_code=409))
     return warnings
 
 
@@ -1530,6 +1554,30 @@ def _export_resources(name: str, label_resources: Optional[Dict]) -> Optional[Di
     return merged or None
 
 
+def _export_runtime(agent: Dict) -> Dict[str, str]:
+    """A member's `runtime` / `runtime_model`, when a redeploy without them
+    would not get the same agent (trinity-enterprise#1383). A Claude Code member
+    on an install whose default is Claude Code writes neither, so its export
+    reads as it always has. Raises on what it cannot know: a runtime new to this
+    build, a member with no container (its row says Claude Code whatever it ran
+    on), a model that could not be read."""
+    from services import runtime_catalog
+    from services.docker_service import read_runtime_model
+
+    if agent.get("needs_start"):
+        raise LookupError("no container")
+    label = agent.get("runtime")
+    if not label:
+        return {}  # the caller's row names none: nothing to say
+    runtime = runtime_catalog.canonical(label)
+    if runtime is None:
+        raise ValueError("unknown runtime label")
+    if runtime == runtime_catalog.get_default_runtime() == runtime_catalog.FALLBACK_RUNTIME:
+        return {}
+    model = read_runtime_model(agent["name"], strict=True)
+    return {"runtime": runtime, **({"runtime_model": model} if model else {})}
+
+
 def export_manifest(system_name: str, agents: List[Dict], *,
                     naming: Optional[str] = None,
                     viewer: Optional[User] = None) -> str:
@@ -1644,6 +1692,13 @@ def export_manifest(system_name: str, agents: List[Dict], *,
         except Exception as e:
             logger.warning(f"Failed to get the resources of {full_name}: {e}")
             unobserved_reads.append(f"resources of {full_name}")
+
+        # trinity-enterprise#1383: what the member runs on. Create-only on apply.
+        try:
+            config.update(_export_runtime(agent))
+        except Exception as e:
+            logger.warning(f"Failed to get the runtime of {full_name}: {type(e).__name__}")
+            unobserved_reads.append(f"runtime of {full_name}")
 
         readable = _export_readable(viewer, full_name)
         withheld.extend(f"{group} of {full_name}" for group, ok in readable.items() if not ok)
@@ -3158,6 +3213,11 @@ class ApplyMemberState:
     # #4889: the name is a deleted agent's that the caller takes back on create
     # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
     name_notice: Optional[str] = None
+    # trinity#4985: for a `managed` member, which of its declared permission
+    # targets the owner bound does not refuse (`_read_owner_bound`); an edge
+    # to any other has no effect. None = not read, and the plan then checks
+    # nothing.
+    owner_usable: Optional[Set[str]] = None
     # trinity-enterprise#1512: the stored guardrails (limits + the record of
     # what was declared), read only when the member declares `run_limits:`.
     run_limits_stored: Optional[dict] = None
@@ -3276,6 +3336,51 @@ def _template_in_catalog(template: str) -> bool:
     except HTTPException:
         return False
     return (path / "template.yaml").exists()
+
+
+def _owner_is_admin(username: str) -> bool:
+    """Is `username` an admin? Fails closed (a read error is no)."""
+    try:
+        user = db.get_user_by_username(username)
+    except Exception:  # noqa: BLE001
+        logger.warning("system apply: could not read the role of %s; treating as not admin", username)
+        return False
+    return bool(user) and user.get("role") == "admin"
+
+
+def _read_owner_bound(manifest: SystemManifest, snapshot: ApplySnapshot,
+                      declared: Dict[str, str]) -> None:
+    """For each managed member, which of the targets the manifest gives it its
+    owner can open (trinity#4985): an edge S -> T has an effect only while S's
+    owner can open T (trinity#4577, `db.owner_usable_targets`, which fails
+    closed). A target apply will CREATE does not exist yet, so the helper would
+    say no; it is predicted instead: create makes the caller its owner, so S's
+    owner can open it exactly when that owner is the caller or an admin. An
+    edge FROM a member to create always passes (its owner, the caller, manages
+    every declared existing member), so only managed members are read.
+
+    Only targets that are agents the caller manages, or members to create,
+    are judged. Any other target (a name held by an agent the caller cannot
+    manage, a bare container, a reserved name) already refuses the run as
+    `member_name_unavailable`; saying what its owner can open would be a
+    claim about something the caller cannot see, or that is not an agent.
+    """
+    desired = _desired_edges(
+        {s: n for s, n in declared.items() if manifest.agents[s].deploy}, manifest.permissions)
+    by_name = {st.name: st for st in snapshot.members.values()}
+    for state in snapshot.members.values():
+        if state.status != "managed" or state.blocked:
+            continue
+        owner = state.owner_username
+        targets = desired.get(state.name, [])
+        created = [t for t in targets if t in by_name and by_name[t].status == "absent"]
+        existing = [t for t in targets if t in by_name and by_name[t].status == "managed"]
+        usable: Set[str] = {t for t in targets if t not in created and t not in existing}
+        if owner and existing:
+            usable |= set(db.owner_usable_targets(state.name, existing, owner_username=owner))
+        if owner and created and (owner == snapshot.caller_username or _owner_is_admin(owner)):
+            usable |= set(created)
+        state.owner_usable = usable
 
 
 async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> ApplySnapshot:
@@ -3585,6 +3690,9 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             blockers.append(_read_failed(name, f"the container of '{name}'", e))
             state.blocked = True
             continue
+
+    # 3a. trinity#4985: the owner bound on every edge a managed member declares.
+    await asyncio.to_thread(_read_owner_bound, manifest, snapshot, declared)
 
     # The evidence gate, literally (AC5): ANY computed member, declared or
     # not, matched by name only. Before any write, and before the lock.
@@ -4181,6 +4289,25 @@ def _plan_existing_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest
         mp.changes.append(_apply_change(
             "permissions", "report", "permission_extra", current=extra,
             note="apply never removes an edge; remove it by hand if it is unwanted"))
+    # trinity#4985: the Permissions tab's rule (trinity#4577). A NEW edge its
+    # owner cannot use is refused; a stored one is kept and reported.
+    if state.owner_usable is not None:
+        for target in add:
+            if target not in state.owner_usable:
+                blockers.append(_apply_blocker(
+                    "permission_owner_cannot_use", name,
+                    f"'{name}' -> '{target}': the owner of '{name}' has no access to "
+                    f"'{target}', so this permission would have no effect.",
+                    f"Share '{target}' with the owner of '{name}', or remove this edge "
+                    "from the manifest."))
+        no_effect = sorted(t for t in wanted if t in live_edges and t not in state.owner_usable)
+        if no_effect:
+            mp.changes.append(_apply_change(
+                "permissions", "report", "permission_no_effect", current=no_effect,
+                note=(f"stored, but the owner of '{name}' has no access to "
+                      f"{', '.join(no_effect)}, so it has no effect; share them with the "
+                      "owner, or remove the permission; a shared folder already mounted "
+                      f"from {', '.join(no_effect)} stays until '{name}' restarts")))
 
     # Folders: only the declared keys.
     folder_write: Dict[str, bool] = {}
@@ -4658,6 +4785,16 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             warnings.append(
                 f"More than one system view is marked as {system}'s auto-created view; "
                 "apply created none and changed none.")
+
+    # trinity#4985: a stored edge with no effect is kept, and said in words.
+    for mp in members.values():
+        for c in mp.changes:
+            if c.code == "permission_no_effect":
+                warnings.extend(
+                    f"'{mp.name}' -> '{t}' is stored but has no effect: the owner of "
+                    f"'{mp.name}' has no access to '{t}'. Share '{t}' with them, or remove "
+                    f"the permission. A shared folder already mounted from '{t}' stays until "
+                    f"'{mp.name}' restarts." for t in c.current or [])
 
     # trinity-enterprise#1030 (T1 = A): adoption is the moment an agent joins
     # the system's restart and teardown, so it is listed on its own and said

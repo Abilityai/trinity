@@ -28,7 +28,9 @@
     />
 
     <div class="mt-5 space-y-5">
-      <section v-if="ctx.demoAgent">
+      <!-- The seeded agents run on Claude Code: with another source only, there
+           is nothing to watch (trinity-enterprise#1388). -->
+      <section v-if="ctx.demoAgent && !withoutClaude">
         <h3 class="text-sm font-[550] text-gray-900 dark:text-gray-100">Show me</h3>
         <p class="mt-0.5 text-[12.5px] text-gray-500 dark:text-gray-400">
           Watch an agent this install already runs, before you build anything.
@@ -48,6 +50,9 @@
         <h3 class="text-sm font-[550] text-gray-900 dark:text-gray-100">Make me one</h3>
         <p class="mt-0.5 text-[12.5px] text-gray-500 dark:text-gray-400">
           Pick what it should do — the create form opens with the right template ready.
+        </p>
+        <p class="mt-0.5 min-h-[18px] text-[12.5px] text-gray-500 dark:text-gray-400" data-testid="first-run-agent-runtime">
+          {{ runtimeLine }}
         </p>
         <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <BaseButton
@@ -99,9 +104,10 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useNetworkStore } from '../../../stores/network'
 import { useProductTelemetryStore } from '../../../stores/productTelemetry'
+import { useRuntimesStore } from '../../../stores/runtimes'
 import BaseButton from '../../base/BaseButton.vue'
 import CreateAgentModal from '../../CreateAgentModal.vue'
 import FirstRunStepHeader from '../FirstRunStepHeader.vue'
@@ -111,6 +117,20 @@ const emit = defineEmits(['complete', 'skip'])
 
 const network = useNetworkStore()
 const telemetry = useProductTelemetryStore()
+const runtimes = useRuntimesStore()
+
+// A read that never comes leaves the line empty rather than naming a guess.
+onMounted(() => runtimes.fetchRuntimes())
+
+const withoutClaude = computed(() => !props.ctx.claudeAuthConfigured && !!props.ctx.modelSource)
+
+/** What the new agent will run on: the instance default, and its model if it has one. */
+const runtime = computed(() => runtimes.byId(runtimes.defaultRuntime))
+const runtimeLine = computed(() => {
+  if (!runtime.value) return ''
+  const model = runtime.value.model ? ` with ${runtime.value.model}` : ''
+  return `It will run on ${runtime.value.label}${model}.`
+})
 
 // Intent → starter template (ent#52). Each maps to a real local template in
 // config/agent-templates; CreateAgentModal falls back to a blank agent when a
@@ -119,7 +139,7 @@ const PURPOSES = [
   { key: 'research', title: 'Research a market or topic', desc: 'Scans trends and competitors, summarizes findings.', template: 'local:scout' },
   { key: 'strategy', title: 'Advise on strategy', desc: 'Turns inputs into clear, actionable recommendations.', template: 'local:sage' },
   { key: 'writing', title: 'Write content & reports', desc: 'Drafts reports, proposals, and client deliverables.', template: 'local:scribe' },
-  { key: 'blank', title: 'Start from scratch', desc: 'A blank Claude Code agent you shape yourself.', template: '' },
+  { key: 'blank', title: 'Start from scratch', desc: 'A blank agent you shape yourself.', template: '' },
 ]
 
 const creating = ref(false)

@@ -395,10 +395,16 @@ class ProcessRegistry:
             # so the sweep doesn't try to preserve the process we just
             # killed.
             try:
-                preserve = self.active_execution_pids(
-                    exclude_execution_id=execution_id
-                )
-                killed = kill_cgroup_orphans(extra_pids=preserve)
+                # #5383: read under the sweep's spawn guard.
+                preserve: List[int] = []
+
+                def _allowlist() -> List[int]:
+                    preserve[:] = self.active_execution_pids(
+                        exclude_execution_id=execution_id
+                    )
+                    return preserve
+
+                killed = kill_cgroup_orphans(extra_pids=_allowlist)
                 if killed:
                     logger.info(
                         f"[ProcessRegistry] Cgroup sweep killed {killed} "

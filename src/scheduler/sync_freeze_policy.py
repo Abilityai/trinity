@@ -57,6 +57,9 @@ STATES = ("green", "yellow", "red", "unknown")
 # The agent's own refusal text for a source-mode agent on the shared default
 # branch (#3011, `failed: "refused: source-mode on <branch>"`).
 _SOURCE_MODE_REFUSAL = "refused: source-mode"
+# `git_service.personal_files._KEEPS_OWN_COPY`, spelled here so this stays a leaf
+# (trinity-enterprise#1845): a Push or a Pull cannot clear that refusal.
+_KEPT_FILE_REFUSAL = "keeps its own copy of"
 
 
 def parse_ts(value: Any) -> Optional[datetime]:
@@ -231,6 +234,8 @@ def classify(
             recommendation = "credential is read-only"
         elif _SOURCE_MODE_REFUSAL in error:
             recommendation = "deployment: turn auto-sync off"
+        elif _KEPT_FILE_REFUSAL in error:
+            recommendation = "delete the file from the repository, then update the base image"
         else:
             recommendation = "push via git_sync strategy=pull_first"
     elif work and ahead and not auto_sync:

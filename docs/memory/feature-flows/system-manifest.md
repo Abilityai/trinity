@@ -650,6 +650,15 @@ functions in this file, so the dry run and the real run share one plan (P-D):
 Field rules (existing members): tags `add_agent_tag` (never `set_agent_tags`); edges from
 `resolve_permission_edges` over the full map, self-edges dropped, missing ones `add_agent_permission`
 (never `set_agent_permissions`), extras between declared members reported `permission_extra`;
+the owner bound (trinity#4985, the Permissions tab's rule): a missing edge whose source's owner
+cannot open its target is the blocker `permission_owner_cannot_use` (names both agents; the whole
+run is refused before any write, dry run alike), a stored declared one is reported
+`permission_no_effect` with a warning and kept (both add that a shared folder already mounted from the target stays until the member restarts, since the mount goes only at its next start). `read_apply_snapshot` reads it into
+`ApplyMemberState.owner_usable` (`_read_owner_bound`, `db.owner_usable_targets` with the recorded
+owner, fails closed), judging only targets the caller manages or will create (any other target
+already refuses the run as `member_name_unavailable`, and no claim is made about it); a target the run will create is predicted usable only when the member's
+owner is the caller or an admin (create makes the caller its owner); edges from a member to create
+always pass;
 folders only the declared keys; resources a declared key that differs from the effective value
 (override → label → default) written with `set_resource_limits`, the omitted key's stored value
 kept; template reported `template_differs`; schedules updated in place through `update_schedule`,
@@ -673,7 +682,10 @@ and schedule key (reconciled / report-only / create-only / inert), pinned by a c
   create's 409 text (`crud.leftover_workspace_volume_detail`), so the dry run is `invalid` and the
   real run is `refused` (409) before any write or lock key. A probe error →
   `member_reads_unavailable` (503); create itself still proceeds on a probe error. A taken name, a
-  `deploy: false` member and an unreadable Docker are never probed.
+  `deploy: false` member and an unreadable Docker are never probed. The deploy preview
+  (`deploy_manifest(..., dry_run=True)`, `_preview_member_names`) asks the same function for a
+  free member name (#4918): a refusal fails the member with create's 409 text, a probe error with a
+  retryable 503; a reused deleted name is not probed (its volumes move to the archive name first).
 - *A `local:` template's schedules.* `_preflight_template` returns them with its verdict, read as
   create does (`crud._resolve_local_template` on a throwaway config + `normalize_declared_schedules`;
   no template → `[]`, `github:` → `None`, not probed), so `template.yaml` is read once per member
@@ -759,6 +771,8 @@ method that does not exist, so no export carried `folders`.)
 
 **Bug Fix (2025-12-18)**:
 - Line 542: Changed `db.get_setting()` → `db.get_setting_value()` to avoid Python object serialization in YAML
+
+**Runtime on export (trinity-enterprise#1383)**: `_export_runtime` writes `runtime` / `runtime_model` when a redeploy without them would not get the same agent: on any runtime but Claude Code, and on every member when the instance default is not Claude Code. Both are create-only on apply. No `runtime:` means "this instance's default". A member with no container (`needs_start`), an unknown runtime and a model that could not be read (`read_runtime_model(strict=True)`) are named in `# unobserved:`.
 
 **Naming on export (trinity-enterprise#1030)**: `export_manifest(system_name, agents, *, naming=None)` — `naming` overrides (the route's `?naming=`); None infers `bare` when `_member_short_name` finds no prefixed member, else `prefixed`. `_member_short_name(full, system, naming)` returns the full name under `bare`, so the agents loop and both permission loops key members through the one helper. Omitted members put a leading `# unobserved:` comment line on the YAML.
 
@@ -1578,7 +1592,7 @@ All tools support MCP API key authentication when `requireApiKey=true` in server
       });
       return JSON.stringify(response, null, 2);      // every 2xx, verbatim
     } catch (error) {
-      return deployFailure(error, context);          // #4027
+      return deployFailure(error, context, !dry_run); // #4027, #4250
     }
   }
 }
@@ -1594,6 +1608,12 @@ way, and anything else as `{success: false, http_status, detail}`. A 403 is stam
 `denied` through `accessDenied`; every other failure is stamped `failed` through
 `audit.ts::toolFailed` (`HTTP 500: status 'failed'`). A missing API key or a lost
 connection, which carry no HTTP status, still throw.
+
+A real run whose 5xx cannot say whether members were created (a proxy's 502/504, the
+backend's catch-all 500) also carries `outcome_unknown: true` and a `note` that says to
+run a dry run before deploying again, and is marked `unsure` on the result; its audit row
+stays `success: false` (#4250). The `failed` report, a `strict` abort (its `created[]`
+names the members), every 4xx and a dry run keep their shape.
 
 #### apply_system
 The reconcile verb (trinity-enterprise#695), proxying `POST /api/systems/apply`. A NEW tool

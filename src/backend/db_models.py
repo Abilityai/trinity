@@ -355,6 +355,9 @@ class AgentGitConfig(BaseModel):
     auto_sync_enabled: bool = False
     freeze_schedules_if_sync_failing: bool = False
     pull_sync_enabled: bool = False  # trinity-enterprise#703: the container's pull cycle
+    # trinity-enterprise#1279: created on the repo-token provider's credential, so
+    # this agent never held the platform PAT and a rebuild must not give it one.
+    via_token_provider: bool = False
 
 
 class GitSyncResult(BaseModel):
@@ -394,7 +397,7 @@ class ChatSession(BaseModel):
     total_cost: float = 0.0
     total_context_used: int = 0
     total_context_max: int = 200000  # #1521: == model_context.DEFAULT_CONTEXT_WINDOW (safe floor). Leaf model — not imported to avoid a services↔db_models cycle; only the no-metadata default.
-    status: str = "active"  # "active" or "closed"
+    status: str = "active"  # "active", "closed", or "connector" (a connector key's record, #5227)
     subscription_id: Optional[str] = None  # SUB-004: subscription active when session started
 
 
@@ -532,8 +535,9 @@ class SharedFolderMount(BaseModel):
     """A mounted shared folder from another agent."""
     source_agent: str  # The agent exposing the folder
     mount_path: str    # Where it's mounted in the consuming agent
-    access_mode: str = "rw"  # "rw" or "ro"
-    currently_mounted: bool = False
+    access_mode: str = "rw"  # "rw" or "ro": the mode the folder is given (§9.3 FR-1)
+    currently_mounted: bool = False  # mounted in the running container, in any mode
+    mode_differs: bool = False  # mounted with the other mode until the next start
 
 
 class SharedFolderInfo(BaseModel):
@@ -1085,7 +1089,7 @@ class SubscriptionWithAgents(SubscriptionCredential):
 class AgentAuthStatus(BaseModel):
     """Auth status for an agent."""
     agent_name: str
-    auth_mode: str  # "subscription", "api_key", "not_configured"
+    auth_mode: str  # "subscription", "managed", "api_key", "not_configured"
     subscription_name: Optional[str] = None
     subscription_id: Optional[str] = None
     has_api_key: bool = False
@@ -1228,6 +1232,10 @@ class BusinessHealthCheck(BaseModel):
     # #1439: identity-clone status from /health ("ok"|"failed"). None when the
     # agent image predates #1439 (older images omit the key) — treated as healthy.
     clone_status: Optional[str] = None
+    # trinity-enterprise#1387: OpenCode's container-start check from /health
+    # ("ok"|"checking"|"not_run"|"stalled"|"failed"|"refused"). None on other
+    # runtimes and older images, treated as healthy.
+    runtime_start_check: Optional[str] = None
     # #1020: richer /health signal. None when the agent image predates #1020
     # (older agents omit these keys). `consecutive_failures` is the signal the
     # dispatch circuit breaker (#526) consumes; `last_task_at` powers liveness.
@@ -1242,7 +1250,16 @@ class AgentHealthDetail(BaseModel):
     aggregate_status: str
     last_check_at: Optional[str] = None
     # #3950: a stored reading older than this many seconds reads `unknown`.
+    # #4893: null while monitoring is off (a reading then keeps its status).
     stale_after_seconds: Optional[int] = None
+    # #4893: the saved monitoring setting, and while it is off one sentence
+    # saying so and where an admin turns it on. None from a path that does not
+    # set them (the scheduled probe's own result).
+    monitoring_enabled: Optional[bool] = None
+    monitoring_notice: Optional[str] = None
+    # #4893: while monitoring is off, the stored reading's age (information,
+    # not an issue). None while monitoring is on and on a fresh check.
+    reading_note: Optional[str] = None
     docker: Optional[DockerHealthCheck] = None
     network: Optional[NetworkHealthCheck] = None
     business: Optional[BusinessHealthCheck] = None
@@ -1250,6 +1267,10 @@ class AgentHealthDetail(BaseModel):
     recent_alerts: List[dict] = []
     uptime_percent_24h: Optional[float] = None
     avg_latency_24h_ms: Optional[float] = None
+    # #4893: how many checks each 24h figure was computed from, over the same
+    # rows. None from a path that computes neither figure.
+    checks_24h: Optional[int] = None
+    latency_samples_24h: Optional[int] = None
     # #526: unified breaker block — {dispatch:{...}, transport:{...}, open: bool,
     # config:{enabled}}. Same shape as GET /api/agents/{name}/circuit-breaker.
     circuit_breaker: Optional[dict] = None
@@ -1300,6 +1321,10 @@ class AgentHealthSummary(BaseModel):
     runtime_available: Optional[bool] = None
     last_check_at: Optional[str] = None
     issues: List[str] = []
+    # #4893: while monitoring is off, how old this reading is and that nothing
+    # refreshes it. Information, never an issue: it is not counted with
+    # `issues`. None while monitoring is on.
+    reading_note: Optional[str] = None
     # RELIABILITY-004 / #307: heartbeat liveness layer (additive — all default
     # None so old payloads and old-image agents stay non-breaking).
     # heartbeat_state ∈ {"alive","stale","unsupported"}; heartbeat_alive is
@@ -1328,11 +1353,16 @@ class FleetHealthSummary(BaseModel):
 
 class FleetHealthStatus(BaseModel):
     """Complete fleet health status response."""
+    # #4893: the saved monitoring setting, not whether this worker's loop runs.
     enabled: bool = True
+    # #4893: while monitoring is off, one sentence saying so and where an admin
+    # turns it on; null while it is on.
+    monitoring_notice: Optional[str] = None
     last_check_at: Optional[str] = None
     summary: FleetHealthSummary
     # #3950: a stored reading older than this many seconds reads `unknown`
-    # (and is counted so); 3× the check interval.
+    # (and is counted so); 3× the check interval. #4893: null while monitoring
+    # is off.
     stale_after_seconds: Optional[int] = None
     agents: List[AgentHealthSummary] = []
     circuit_breakers: Optional[Dict[str, Any]] = None
@@ -1342,12 +1372,14 @@ class FleetHealthStatus(BaseModel):
 class MonitoringConfig(BaseModel):
     """Monitoring service configuration.
 
-    #1121: ``enabled`` is the single source of truth for whether the
-    fleet-monitoring loop runs, and it defaults to **OFF**. The backend
-    lifespan reads the persisted ``monitoring_config`` on boot and only
-    starts the loop when this flag is set, so the choice survives
-    restarts (previously the loop was never wired to lifespan and died
-    on every restart). ``enable``/``disable`` endpoints persist this flag.
+    #1121: ``enabled`` is the single source of truth for whether fleet
+    monitoring probes, and it defaults to **OFF** (new installs; an update
+    keeps the saved row). #4893: every uvicorn worker starts a monitoring
+    supervisor at boot whatever this flag says; each cycle the supervisor
+    reads the saved ``monitoring_config`` and probes only while ``enabled``
+    is set (and only the leader-lease holder does), so a change saved by
+    any worker reaches every worker within one cycle and survives restarts.
+    ``enable``/``disable``/``PUT /config`` save this flag.
     """
     enabled: bool = False
 
@@ -1665,6 +1697,14 @@ class EventSubscription(BaseModel):
     created_at: str
     updated_at: str
     created_by: str
+    # trinity#4986: why permissions refuse this subscription's deliveries —
+    # "owner_has_no_access" (the subscriber's owner cannot open the source),
+    # "no_permission" (the subscriber -> source permission is gone) or
+    # "unreadable" (the permission could not be read) — or None when they do
+    # not. Computed at read time by the function delivery asks, never stored.
+    # Set only for a caller who may manage the subscriber; the routes drop an
+    # unset field, so anyone else gets no such key.
+    permission_block_reason: Optional[str] = None
 
 
 class EventSubscriptionList(BaseModel):

@@ -167,7 +167,7 @@ On a stack where `GET /api/setup/status` returns `setup_completed: false`:
    the email + password just chosen and navigates to `/`. If the automatic sign-in fails it
    lands on `/login` instead.
 8. **First-run overlay** — on the Dashboard a setup overlay opens with a step rail. Record the
-   steps shown; "Connect Claude" is tagged "Required". "Finish later" (or Esc) opens a dialog
+   steps shown; "Connect a model" is tagged "Required". "Finish later" (or Esc) opens a dialog
    "Finish setup later?" with buttons "Finish later" and "Keep setting up".
 9. **Self-disabling** — after success `GET /api/setup/status` returns `setup_completed: true`,
    `/setup` redirects to `/login`, and repeating the POST returns `403`. Submitting a stale open

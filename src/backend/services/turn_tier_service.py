@@ -9,7 +9,7 @@ command run; the Gemini/Codex runtimes ask it before they start at all.
 The answer comes from the execution row (who started the turn), never from the
 agent: the hook identifies the turn by `TRINITY_EXECUTION_ID` in the claude
 process's launch environment, which the agent cannot change once it is running.
-The agent key's own reads start from the ledger instead (`running_share_people`,
+The agent key's own reads start from the ledger instead (`running_reads_people`,
 trinity-enterprise#875), so a header it omits or forges can only narrow them.
 One read is decided from the header, by id only: the acting turn's own row and
 the runs it started (`dependencies.acting_turn_reach`, #4173).
@@ -18,9 +18,12 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
            by something set up at owner tier (a schedule rates as its creator)
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
-             visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, a paid call, whose door matched
-                      no account (below)
+             visitor  a turn with no platform user that came in through a
+                      door visitors arrive by (`VISITOR_TRIGGERS`): a channel
+                      (Slack, Telegram, WhatsApp), a public link, a keyless MCP
+                      connection, a paid call, an A2A call from outside the
+                      platform, a skill run on a shared runner agent, whose
+                      door matched no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -41,6 +44,24 @@ any other person; one with no recorded creator is the owner's. A schedule that
 cannot be read (gone, another agent's, or a failed read) has no known creator,
 so the run fails closed to a shared `person` with no account: never a visitor,
 whom `visitor_shell` would give the shell and the owner-tier routes (#4281).
+
+The same holds for every other row that names nobody and did not come in
+through a visitor's door: a turn the agent sent while acting for a person with
+no account or for a visitor, a wake for an ask that recorded no turn, the
+approved replay of a request held from such a turn, a trigger added later. Who
+drove it cannot be told from the row, so it is a shared `person` with nobody
+behind it. A visitor's own turn at the door keeps what `visitor_shell` gives
+it; what that turn sends on does not.
+
+A schedule run can also carry a person. A schedule's automatic retry
+(`retry`, RETRY-001) copies the person of the run it retries (#1970) as a
+record of who started the first attempt; it is rated as the schedule's own
+run, so no retry has more access than the schedule's runs, whatever the
+schedule holds by the time it is armed or fires. A Run now (`manual`) carries
+the person who pressed it, and is rated as theirs, only when they started it
+from the version they reviewed (`run_now_lifts`, `routers/schedules.py`); one
+started without a reviewed version carries no person and is the schedule's
+own run.
 
 A Workspace turn carries no `source_user_id` either: it is stamped with the
 signed-in person's email (`source_channel="portal"`). That email is the
@@ -64,9 +85,9 @@ as every other turn of theirs is: the owner or an admin is `owner`, a seated
 person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
 suspended or deleted since rates a shared person with nobody behind it, and a
 share removed mid-turn leaves a shared person: never a visitor, whom
-`visitor_shell` may give the shell. No match — any Slack message (a Slack
-profile address is the workspace's word, not a code the platform sent), a
-group, an anonymous link, an address with no account or no access — is a
+`visitor_shell` may give the shell. No match — a Slack sender known by the
+profile address only (the workspace's word, not a code the platform sent), a
+group or a Slack channel, an anonymous link, an address with no account or no access — is a
 visitor, as before.
 
 A room turn is rated the same way (trinity-enterprise#1392). The room stamps
@@ -93,11 +114,18 @@ Two more answers are `owner` with a kind, so the person stays on record
              person P who cannot open this agent at all runs at this agent's
              own tier: the callee does the hub's work, and P only ever drove the
              caller's prompt. Bounded by a clamp: only when the calling agent's
-             owner is owner or admin of this agent, so a share holder on A never
-             gets more on B than A's owner has there. P who CAN open this agent
+             owner is this agent's recorded owner (an admin's role does not
+             count, below), so a share holder on A never gets more on B than
+             A's owner has there. P who CAN open this agent
              keeps P's own tier here. A self-call (caller == this agent) is
              never delegation: it rates P's own tier here. Every lookup fails
              closed to `share`.
+
+An admin's role is the admin's own (abilityai/trinity-enterprise#1857). A row
+sent with an AGENT's key carries the key owner's id, so an admin's agent used to
+get the owner tier on every agent it called. On such a row an admin counts as
+anyone else: owner tier only on an agent they are the recorded owner of. The key
+on the row decides (`_sent_with_an_agents_key`), not the caller's name.
 
 A third `owner` answer keeps the person on record (trinity-enterprise#1318):
 
@@ -126,7 +154,8 @@ person. The link is written only by the platform (`continuation_origin`), and
 only for a turn that was RUNNING on the same agent when it was recorded; an
 agent-written id never becomes one. A link that cannot be followed (the turn
 was pruned, or is another agent's) rates a shared person with nobody behind it:
-no shell, no reads. A row with no link is rated as before. A delegated callee
+no shell, no reads. A row with no link names nobody, and is rated the same way.
+A delegated callee
 row also records its caller's turn (the turn its wake continues), but only a
 continuation trigger follows the link: a callee is rated by the delegation rule.
 
@@ -150,7 +179,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from utils import request_memo
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -202,8 +234,9 @@ NO_SINGLE_ORIGIN = "no-single-origin"
 # Turns with no platform user that only something set up at owner tier starts.
 # A schedule-backed row (schedule, webhook, retry, validation, manual) is rated
 # by the schedule's creator first, below; these are what is left. `self_task` is
-# not here: a self-task row always carries its caller, and a row that does not
-# (a visitor's turn dispatching one) must not read as the owner's.
+# not here: a self-task row carries its caller, and a row that does not (sent
+# while acting for a person with no account, or for a visitor) must not read as
+# the owner's; it is a shared person with nobody behind it.
 OWNER_CONFIGURED_TRIGGERS = frozenset({
     "schedule", "system", "reminder", "loop", "validation", "webhook", "manual", "event",
     # trinity-enterprise#1236: the project steward wake runs only on an agent
@@ -215,12 +248,19 @@ OWNER_CONFIGURED_TRIGGERS = frozenset({
 # there is no creator to look up.
 _NO_SCHEDULE_IDS = frozenset({"", "__manual__"})
 
+# A schedule's automatic retry (RETRY-001). The scheduler is its only writer.
+SCHEDULE_RETRY_TRIGGER = "retry"
+
 VISITOR_SHELL_KEY = "visitor_shell"
 # trinity-enterprise#1318: the owner's per-agent switch for a seated person's
 # reach (default on). The stored key keeps its first name; the kind and the
 # reason on the wire are seat-neutral, so widening who is seated renames nothing.
 SEAT_REACH_KEY = "primary_reach"
 SEAT_REACH_OFF = "seat_reach_off"
+# Why a turn with the shell does not run at all (trinity-enterprise#1636): the
+# owner keeps files or tools for themselves, and nothing in this agent's runtime
+# can hold a turn to that.
+DENIED_ACCESS = "denied_access"
 
 # Surfaces whose `source_user_email` the platform wrote from a person it
 # authenticated, so the email may be read as an account: a Workspace thread and
@@ -234,14 +274,39 @@ _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 # `source_matched_user_id` is read only on these triggers.
 DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 
+# The doors visitors arrive by: the doors above, a paid call (`paid`), an A2A
+# call from outside the platform (`a2a`, an x402 payer or an AAuth peer) and a
+# skill run (`skill_run`, abilityai/trinity-enterprise#1766: the platform's own
+# dispatch of a permitted library skill onto a shared runner agent for a calling
+# agent; only that dispatch writes the label, and it matches no account). A row
+# that names nobody is a visitor's only on one of these. Every other such row (a
+# turn the agent sent while acting for someone, a direct task to the runner sent
+# for a visitor, a wake that recorded no turn, a trigger added later) is a
+# shared person with nobody behind it: `visitor_shell` is the owner's choice for
+# the people at these doors, not for work nobody can attribute.
+SKILL_RUN_TRIGGER = "skill_run"
+VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
 
-def _user_tier(db, user_id, agent_name: str) -> str:
+# The key scopes that are not an agent's (`_sent_with_an_agents_key`): a
+# person's own key, and the system agent's, which acts on the whole fleet.
+_NOT_AN_AGENTS_KEY = frozenset({"user", "system"})
+
+
+def _user_tier(db, user_id, agent_name: str, *, by_agent: bool = False) -> str:
+    """Owner tier for the agent's owner and for an admin. `by_agent`: an agent
+    acts with this person's id, not the person. Then only the agent's RECORDED
+    owner counts: an admin's role is theirs, not their agents'
+    (abilityai/trinity-enterprise#1857). `can_user_share_agent` answers True
+    for an admin too, so it cannot be asked here."""
     try:
         user = db.get_user_by_id(int(user_id))
     except (TypeError, ValueError):
         user = None
     if not user:
         return SHARE
+    if by_agent:
+        owner = _int_or_none(_field(db.get_agent_owner(agent_name) or {}, "owner_id"))
+        return OWNER if owner is not None and owner == _int_or_none(user_id) else SHARE
     if user.get("role") == "admin":
         return OWNER
     if db.can_user_share_agent(user.get("username") or "", agent_name):
@@ -387,6 +452,41 @@ def seat_reach_off(db, agent_name: str, person) -> bool:
     return seat_reach_setting(db, agent_name) is False
 
 
+def seat_reach_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """What a person's seat gives them on this agent, for their own view of it
+    (trinity-enterprise#1621): True while their own turn here is rated
+    `(owner, seat, them)`; False while they are seated and rated a shared
+    person only because the owner's switch reads off; None for anyone else
+    (the owner, an admin, a person a provider rates owner, a seat that gives no
+    reach, a person who cannot open the agent, the built-in system agent) and
+    whenever an answer cannot be read. It shows; it never decides a turn.
+    Never raises."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        tier, kind, _ = _person_tier(db, person, agent_name)
+        if (tier, kind) == (OWNER, SEAT):
+            return True
+        if tier == SHARE and seat_reach_off(db, agent_name, person):
+            return False
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+    return None
+
+
+def owner_keeps_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """Does the agent's owner keep files or tools from this person, for their
+    own view of it (trinity-enterprise#1636)? A person with no account
+    (`user_id` None) is a client. None when it cannot be read: it shows, it
+    never decides a turn. Never raises."""
+    try:
+        tier, kind, _ = _person_tier(db, user_id, agent_name) if user_id is not None else (SHARE, PERSON, None)
+        return held_to_a_list(db, agent_name, tier, kind)
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+
+
 def held_to_person(tier: str, kind: Optional[str]) -> bool:
     """Does the agent key's platform reach stay a person's during this turn:
     its reads narrowed to them? Every share turn, and a seated person's
@@ -396,6 +496,17 @@ def held_to_person(tier: str, kind: Optional[str]) -> bool:
     Strict on purpose. It also GRANTS (the by-id reads of
     `dependencies.acting_turn_reach`), so an unknown tier must not pass it."""
     return tier == SHARE or (tier == OWNER and kind == SEAT)
+
+
+def reads_as_person(tier: str, kind: Optional[str]) -> bool:
+    """Does the agent's key read runs as this turn's person? Every share turn,
+    and every turn at the owner's tier that is a person's by rule: a member's, a
+    delegated one, a seated person's. Never the owner's own, which reads all.
+
+    For the key's reads of runs; waking a caller and an admin's role still read
+    `held_to_person`. As strict: a tier that is neither the owner's nor a share
+    never passes, for this grants too (`dependencies.acting_turn_reach`)."""
+    return tier == SHARE or (tier == OWNER and kind is not None)
 
 
 def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
@@ -415,7 +526,8 @@ def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
 # `source_user_id`. Such a step runs at its agent's own tier, but only when the
 # registered provider confirms the row is a live step it dispatched: with no
 # provider (an OSS build), a provider that answers anything but True, or one
-# that raises, the row rates as a visitor's turn. The trigger is not in
+# that raises, the row names nobody and came through no visitor's door, so it
+# rates a shared person with nobody behind it. The trigger is not in
 # `OWNER_CONFIGURED_TRIGGERS` on purpose: its owner tier is never a label.
 
 RUN_STEP_TRIGGER = "run_step"
@@ -442,8 +554,8 @@ def _run_step_confirmed(db, agent_name: str, execution) -> bool:
         return False
     try:
         return provider(db, agent_name, execution) is True
-    except Exception:  # noqa: BLE001 — fail closed: a visitor's turn
-        logger.warning("[turn_tier] run-step provider failed; rating as a visitor", exc_info=True)
+    except Exception:  # noqa: BLE001 — fail closed: a shared person, nobody behind it
+        logger.warning("[turn_tier] run-step provider failed; rating as a shared person", exc_info=True)
         return False
 
 
@@ -518,6 +630,13 @@ def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
     return created <= verified
 
 
+# Why `door_match_detail` matched nobody (abilityai/trinity-enterprise#1631).
+NO_ADDRESS = "no_address"
+NO_ACCOUNT = "no_account"      # none, or a suspended one
+STALE_LINK = "stale_link"      # the chat link is too old, or older than the account
+NO_ACCESS = "no_access"
+
+
 def door_match(db, agent_name: str, email: Optional[str], *,
                link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
     """The account a door's verified address is rated as on `agent_name`, or
@@ -538,34 +657,69 @@ def door_match(db, agent_name: str, email: Optional[str], *,
 
     A lookup that fails raises: the door refuses the turn, since neither a
     visitor (who may hold the shell) nor a match is safe to assume."""
+    return door_match_detail(db, agent_name, email, link_verified_at=link_verified_at)[0]
+
+
+def door_match_detail(db, agent_name: str, email: Optional[str], *,
+                      link_verified_at=_NO_CHAT_LINK) -> Tuple[Optional[int], Optional[str]]:
+    """`(account, None)` or `(None, why nobody was matched)`: `door_match` for
+    a door that tells the person what to do next
+    (abilityai/trinity-enterprise#1631). The reason is for the sender's own
+    reply; it never widens a match."""
     if not isinstance(email, str):
-        return None
+        return None, NO_ADDRESS
     address = email.strip().lower()
     if "@" not in address:
-        return None
+        return None, NO_ADDRESS
     user = db.get_user_by_email(address)
     person = _int_or_none((user or {}).get("id"))
     if person is None or user.get("suspended_at"):
-        return None
+        return None, NO_ACCOUNT
     if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
             link_verified_at, user.get("created_at")):
-        return None
+        return None, STALE_LINK
     if db.email_has_agent_access(agent_name, address):
-        return person
+        return person, None
     if _provider_matches(db, person, agent_name):
-        return person
-    return None
+        return person, None
+    return None, NO_ACCESS
 
 
-def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:
+def _sent_with_an_agents_key(db, execution) -> bool:
+    """Was this row sent with an agent's key (abilityai/trinity-enterprise#1857)?
+
+    The key decides, never `source_agent_name`: the caller can leave that name
+    out, and an event delivery or a person's reminder carries one no agent's
+    key sent. A revoked key still says whose it was. A key that is gone, cannot
+    be read or has a scope not known here counts as an agent's: the answer only
+    takes an admin's role away. A sign-in grant is a person's."""
+    key_id = _field(execution, "source_mcp_key_id")
+    if not key_id or is_sign_in_grant(key_id):
+        return False
+    try:
+        return db.get_mcp_key_scope(key_id) not in _NOT_AN_AGENTS_KEY
+    except Exception:  # noqa: BLE001 - fail closed
+        logger.warning("[ent#1857] could not read whose key started a turn", exc_info=True)
+        return True
+
+
+def _is_admin(db, user_id) -> bool:
+    uid = _int_or_none(user_id)
+    user = db.get_user_by_id(uid) if uid is not None else None
+    return bool(user) and user.get("role") == "admin"
+
+
+def _person_tier(db, user_id, agent_name: str, *,
+                 by_agent: bool = False) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person) for a person's turn: the owner or an admin first
     (`(owner, None, None)`, as before), then the registered provider's member,
     then a seated person while the owner leaves `primary_reach` on
     (trinity-enterprise#1318), else a shared person. Every turn and every hop
     is rated here, so a seated person's direct turn, their Workspace turn, a run
     of their schedule and a call another agent makes during their turn all get
-    the same answer."""
-    if _user_tier(db, user_id, agent_name) == OWNER:
+    the same answer. `by_agent` (see `_user_tier`) leaves the admin role out; a
+    member's and a seated person's answer is the same either way."""
+    if _user_tier(db, user_id, agent_name, by_agent=by_agent) == OWNER:
         return OWNER, None, None
     person = _int_or_none(user_id)
     if person is not None and _provider_rates_owner(db, person, agent_name):
@@ -578,7 +732,11 @@ def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Opti
 def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[int]) -> bool:
     """Rule A with its clamp: a row another agent dispatched for `person`, who
     cannot open `agent_name` at all, runs at this agent's own tier — when the
-    calling agent's owner is owner or admin here. Every lookup fails closed.
+    calling agent's owner is this agent's recorded owner. An admin's role does
+    not count, on either side (abilityai/trinity-enterprise#1857): not for the
+    calling agent's owner, and not for `person`, whom the role would let open
+    every agent, so an admin's chain would end below anyone else's. Every
+    lookup fails closed.
     A self-call (the caller IS this agent) is never delegation: the person
     keeps their own tier here, so a self fan-out never rates above share."""
     caller = _field(execution, "source_agent_name")
@@ -594,7 +752,11 @@ def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[i
     if not username:
         return False
     try:
-        opens = db.can_user_access_agent(username, agent_name)
+        # An admin gets here only on a row an agent's key sent, and not as this
+        # agent's owner: what is left is a share.
+        opens = (db.is_agent_shared_with_user(agent_name, username)
+                 if _field(user, "role") == "admin"
+                 else db.can_user_access_agent(username, agent_name))
     except Exception:  # noqa: BLE001 - fail closed: an unreadable answer keeps the person's tier
         return False
     if opens is not False:
@@ -605,7 +767,7 @@ def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[i
         return False
     if caller_owner is None:
         return False
-    return _user_tier(db, caller_owner, agent_name) == OWNER
+    return _user_tier(db, caller_owner, agent_name, by_agent=True) == OWNER
 
 
 def _int_or_none(value) -> Optional[int]:
@@ -620,6 +782,20 @@ def _field(execution, name: str):
     if isinstance(execution, dict):
         return execution.get(name)
     return getattr(execution, name, None)
+
+
+def _rating_person(execution):
+    """The `source_user_id` a row is rated by: the column, except on a
+    schedule's retry, which is rated as that schedule's own run (None). The
+    retry keeps the person of the run it retries as attribution only (#1970)."""
+    uid = _field(execution, "source_user_id")
+    if uid is None:
+        return None
+    if (_field(execution, "triggered_by") or "").lower() == SCHEDULE_RETRY_TRIGGER:
+        sid = _field(execution, "schedule_id")
+        if isinstance(sid, str) and sid not in _NO_SCHEDULE_IDS:
+            return None
+    return uid
 
 
 def _schedule_of(db, agent_name: str, execution):
@@ -641,10 +817,16 @@ def _schedule_of(db, agent_name: str, execution):
 # Why a schedule's runs have the tier they have. Owner tier:
 CREATOR_OWNER_TIER = "creator_owner_tier"      # the creator is an admin or the agent's owner
 NO_RECORDED_CREATOR = "no_recorded_creator"    # `owner_id` is NULL (no live row has one)
+CREATOR_SEATED = "creator_seated"              # the creator is seated here (trinity-enterprise#1623)
 # A shared person:
 CREATOR_NOT_OWNER_TIER = "creator_not_owner_tier"  # the creator is someone else
 AGENT_HAS_NO_OWNER = "agent_has_no_owner"      # no owner on record (its user row is gone)
-CREATOR_MISSING = "creator_missing"            # no user row for the creator
+# A seated creator held back only by the owner's switch (`SEAT_REACH_OFF`, the
+# same code a turn's refusal carries; trinity-enterprise#1623).
+# The creator can no longer open the agent (unshared, suspended): its runs are
+# refused at dispatch (trinity-enterprise#1623), so this one does not run at all.
+CREATOR_LOST_ACCESS = "creator_lost_access"
+CREATOR_MISSING = "creator_missing"            # no user row for the creator: refused at dispatch too
 SCHEDULE_UNREADABLE = "schedule_unreadable"    # run time only: the schedule cannot be read
 # The cause could not be looked up. The tier is computed without it and stands.
 CAUSE_UNKNOWN = "unknown"
@@ -658,6 +840,8 @@ REMEDY_REPAIR_AGENT_OWNER = "repair_agent_owner"
 _REMEDIES = {
     CREATOR_NOT_OWNER_TIER: REMEDY_TAKE_OVER,
     CREATOR_MISSING: REMEDY_TAKE_OVER,
+    CREATOR_LOST_ACCESS: REMEDY_TAKE_OVER,
+    SEAT_REACH_OFF: REMEDY_TAKE_OVER,
     AGENT_HAS_NO_OWNER: REMEDY_REPAIR_AGENT_OWNER,
 }
 
@@ -670,8 +854,8 @@ class RunTier(NamedTuple):
     """What tier a schedule's runs get, and why.
 
     `kind` is `person` for a share tier, `member` for an owner tier the
-    registered provider gives (trinity-enterprise#1148), and None for the
-    owner's own. `creator_id` is the schedule's `owner_id` (None when it has
+    registered provider gives (trinity-enterprise#1148), `seat` for a seated
+    creator (trinity-enterprise#1318), and None for the owner's own. `creator_id` is the schedule's `owner_id` (None when it has
     none, or the schedule could not be read), on an owner row too: it names the
     creator, not the person a turn is for, which `turn_actor` keeps None on the
     owner's own row."""
@@ -693,14 +877,32 @@ def _schedule_tier(db, agent_name: str, schedule) -> Tuple[str, Optional[str], O
     if creator is None:
         # No recorded creator: the owner's alone (the webhook rule, ent#875).
         return OWNER, None, None
+    # trinity-enterprise#1623: a suspended creator who is not the agent's owner
+    # rates as a shared person whatever their role, so the read says the
+    # schedule does not run and offers the take-over (dispatch refuses it).
+    if _suspended_non_owner(db, creator, agent_name):
+        return SHARE, PERSON, _int_or_none(creator)
     # Rated like any other person: the owner or an admin, then the registered
     # provider's member (trinity-enterprise#1148), else a shared person.
     tier, kind, _ = _person_tier(db, creator, agent_name)
     return tier, kind, _int_or_none(creator)
 
 
-def schedule_run_cause(db, agent_name: str, schedule, tier: str) -> str:
-    """Why a schedule rated `tier` (from `_schedule_tier`) has that tier.
+def _owns(db, user, agent_name: str) -> bool:
+    owner = db.get_agent_owner(agent_name)
+    return bool(owner) and owner.get("owner_username") == user.get("username")
+
+
+def _suspended_non_owner(db, creator, agent_name: str) -> bool:
+    """A suspended account that does not own `agent_name` (an admin or a
+    member included). Raises when a lookup raises, like `_schedule_tier`."""
+    uid = _int_or_none(creator)
+    user = db.get_user_by_id(uid) if uid is not None else None
+    return bool(user) and bool(user.get("suspended_at")) and not _owns(db, user, agent_name)
+
+
+def schedule_run_cause(db, agent_name: str, schedule, tier: str, kind: Optional[str] = None) -> str:
+    """Why a schedule rated `(tier, kind)` (from `_schedule_tier`) has that tier.
 
     Total: a lookup that fails gives `unknown` and never raises, so it cannot
     change the tier or fail a read. Never called on the `turn_actor` path."""
@@ -711,11 +913,13 @@ def schedule_run_cause(db, agent_name: str, schedule, tier: str) -> str:
         if creator is None:
             return NO_RECORDED_CREATOR
         if tier == OWNER:
-            return CREATOR_OWNER_TIER
+            return CREATOR_SEATED if kind == SEAT else CREATOR_OWNER_TIER
         uid = _int_or_none(creator)
         user = db.get_user_by_id(uid) if uid is not None else None
         if not user:
             return CREATOR_MISSING
+        if _surely_lost_access(db, user, agent_name):
+            return CREATOR_LOST_ACCESS
         if user.get("role") == "admin":
             return CAUSE_UNKNOWN  # owner-tier now: a lookup changed since the tier was read
         owner = db.get_agent_owner(agent_name)
@@ -723,6 +927,8 @@ def schedule_run_cause(db, agent_name: str, schedule, tier: str) -> str:
             return AGENT_HAS_NO_OWNER
         if owner.get("owner_username") == user.get("username"):
             return CAUSE_UNKNOWN  # the same: never name the owner as "someone else"
+        if seat_reach_off(db, agent_name, uid):
+            return SEAT_REACH_OFF
         return CREATOR_NOT_OWNER_TIER
     except Exception as exc:  # noqa: BLE001 - total by contract; the tier stands
         logger.warning("[#4281] schedule run cause lookup failed for agent %s: %s", agent_name, exc)
@@ -740,19 +946,126 @@ def schedule_run_tier(db, agent_name: str, schedule) -> RunTier:
     Raises exactly when `turn_actor` would for the same schedule (the tier
     half is shared); the cause never raises (`schedule_run_cause`)."""
     tier, kind, creator = _schedule_tier(db, agent_name, schedule)
-    return RunTier(tier, kind, schedule_run_cause(db, agent_name, schedule, tier), creator)
+    return RunTier(tier, kind, schedule_run_cause(db, agent_name, schedule, tier, kind), creator)
+
+
+def _lost_access(db, user, agent_name: str) -> bool:
+    """A creator's account that can no longer open the agent: suspended (an
+    admin too), or neither an admin, the agent's owner nor a person it is
+    shared with. The
+    agent's owner never loses it here: a suspended owner's own schedules are
+    left as they were. Raises when a read raises; the callers decide what an
+    unreadable answer means."""
+    username = user.get("username")
+    if not username:
+        return True
+    if _owns(db, user, agent_name):
+        return False
+    if user.get("suspended_at"):
+        return True  # an admin too: suspension takes their access away
+    if user.get("role") == "admin":
+        return False
+    return db.can_user_access_agent(username, agent_name) is False
+
+
+def _surely_lost_access(db, user, agent_name: str) -> bool:
+    """`_lost_access` for a cause: an unreadable answer leaves the cause as it
+    would be without it, never `unknown` for the whole cause."""
+    try:
+        return _lost_access(db, user, agent_name)
+    except Exception as exc:  # noqa: BLE001 - only a definite answer names the cause
+        logger.warning("[ent#1623] creator access lookup failed for agent %s: %s", agent_name, exc)
+        return False
+
+
+def creator_lost_access(db, agent_name: str, schedule) -> Optional[bool]:
+    """Can the person who created `schedule` no longer open `agent_name`
+    (trinity-enterprise#1623)? A schedule whose creator was removed from the
+    agent (unshared, suspended, or the account is gone) must not run: its
+    prompt would run on an agent they cannot open, and a result mail could
+    still reach them.
+
+    True only on a definite answer. False for a creator who can open the
+    agent, and for a schedule with no recorded creator (the owner's, the
+    webhook rule, ent#875). None when it cannot be told (the schedule is not
+    this agent's, or a read failed): the caller lets the run go ahead at the
+    tier it is rated, which fails closed itself. Never raises."""
+    try:
+        if schedule is None or _field(schedule, "agent_name") != agent_name:
+            return None
+        creator = _int_or_none(_field(schedule, "owner_id"))
+        if creator is None:
+            return False
+        user = db.get_user_by_id(creator)
+        if not user:
+            return True
+        return _lost_access(db, user, agent_name)
+    except Exception as exc:  # noqa: BLE001 - only a definite answer refuses a run
+        logger.warning("[ent#1623] could not tell whether the creator of schedule %s can open %s: %s",
+                       _field(schedule, "id"), agent_name, exc)
+        return None
+
+
+def schedule_of_run(db, agent_name: str, execution) -> Tuple[bool, Optional[object]]:
+    """`(True, schedule-or-None)` for any run of `agent_name` that names a
+    schedule, whoever started it (a manual run carries its caller, which
+    `run_schedule` excludes); `(False, None)` otherwise. The schedule is None
+    when it cannot be read. Raises nothing a read does not raise."""
+    if execution is None or _field(execution, "agent_name") != agent_name:
+        return False, None
+    return _schedule_of(db, agent_name, execution)
+
+
+def run_now_lifts(db, agent_name: str, schedule, user_id) -> bool:
+    """Whether a Run now of `schedule` that carries `user_id` as its person
+    would be rated differently from the schedule's own runs: the owner's or an
+    admin's Run now of a schedule a shared person, a seated person or a
+    provider's member created. Such a run carries the person only when they
+    started it from the version they reviewed; otherwise it carries no person
+    and is the schedule's own run (`routers/schedules.py::trigger_schedule`).
+
+    `db` is the database or a `RunTierLookups` over it. A rating that cannot be
+    computed answers True: the run then needs a review to carry the person."""
+    try:
+        tier, kind, creator = _schedule_tier(db, agent_name, schedule)
+        own = (tier, kind, creator if kind is not None else None)
+        return _person_tier(db, user_id, agent_name) != own
+    except Exception as exc:  # noqa: BLE001 - fail closed: no lift without a review
+        logger.warning("[run-now] could not compare run tiers for schedule %s on %s: %s",
+                       _field(schedule, "id"), agent_name, exc)
+        return True
+
+
+def run_has_caller_access(db, agent_name: str, execution) -> bool:
+    """Whether a schedule's run is rated differently from that schedule's own
+    runs: a Run now that carries the access of the person who started it from
+    a reviewed version (`run_now_lifts`). No validation turn follows such a run
+    (`validation_service.validate_execution`). A rating that cannot be computed
+    answers True. A schedule that cannot be read is rated as `turn_actor`
+    rates its runs (a shared person with nobody behind it): a run that carries
+    a person still answers True, and one that carries none has exactly that
+    access and answers False."""
+    try:
+        _, schedule = _schedule_of(db, agent_name, execution)
+        tier, kind, creator = _schedule_tier(db, agent_name, schedule)
+        own = (tier, kind, creator if kind is not None else None)
+        return turn_actor(db, agent_name, execution=execution) != own
+    except Exception as exc:  # noqa: BLE001 - fail closed: such a run is not validated
+        logger.warning("[validation] could not compare run tiers for execution %s on %s: %s",
+                       _field(execution, "id"), agent_name, exc)
+        return True
 
 
 def run_schedule(db, agent_name: str, execution) -> Tuple[bool, Optional[object]]:
     """`(True, schedule-or-None)` for a schedule-backed run of `agent_name`: no
-    person started it (`source_user_id` is empty) and it names a schedule. The
+    person rates it (`_rating_person` is empty) and it names a schedule. The
     schedule is None when it cannot be read. `(False, None)` for any other run.
     The same test `turn_actor` applies before it rates a run by its creator,
     on the same row: a continuation is the turn it continues (`rated_turn`)."""
     if execution is None or _field(execution, "agent_name") != agent_name:
         return False, None
     execution = rated_turn(db, agent_name, execution)
-    if execution is None or _field(execution, "source_user_id") is not None:
+    if execution is None or _rating_person(execution) is not None:
         return False, None
     return _schedule_of(db, agent_name, execution)
 
@@ -811,7 +1124,7 @@ def turn_schedule_detail(db, agent_name: str, execution, tier: str) -> Dict[str,
     if tier != SHARE:
         return detail
     execution = rated_turn(db, agent_name, execution)
-    if execution is None or _field(execution, "source_user_id") is not None:
+    if execution is None or _rating_person(execution) is not None:
         return detail
     has_schedule, schedule = _schedule_of(db, agent_name, execution)
     if not has_schedule:
@@ -821,7 +1134,7 @@ def turn_schedule_detail(db, agent_name: str, execution, tier: str) -> Dict[str,
     detail["remedy"] = schedule_remedy(cause)
     if schedule is not None:
         detail["schedule"] = bounded_label(_field(schedule, "name"), SCHEDULE_LABEL_MAX)
-    if cause in (CREATOR_NOT_OWNER_TIER, AGENT_HAS_NO_OWNER):
+    if cause in (CREATOR_NOT_OWNER_TIER, AGENT_HAS_NO_OWNER, SEAT_REACH_OFF, CREATOR_LOST_ACCESS):
         try:
             detail["creator"] = creator_label(
                 db.get_user_by_id(_int_or_none(_field(schedule, "owner_id"))), for_turn=True)
@@ -844,6 +1157,9 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
         return None
     answer: Dict = {"tier": tier, "kind": kind, "shell": shell_allowed(db, agent_name, tier, kind)}
     answer.update(turn_schedule_detail(db, agent_name, execution, tier))
+    # abilityai/trinity-enterprise#1916: the agent server leaves Claude Code's
+    # file mentions on only for a strict True. An older image ignores the field.
+    answer["mentions"] = file_mentions_allowed(db, agent_name, execution, tier)
     # trinity-enterprise#1318: a seated person held back only by the owner's
     # switch. Added only then, so the hook and the runtime gate can say so; an
     # older image ignores the field, and a schedule's cause is said first.
@@ -858,6 +1174,17 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
         revision = command_allow_list_service.turn_revision(db, agent_name)
         if revision:
             answer["commands_rev"] = revision
+    # trinity-enterprise#1636: a turn that is not the owner's own is held to the
+    # files and tools the owner keeps for themselves. `denied_rev` is the list
+    # the agent's copy must be. A runtime with nothing that can hold one path
+    # does not run such a turn: `shell` is what every image already asks there.
+    answer["bound"] = deny_list_binds(tier, kind)
+    if answer["bound"]:
+        kept = _denied_list(db, agent_name)
+        if kept.active:
+            answer["denied_rev"] = kept.revision
+            if answer["shell"] and not _runtime_holds_paths(agent_name):
+                answer.update(shell=False, reason=DENIED_ACCESS)
     return answer
 
 
@@ -907,6 +1234,40 @@ class RunTierLookups:
             users = self._db.get_users_by_ids(ids)
             for uid in ids:
                 self._remember(uid, users.get(uid))
+        self._preload_access(agent_names, creator_ids)
+
+    def _preload_access(self, agent_names: Iterable[str], creator_ids: Iterable) -> None:
+        """The access rule for every creator × agent in ONE share query
+        (trinity-enterprise#1623: a read says whether each creator can still
+        open the agent, and must cost no query per agent or per creator). The
+        same rule as `db.can_user_access_agent`: an admin, the owner, or a
+        person it is shared with. Best effort: a failed read leaves the pairs
+        to the per-pair lookup."""
+        agents = [a for a in dict.fromkeys(agent_names) if a]
+        people = []
+        for uid in dict.fromkeys(_int_or_none(c) for c in creator_ids):
+            user = self._users.get(uid) if uid is not None else None
+            username = user.get("username") if user else None
+            if isinstance(username, str) and username:
+                people.append(user)
+        if not agents or not people:
+            return
+        try:
+            shared = self._db.share_pairs(agents, [u.get("email") for u in people if u.get("email")])
+        except Exception as exc:  # noqa: BLE001 - the per-pair lookup answers instead
+            logger.warning("[ent#1623] bulk share read failed: %s", exc)
+            return
+        for user in people:
+            username = user["username"]
+            email = (user.get("email") or "").lower()
+            for agent in agents:
+                if (username, agent) in self._access or agent not in self._owners:
+                    continue
+                owner = self._owners[agent]
+                self._access[(username, agent)] = bool(
+                    user.get("role") == "admin"
+                    or (owner and owner.get("owner_username") == username)
+                    or (email and (agent, email) in shared))
 
     def get_user_by_id(self, user_id):
         if user_id not in self._users:
@@ -951,7 +1312,21 @@ class RunTierLookups:
 
 
 # What a schedule read says about its runs (`ScheduleResponse.runs_as*`).
+# A seated creator's runs are owner tier, held to the seat: they read `seat`
+# (trinity-enterprise#1623), never `owner`; a member's read `owner`.
 RUNS_AS = {OWNER: "owner", SHARE: "shared_person"}
+RUNS_AS_SEAT = "seat"
+
+
+def runs_as(tier: str, kind: Optional[str]) -> Optional[str]:
+    """The read's `runs_as` for a rating, or None for a tier it cannot name."""
+    if tier == OWNER and kind == SEAT:
+        return RUNS_AS_SEAT
+    return RUNS_AS.get(tier)
+
+
+_NOT_RUN_REMEDY = ("The agent's owner or an admin can take it over after reviewing what it runs, "
+                   "or delete it.")
 _RESTRICTED = "no shell commands and no tools the owner added"
 _TAKE_OVER = ("To give them the owner's access, the agent's owner or an admin can take it over "
               "after reviewing what it runs.")
@@ -961,9 +1336,17 @@ RUNS_AS_MESSAGES = {
     CREATOR_NOT_OWNER_TIER: (
         "Its runs have the access of the person who created it, who is not the agent's owner or an "
         f"admin: {_RESTRICTED}. {_TAKE_OVER}"),
+    CREATOR_SEATED: (
+        "Its runs have the access of the person who created it, through their seat on this agent. "
+        "If they lose the seat, or the owner turns seat reach off, its runs get a shared person's "
+        "access."),
+    SEAT_REACH_OFF: (
+        f"Seat reach is off on this agent, so its runs have a shared person's access: {_RESTRICTED}. "
+        f"{_TAKE_OVER}"),
+    CREATOR_LOST_ACCESS: (
+        f"The person who created it no longer has access to this agent, so it does not run. {_NOT_RUN_REMEDY}"),
     CREATOR_MISSING: (
-        "The account that created it no longer exists, so its runs have a shared person's access: "
-        f"{_RESTRICTED}. {_TAKE_OVER}"),
+        f"The account that created it no longer exists, so it does not run. {_NOT_RUN_REMEDY}"),
     AGENT_HAS_NO_OWNER: (
         "The agent has no owner on record, so the runs of a schedule an admin did not create have a "
         f"shared person's access: {_RESTRICTED}. An admin needs to restore the agent's owner."),
@@ -976,7 +1359,7 @@ RUNS_AS_MESSAGES = {
 # trinity-enterprise#978). Codes only; the wording lives with the MCP tools
 # that show it (`src/mcp-server/src/read-narrowing.ts`, parity-tested).
 READ_NARROWED_TURN_PERSON = "turn_person"      # the key's own turn is a person's or a visitor's
-READ_NARROWED_RUNNING_TURN = "running_turn"    # a share-tier turn running on the agent narrows this one
+READ_NARROWED_RUNNING_TURN = "running_turn"    # a person's or a visitor's turn running on the agent narrows this one
 READ_NARROWED_UNVERIFIED = "unverified"        # the turn or the running turns could not be checked
 READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, READ_NARROWED_UNVERIFIED)
 
@@ -984,17 +1367,22 @@ READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, RE
 def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bool,
                          viewer_id) -> Dict:
     """The run-tier fields of a schedule read: `runs_as`, `runs_as_reason`,
-    `created_by_you` and `created_by`.
+    `created_by_you`, `created_by` and `created_by_has_access`.
 
     `runs_as` is None when the tier could not be computed, never a guessed
     `owner`. `created_by` is filled only when `show_creator` (the caller's
-    tier decides that, not this function). Never raises."""
+    tier decides that, not this function), and so is `created_by_has_access`
+    (trinity-enterprise#1623: whether that creator can still open the agent,
+    None when it cannot be told), for a schedule someone else created. Never
+    raises."""
     creator = _int_or_none(_field(schedule, "owner_id"))
+    created_by_you = creator is not None and creator == _int_or_none(viewer_id)
     fields: Dict = {
         "runs_as": None,
         "runs_as_reason": None,
-        "created_by_you": creator is not None and creator == _int_or_none(viewer_id),
+        "created_by_you": created_by_you,
         "created_by": None,
+        "created_by_has_access": None,
     }
     try:
         rated = schedule_run_tier(lookups, agent_name, schedule)
@@ -1002,8 +1390,8 @@ def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bo
         logger.warning("[#4281] could not rate schedule %s on %s: %s",
                        _field(schedule, "id"), agent_name, exc)
         rated = None
-    if rated is not None and rated.tier in RUNS_AS:
-        fields["runs_as"] = RUNS_AS[rated.tier]
+    if rated is not None and runs_as(rated.tier, rated.kind) is not None:
+        fields["runs_as"] = runs_as(rated.tier, rated.kind)
         fields["runs_as_reason"] = {"code": rated.cause,
                                     "message": RUNS_AS_MESSAGES.get(rated.cause, RUNS_AS_MESSAGES[CAUSE_UNKNOWN])}
     if show_creator and creator is not None:
@@ -1011,6 +1399,9 @@ def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bo
             fields["created_by"] = creator_label(lookups.get_user_by_id(creator), for_turn=False)
         except Exception as exc:  # noqa: BLE001 - a label is optional; the read stands
             logger.warning("[#4281] creator label lookup failed on %s: %s", agent_name, exc)
+        if not created_by_you:
+            lost = creator_lost_access(lookups, agent_name, schedule)
+            fields["created_by_has_access"] = None if lost is None else not lost
     return fields
 
 
@@ -1138,12 +1529,68 @@ def persons_conversation_turn(execution) -> bool:
     return True
 
 
+# The triggers of a schedule's run whose text can be the schedule's own. A webhook
+# run is not here: its message carries what the caller sent.
+_SCHEDULE_TEXT_TRIGGERS = frozenset({"schedule", "manual", SCHEDULE_RETRY_TRIGGER})
+
+
+def _sends_the_schedules_text(run, schedule) -> bool:
+    """Whether a run's message is exactly its schedule's. No tier reads the
+    message, so it is not one of the `LEDGER_COLUMNS`; both callers hold the
+    whole row."""
+    text = _field(run, "message")
+    return isinstance(text, str) and text == _field(schedule, "message")
+
+
+def file_mentions_allowed(db, agent_name: str, execution, tier: Optional[str] = None) -> bool:
+    """Whether Claude Code may open the files `execution`'s message mentions
+    (abilityai/trinity-enterprise#1916).
+
+    The CLI opens them before the model runs and with no tool call, so nobody
+    decides and no hook looks. That is fine only for text an owner-tier person
+    wrote themselves:
+
+      - their own conversation with the agent (`persons_conversation_turn`);
+      - a run of an owner-tier person's schedule that sends exactly the
+        schedule's text. A retry of a webhook run, and a run whose text the
+        agent's pre-check replaced, do not.
+
+    Owner tier alone is not enough: a room, a loop, an event, a wake or a
+    delegated turn carries other people's words at owner tier. An allowlist, so
+    a trigger added later has none. Fails closed on any lookup. `tier` is the
+    turn's rating when the caller already has it.
+
+    A turn held to the owner's list (`deny_list_binds`) has none while the agent
+    has one."""
+    if execution is None:
+        return False
+    try:
+        if _denied_list(db, agent_name).active and deny_list_binds(
+                *turn_actor(db, agent_name, execution=execution)[:2]):
+            return False
+        if (tier or turn_actor(db, agent_name, execution=execution)[0]) != OWNER:
+            return False
+        if persons_conversation_turn(execution):
+            return turn_person(db, agent_name, execution) is not None
+        if (_field(execution, "triggered_by") or "").lower() not in _SCHEDULE_TEXT_TRIGGERS:
+            return False
+        _, schedule = _schedule_of(db, agent_name, execution)
+        if schedule is None or _schedule_tier(db, agent_name, schedule)[0] != OWNER:
+            return False
+        return _sends_the_schedules_text(execution, schedule)
+    except Exception as e:  # noqa: BLE001 - fail closed: no mentions, the turn still runs
+        logger.warning("[turn_tier] file-mention rule failed for %s: %s", agent_name, type(e).__name__)
+        return False
+
+
 def continuation_origin(db, agent_name: str, execution_id: Optional[str]) -> Optional[str]:
     """The id a platform producer records as `continues_execution_id`: the turn
     `execution_id` names when it is RUNNING on `agent_name` (the ent#734 rule
     for an id the agent's process can send), at its root when it is itself a
     continuation. None for `manual`, an unknown, finished or foreign id, or an
-    unreadable lookup: the row then has no link and is rated as before."""
+    unreadable lookup: the row then has no link and is rated by what else it
+    carries (a continuation with no link names nobody: a shared person with
+    nobody behind it)."""
     if (not isinstance(execution_id, str) or not execution_id
             or execution_id == MANUAL_EXECUTION_ID or len(execution_id) > 128):
         return None
@@ -1213,6 +1660,62 @@ def owner_tier_person(db, agent_name: str, user_id) -> Optional[int]:
         return None
 
 
+def seated_tier_person(db, agent_name: str, user_id) -> Optional[int]:
+    """`user_id` as an int when that person's own turn on `agent_name` is rated
+    `(owner, seat, them)` now — seated, the owner's `primary_reach` on, able to
+    open the agent — and their account is active; else None
+    (trinity-enterprise#1675: whose approval runs as their own seated turn).
+    A hub member is not a seated person here. Never raises: a deleted,
+    suspended or unreadable account is None."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return None
+        return person if _person_tier(db, person, agent_name) == (OWNER, SEAT, person) else None
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
+        return None
+
+
+def _turn_account(db, agent_name: str, execution) -> Optional[int]:
+    """The platform account a person's turn is for, as `turn_actor` reads it:
+    `source_user_id` (on a schedule's retry, none: `_rating_person`), else the
+    account of a Workspace or room turn's email, else the account a door
+    matched (abilityai/trinity-enterprise#1625), else the creator of the
+    schedule the run belongs to. None for a turn no person is behind (a
+    visitor, an email with no account, an unreadable schedule)."""
+    person = _int_or_none(_rating_person(execution))
+    if person is not None:
+        return person
+    workspace, person = _workspace_person(db, execution)
+    if workspace:
+        return person
+    door, person = _door_person(db, execution)
+    if door:
+        return person
+    _, schedule = _schedule_of(db, agent_name, execution)
+    return _int_or_none(_field(schedule, "owner_id")) if schedule is not None else None
+
+
+def is_own_turn(db, agent_name: str, origin, person) -> bool:
+    """Is `origin`, the turn that raised an ask, this person's own turn — the
+    same account, rated now exactly as a turn they start
+    (trinity-enterprise#1675)? Then their answer continues it, and nothing new
+    runs. RAISES when the turn cannot be read: a False here lets an approval
+    run as a new turn, so "could not read" must not look like "not theirs"."""
+    person = _int_or_none(person)
+    if person is None:
+        return False
+    root = rated_turn(db, agent_name, origin)
+    if root is None:
+        raise LookupError(f"the asking turn on {agent_name} cannot be read")
+    if _turn_account(db, agent_name, root) != person:
+        return False
+    return turn_actor(db, agent_name, execution=origin) == _person_tier(db, person, agent_name)
+
+
 def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,
                execution=None) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person id) for a turn, by `execution_id` or by the row itself
@@ -1233,7 +1736,7 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
         if origin is None or hops >= _MAX_CONTINUATION_HOPS:
             return SHARE, PERSON, None
         return _rate(db, agent_name, origin, hops + 1)
-    user_id = _field(execution, "source_user_id")
+    user_id = _rating_person(execution)
     if user_id is None:
         # A schedule-backed turn is its creator's: a person the agent is shared
         # with may create a schedule, and its runs must not be the owner's.
@@ -1260,8 +1763,16 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
             return OWNER, None, None
         if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
             return OWNER, None, None
-        return SHARE, VISITOR, None
-    tier, kind, person = _person_tier(db, user_id, agent_name)
+        if trigger in VISITOR_TRIGGERS:
+            return SHARE, VISITOR, None
+        # Nobody on the row and no visitor's door: who drove it cannot be told,
+        # so it is held as a shared person with nobody behind it.
+        return SHARE, PERSON, None
+    # The role is an admin's own; a turn their agent sent does not carry it
+    # (abilityai/trinity-enterprise#1857). Asked for an admin only: for anyone
+    # else the answer changes nothing.
+    by_agent = _is_admin(db, user_id) and _sent_with_an_agents_key(db, execution)
+    tier, kind, person = _person_tier(db, user_id, agent_name, by_agent=by_agent)
     if tier == SHARE and _delegation_runs_as_owner(db, agent_name, execution, person):
         return OWNER, DELEGATED, person
     return tier, kind, person
@@ -1273,8 +1784,8 @@ def turn_tier(db, agent_name: str, execution_id: Optional[str] = None, *, execut
 
 def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]:
     """The platform user a turn is for: its `source_user_id`, or for a schedule
-    run with none, the schedule's creator; for a Workspace or room turn, the
-    account of its email; for a door row, the account its door matched
+    run with none and for a schedule's retry, the schedule's creator; for a
+    Workspace or room turn, the account of its email; for a door row, the account its door matched
     (abilityai/trinity-enterprise#1625); for a continuation, the person of the turn it continues
     (ent#1225). None when the turn has no person."""
     continuation, origin = _continued_turn(db, agent_name, execution)
@@ -1282,7 +1793,7 @@ def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]
         if origin is None or _hops >= _MAX_CONTINUATION_HOPS:
             return None
         return turn_person(db, agent_name, origin, _hops + 1)
-    uid = _field(execution, "source_user_id")
+    uid = _rating_person(execution)
     if uid is None:
         has_schedule, schedule = _schedule_of(db, agent_name, execution)
         if has_schedule and schedule is not None:
@@ -1311,16 +1822,69 @@ def _rated_rows(db, agent_name: str, rows):
         yield row, hit
 
 
+@request_memo.memoized
+def _running_turns(db, agent_name: str) -> list:
+    """`[(row, turn_actor(row))]` of every RUNNING turn on `agent_name`. Read and
+    rated once inside a `request_memo.scope()`: one read by id asks it for the
+    scope, the reach and the person's view. Do not change what it returns."""
+    return list(_rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)))
+
+
+def held_beyond_its_reads(db, agent_name: str, actor) -> bool:
+    """Is a turn of this `turn_actor` answer held to its person beyond its reads
+    of runs: a share-tier turn, a seated person's (`held_to_person`), and while
+    the owner keeps a list of files or tools every turn held to it. A member's
+    and a delegated turn may otherwise set up standing work, so they are not."""
+    return held_to_person(actor[0], actor[1]) or (
+        actor[0] == OWNER and held_to_a_list(db, agent_name, actor[0], actor[1]))
+
+
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    turn on `agent_name` that is held to a person (`held_to_person`: every
-    share-tier turn, and a seated person's). Read from the ledger, never from a
-    request, so no header the agent sends can change it."""
-    people = set()
-    for row, (tier, kind, _) in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)):
-        if held_to_person(tier, kind):
-            people.add(turn_person(db, agent_name, row))
-    return people
+    turn on `agent_name` that is held to a person beyond its reads
+    (`held_beyond_its_reads`). Whose runs the key reads is the wider
+    `running_reads_people`. Read from the ledger, never from a request, so no
+    header the agent sends can change it."""
+    return running_people(db, agent_name, lambda actor: held_beyond_its_reads(db, agent_name, actor))
+
+
+def running_reads_people(db, agent_name: str) -> set:
+    """The people of every RUNNING turn on `agent_name` whose reads of runs are
+    a person's (`reads_as_person`), from the ledger like `running_share_people`."""
+    return running_people(db, agent_name, lambda actor: reads_as_person(actor[0], actor[1]))
+
+
+def only_their_own_conversation_runs(db, agent_name: str) -> bool:
+    """Is every RUNNING turn on `agent_name` whose reads are a person's
+    (`reads_as_person`) that person's own conversation with the agent
+    (`persons_conversation_turn`, of the turn it is rated as)? From the ledger,
+    like `running_reads_people`: a room's turn is rated for the person who
+    wrote, and every participant reads its reply. False with none running."""
+    rows = [row for row, actor in _running_turns(db, agent_name) if reads_as_person(actor[0], actor[1])]
+    return bool(rows) and all(persons_conversation_turn(rated_turn(db, agent_name, row)) for row in rows)
+
+
+def running_people(db, agent_name: str, held) -> set:
+    """`running_share_people` for the RUNNING turns whose `turn_actor` answer
+    `held` picks."""
+    return {turn_person(db, agent_name, row)
+            for row, actor in _running_turns(db, agent_name)
+            if held(actor)}
+
+
+def is_members_agent(db, agent_name: str, user_id: int) -> bool:
+    """Is `agent_name` the agent created for this person, so that their turns
+    there are a member's? Rated as a turn they start; never raises."""
+    try:
+        return _person_tier(db, user_id, agent_name)[:2] == (OWNER, MEMBER)
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing more
+        return False
+
+
+def is_not_the_owners_own(actor: Tuple[str, Optional[str], Optional[int]]) -> bool:
+    """Is a turn of this `turn_actor` answer anyone's but the owner's own? An
+    admin's counts as the owner's."""
+    return not _is_the_owners_own(actor)
 
 
 def _visitor_shell_unreadable(agent_name: str, reason: str) -> bool:
@@ -1390,9 +1954,64 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     return tier != OWNER or kind == SEAT
 
 
-def _running_turn_restricts(db, agent_name: str, restricts) -> bool:
+def deny_list_binds(tier: Optional[str], kind: Optional[str]) -> bool:
+    """Is a turn of this rating held to the files and tools the agent's owner
+    keeps for themselves (`denied_access_service`, trinity-enterprise#1636)?
+    Every turn but the owner's own, which is an admin's too: an admin can change
+    the list. A kind added later, or a turn that cannot be rated, is held."""
+    return not (tier == OWNER and kind is None)
+
+
+def _denied_list(db, agent_name: str):
+    from services import denied_access_service
+    return denied_access_service.agent_list(db, agent_name)
+
+
+def _runtime_holds_paths(agent_name: str) -> bool:
+    """Does the agent run on Claude Code, whose hooks can refuse one path? False
+    for every other runtime and for one that cannot be read."""
+    from services import docker_service
+    from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
     try:
-        rows = db.get_running_turn_attribution(agent_name)
+        return (docker_service.read_agent_runtime(agent_name) or "").lower() in CLAUDE_RUNTIME_NAMES
+    except Exception as e:  # noqa: BLE001 - fail closed
+        logger.warning("[turn_tier] runtime of %s unreadable: %s", agent_name, type(e).__name__)
+        return False
+
+
+def may_not_leave_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`restricts_standing_work`, and while the owner keeps files or tools for
+    themselves every turn held to that (trinity-enterprise#1636): work a
+    member's or a delegated turn leaves behind would run as the owner, who is
+    not. For the routes that set such work up. `restricts_standing_work` itself
+    stays as it is: which notes a turn keeps is read from it."""
+    if restricts_standing_work(db, agent_name, tier, kind):
+        return True
+    return held_to_a_list(db, agent_name, tier, kind)
+
+
+def held_to_a_list(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """Does `agent_name`'s owner keep files or tools from a turn of this rating
+    (trinity-enterprise#1636)? The one rule behind everything the platform holds
+    such a turn to beside its files and tools: standing work and the owner's
+    routes."""
+    return deny_list_binds(tier, kind) and _denied_list(db, agent_name).active
+
+
+def may_not_act_as_owner(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`restricts_owner_tier`, and while the owner keeps files or tools for
+    themselves every turn held to that (trinity-enterprise#1636): the owner's
+    routes hand out and overwrite the agent's files and settings without asking
+    the list. `restricts_owner_tier` itself stays as it is: gated skills and
+    approvers' runs read it."""
+    return (restricts_owner_tier(db, agent_name, tier, kind)
+            or held_to_a_list(db, agent_name, tier, kind))
+
+
+def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str] = None) -> bool:
+    try:
+        rows = (db.get_running_turn_attribution(agent_name) if since is None
+                else db.get_running_turn_attribution(agent_name, since=since))
     except Exception:  # noqa: BLE001 - fail closed
         return True
     for _, (tier, kind, _) in _rated_rows(db, agent_name, rows):
@@ -1401,23 +2020,104 @@ def _running_turn_restricts(db, agent_name: str, restricts) -> bool:
     return False
 
 
-def running_turn_restricts(db, agent_name: str) -> bool:
-    """Is any RUNNING turn on `agent_name` one that `restricts_owner_tier`?
+def running_turn_restricts(db, agent_name: str, *, asks_the_list: bool = False) -> bool:
+    """Is any RUNNING turn on `agent_name` one that `may_not_act_as_owner`?
+    With `asks_the_list`, for a door that holds the owner's list by itself, one
+    that `restricts_owner_tier`.
 
     Read from the ledger, never from a request: an agent key that omits the
     turn header (a shell `curl`) or names an owner turn still meets the turns
-    actually running, the way its reads do (`running_share_people`, ent#875).
+    actually running, the way its reads do (`running_reads_people`, ent#875).
     An unreadable ledger restricts — the fence fails closed."""
-    return _running_turn_restricts(db, agent_name, restricts_owner_tier)
+    return _running_turn_restricts(db, agent_name,
+                                   restricts_owner_tier if asks_the_list else may_not_act_as_owner)
 
 
 def running_turn_restricts_standing_work(db, agent_name: str) -> bool:
     """`running_turn_restricts` for standing work: is any RUNNING turn on
-    `agent_name` one that `restricts_standing_work` (not the owner's, or a
+    `agent_name` one that `may_not_leave_standing_work` (not the owner's, or a
     seated person's)? A visitor turn with the shell can call with the agent's
     key and no header, so while one runs no call with the key sets up standing
     work (abilityai/trinity-enterprise#1624). Fails closed."""
-    return _running_turn_restricts(db, agent_name, restricts_standing_work)
+    return _running_turn_restricts(db, agent_name, may_not_leave_standing_work)
+
+
+def paths_kept_from(db, agent_name: str, user_id) -> tuple:
+    """The paths `agent_name`'s owner keeps from this person, for a door that
+    reads the agent's files for them (trinity-enterprise#1636). A person who
+    cannot be rated is kept from all of them."""
+    paths = _denied_list(db, agent_name).paths
+    if not paths:
+        return ()
+    try:
+        tier, kind, _ = _person_tier(db, user_id, agent_name)
+    except Exception:  # noqa: BLE001 - fail closed
+        return paths
+    return paths if deny_list_binds(tier, kind) else ()
+
+
+def paths_kept_from_caller(db, principal, agent_name: str) -> tuple:
+    """`paths_kept_from` for whoever makes a request, for a door that hands out
+    what the agent made of its files (trinity-enterprise#1636). A person is
+    rated as themselves. An agent's key stands for the turns running on ITS
+    agent, whatever turn the call names, and beside them for its owner without
+    an admin's role; a connector key, which proves no one's identity, is a
+    visitor. Whoever cannot be rated is kept from all of them."""
+    paths = _denied_list(db, agent_name).paths
+    if not paths:
+        return ()
+    if is_connector_key(principal):
+        return paths
+    key_agent = getattr(principal, "agent_name", None)
+    try:
+        if key_agent:
+            acting = acting_turn(db, principal)
+            if (acting is not None and deny_list_binds(acting[0], acting[1])) or running_turn_is_bound(db, key_agent):
+                return paths
+        tier, kind, _ = _person_tier(db, getattr(principal, "id", None), agent_name, by_agent=bool(key_agent))
+    except Exception:  # noqa: BLE001 - fail closed
+        return paths
+    return paths if deny_list_binds(tier, kind) else ()
+
+
+def running_turn_is_bound(db, agent_name: str) -> bool:
+    """`running_turn_restricts` for the files and tools the owner keeps for
+    themselves (trinity-enterprise#1636): is any RUNNING turn on `agent_name`
+    one that `deny_list_binds`? Fails closed."""
+    return _running_turn_restricts(db, agent_name, lambda _db, _name, tier, kind: deny_list_binds(tier, kind))
+
+
+def holds_shell_below_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """A turn that runs shell commands but may not set up standing work: a
+    seated person's, or a visitor's while the owner has `visitor_shell` on."""
+    return (restricts_standing_work(db, agent_name, tier, kind)
+            and shell_allowed(db, agent_name, tier, kind))
+
+
+def _ledger_instant(value) -> Optional[str]:
+    """`value` (a datetime or an ISO string) as the ledger's ISO-Z text, always
+    with microseconds so it compares with the stored strings as an instant.
+    None when it is missing or cannot be read."""
+    try:
+        moment = parse_iso_timestamp(value) if isinstance(value, str) else value
+        if not isinstance(moment, datetime):
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except (TypeError, ValueError):
+        return None
+
+
+def running_shell_turn_restricts_standing_work(db, agent_name: str, since=None) -> bool:
+    """Is any RUNNING turn on `agent_name` one that
+    `holds_shell_below_standing_work`? Read from the ledger. Fails closed.
+
+    With `since` (when a row started), any such turn that was running at some
+    moment from then on counts too, so a row is judged by every turn that ran
+    beside it, not only by the ones still running when it is judged."""
+    return _running_turn_restricts(db, agent_name, holds_shell_below_standing_work,
+                                   since=_ledger_instant(since))
 
 
 # --- the turn an agent's key is acting in (#2392 header, ent#926) ------------
@@ -1446,13 +2146,75 @@ def acting_turn(db, principal) -> Optional[Tuple[str, Optional[str], Optional[in
     return result
 
 
+def seat_turn_schedule_person(db, principal) -> Optional[int]:
+    """The seated person an agent key may create a schedule as, or None
+    (trinity-enterprise#1623).
+
+    A schedule the key creates is recorded as the key's owner, so a seated
+    person's turn was refused it (`restricts_standing_work`). It is recorded
+    as that person instead, and only when nobody else can be behind the call:
+
+      * the request names its turn (`X-Trinity-Execution-Id`), and that turn
+        is RUNNING on the key's agent and rates `(owner, seat, P)`;
+      * every running turn on the agent that `restricts_standing_work` is P's
+        own seated turn. The owner's own turn may run beside it (stated
+        limit: a schedule the key creates then is P's, and never gets more
+        than the owner's turn already has).
+
+    The ledger is read like `running_share_people`, so a forged or omitted
+    header can only lose the answer, never move it to someone else. Anything
+    unreadable is None, which keeps the 403. Never raises."""
+    agent = getattr(principal, "agent_name", None)
+    run = getattr(principal, "_acting_execution_id", None)
+    try:
+        acting = acting_turn(db, principal)
+        if acting is None or not isinstance(agent, str):
+            return None
+        tier, kind, person = acting
+        person = _int_or_none(person)
+        if tier != OWNER or kind != SEAT or person is None:
+            return None
+        named_running = False
+        for row, (r_tier, r_kind, _) in _rated_rows(db, agent, db.get_running_turn_attribution(agent)):
+            if _field(row, "id") == run:
+                named_running = True
+            if not restricts_standing_work(db, agent, r_tier, r_kind):
+                continue
+            if r_tier != OWNER or r_kind != SEAT or turn_person(db, agent, row) != person:
+                return None
+        return person if named_running else None
+    except Exception:  # noqa: BLE001 - fail closed: the standing-work refusal stands
+        logger.warning("[ent#1623] could not tell whose seated turn a schedule is for", exc_info=True)
+        return None
+
+
+def is_connector_key(principal) -> bool:
+    """Did a connector key authenticate this request (#5227)? Either field is
+    enough: `connector_agent` names the key's one agent, and the key's scope is
+    `connector`.
+
+    Not `connector_service.is_connector_principal`, which also answers yes for a
+    person signed in from an app: that person keeps their own turn."""
+    bound = getattr(principal, "connector_agent", None)
+    return (isinstance(bound, str) and bool(bound)) or getattr(principal, "mcp_scope", None) == "connector"
+
+
 def turn_origin_user_id(db, principal) -> Optional[int]:
     """The `source_user_id` a turn this caller dispatches carries.
 
     An agent's key resolves to the agent's OWNER, so a turn it dispatches while
     acting for a shared person (a self-task, a call to another agent, a fan-out)
     would run as the owner. It carries that person instead, or no user for a
-    visitor, so the child turn is no higher than its parent (ruling 2026-10-19)."""
+    visitor or a person with no account, so the child turn is no higher than its
+    parent (ruling 2026-10-19): a row that names nobody and did not come in
+    through a visitor's door is a shared person with nobody behind it.
+
+    A connector key carries no user (#5227). The key is one shared secret that
+    proves no one's identity, so its turn is not the minting user's: the row
+    names nobody, its trigger is `mcp` (`chat_signals.chat_trigger`), and `_rate`
+    answers a visitor."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
@@ -1469,13 +2231,17 @@ def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool
 
 
 def turn_origin_is_unnamed_person(db, principal) -> bool:
-    """Whether this caller acts in a turn for a person who has no account
-    (trinity-enterprise#1392).
+    """Whether this caller acts in a turn rated a shared person with nobody
+    behind it (trinity-enterprise#1392): a person who has no account, and every
+    other turn whose row names nobody and did not come in through a visitor's
+    door (a task the agent sent while acting for such a person or for a
+    visitor, a wake for an ask that recorded no turn, whoever answered). A
+    visitor's own turn at the door is not one.
 
     `turn_origin_user_id` answers None for such a turn, as it does for a
-    visitor's. A producer whose row carries nothing but that id would then be
-    rated a visitor, which `visitor_shell` may give the shell, where the turn
-    that dispatched it has none. Such a producer asks this first and refuses."""
+    visitor's, and the row it stamps is rated a shared person with nobody
+    behind it (`_rate`), never a visitor. A producer that must not act for a
+    person it cannot name (placing a phone call) asks this first and refuses."""
     acting = acting_turn(db, principal)
     return (
         acting is not None
@@ -1483,6 +2249,31 @@ def turn_origin_is_unnamed_person(db, principal) -> bool:
         and acting[1] == PERSON
         and not acting[2]
     )
+
+
+def admin_role_would_lift(db, person, agent_name: str) -> bool:
+    """Would a row that names `person` and cannot say an agent sent it rate a
+    turn on `agent_name` by an admin's role alone
+    (abilityai/trinity-enterprise#1857)? True also for an admin seated there,
+    whose seat is narrower than the role (`held_to_person`). False for anyone
+    who is not an admin, and on an agent the admin is the recorded owner of."""
+    if not _is_admin(db, person):
+        return False
+    tier, kind, _ = _person_tier(db, person, agent_name, by_agent=True)
+    return held_to_person(tier, kind)
+
+
+def turn_origin_drops_admin_role(db, principal, agent_name: str) -> bool:
+    """Would naming the person of this agent key's turn give a turn on
+    `agent_name` an admin's role that the key does not carry
+    (abilityai/trinity-enterprise#1857)?
+
+    For a producer whose row cannot say an agent sent it (a room turn, a phone
+    call's tool turn); see `admin_role_would_lift`. False for a person's own
+    request."""
+    if not getattr(principal, "agent_name", None):
+        return False
+    return admin_role_would_lift(db, turn_origin_user_id(db, principal), agent_name)
 
 
 def turn_origin_execution_id(db, principal) -> Optional[str]:
@@ -1496,13 +2287,70 @@ def turn_origin_execution_id(db, principal) -> Optional[str]:
     return continuation_origin(db, agent, getattr(principal, "_acting_execution_id", None))
 
 
+# Whose turn an agent did something in, as `turn_author` records it.
+AUTHOR_USER = "user"
+AUTHOR_SCHEDULE = "schedule"
+AUTHOR_NOBODY = "nobody"
+
+
+def turn_author(db, principal) -> Optional[str]:
+    """Whose turn an agent's own act is made in, for the record only
+    (abilityai/trinity-enterprise#1632): `user:<id>`, `schedule:<id>`, or
+    `nobody` for a turn with no platform account behind it. An admin acting as
+    the agent is that admin.
+
+    None when it is not known, and never `nobody` then: no turn header,
+    `manual`, a turn that is not RUNNING on the key's agent, a schedule or a
+    continued turn that cannot be read, a matched account that is gone. An agent
+    with two running turns can name the other one; it can never name a turn it
+    is not running. Never an authorization input. Never raises."""
+    from dependencies import act_as_agent_of
+
+    try:
+        if act_as_agent_of(principal):
+            return f"{AUTHOR_USER}:{principal.id}"
+        agent = getattr(principal, "agent_name", None)
+        run = getattr(principal, "_acting_execution_id", None)
+        if (getattr(principal, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent)
+                or not run or run == MANUAL_EXECUTION_ID):
+            return None
+        turn = db.get_turn_attribution(run)
+        if not turn or _field(turn, "agent_name") != agent:
+            return None
+        status = _field(turn, "status")
+        if getattr(status, "value", status) != "running":
+            return None
+        turn = rated_turn(db, agent, turn)
+        if turn is None:
+            return None
+        is_run, schedule = run_schedule(db, agent, turn)
+        if is_run:
+            return f"{AUTHOR_SCHEDULE}:{_field(schedule, 'id')}" if schedule is not None else None
+        person = turn_person(db, agent, turn)
+        if person is not None:
+            return f"{AUTHOR_USER}:{person}"
+        if (_field(turn, "triggered_by") or "").lower() in CONTINUATION_TRIGGERS:
+            return None  # a continuation with no link: the turn it continues is not known
+        if _door_person(db, turn)[0]:
+            return None  # the matched account is gone, suspended or unreadable
+        email = _field(turn, "source_user_email")
+        if _field(turn, "source_channel") in _PERSON_EMAIL_CHANNELS and isinstance(email, str):
+            db.get_user_by_email(email.strip().lower())  # `turn_person` hides a failed read
+        return AUTHOR_NOBODY
+    except Exception:  # noqa: BLE001 - a record: not known is the safe answer
+        logger.warning("[ent#1632] could not tell whose turn an agent acts in", exc_info=True)
+        return None
+
+
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
-    """The `source_user_email` matching `turn_origin_user_id`."""
+    """The `source_user_email` matching `turn_origin_user_id`: none for a
+    connector key (#5227)."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return default
     person = acting[2]
     if not person:
         return None
-    user = db.get_user_by_id(person) or {}
-    return user.get("email") or user.get("username")
+    return recorded_email(db.get_user_by_id(person) or {})

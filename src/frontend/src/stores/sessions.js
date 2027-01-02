@@ -61,6 +61,7 @@ export const useSessionsStore = defineStore('sessions', {
     brainOrbVoiceAvailable: false, // trinity-enterprise#60 — Brain Orb voice tile (Phase 3)
     brainOrbWriteAvailable: false, // trinity-enterprise#61 — Brain Orb KB-write surface (Phase 4a)
     claudeAuthConfigured: false,   // trinity-enterprise#52 — onboarding hard gate
+    modelSource: null,             // trinity-enterprise#1388 — 'claude' | 'openrouter' | 'local' | 'included' (trinity-enterprise#1350) | null
     // ent#553 — the per-agent canvas ceiling. 0 = "not told", which is the
     // honest reading `canvasHeadroom` already gives a missing limit: the panel
     // says nothing rather than inventing a bound.
@@ -151,6 +152,7 @@ export const useSessionsStore = defineStore('sessions', {
         this.brainOrbVoiceAvailable = !!r.data?.brain_orb_voice_available
         this.brainOrbWriteAvailable = !!r.data?.brain_orb_write_available
         this.claudeAuthConfigured = !!r.data?.claude_auth_configured
+        this.modelSource = r.data?.model_source || null
         // ent#553: an integer, not a flag. `Number(...) || 0` collapses null,
         // undefined, a string and a NaN to the same "not told" value the
         // component treats as "say nothing", so an older backend that has never
@@ -189,6 +191,7 @@ export const useSessionsStore = defineStore('sessions', {
         this.brainOrbVoiceAvailable = false
         this.brainOrbWriteAvailable = false
         this.claudeAuthConfigured = false
+        this.modelSource = null
         this.a2aAvailable = false
         this.canvasMaxPerAgent = 0
         // #2380 fails CLOSED like every flag above it: `unknown` provenance is

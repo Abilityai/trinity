@@ -20,13 +20,17 @@ from db_models import AgentAuthStatus, SubscriptionCredential
 logger = logging.getLogger(__name__)
 
 
-def derive_auth_mode(has_subscription: bool, has_api_key: bool) -> str:
+def derive_auth_mode(has_subscription: bool, has_api_key: bool, *, managed: bool = False) -> str:
     """The ONE auth-mode enum derivation (#471) — shared by the per-agent
     `AgentAuthStatus` resolver below and the fleet subscription-pressure batch
     endpoint, so the two surfaces use one vocabulary by construction
-    ("subscription" | "api_key" | "not_configured")."""
+    ("subscription" | "managed" | "api_key" | "not_configured"). "managed" is
+    an agent on a managed model source (trinity-enterprise#1597), only ever
+    read when a provider is registered; a subscription wins over it."""
     if has_subscription:
         return "subscription"
+    if managed:
+        return "managed"
     if has_api_key:
         return "api_key"
     return "not_configured"
@@ -55,7 +59,10 @@ async def get_agent_auth_mode(agent_name: str) -> AgentAuthStatus:
     has_api_key = db.get_use_platform_api_key(agent_name) or False
 
     # Determine auth mode (shared derivation, #471)
-    auth_mode = derive_auth_mode(has_subscription, has_api_key)
+    from services import model_source_provider
+
+    auth_mode = derive_auth_mode(has_subscription, has_api_key,
+                                 managed=model_source_provider.is_managed(agent_name))
 
     return AgentAuthStatus(
         agent_name=agent_name,
@@ -171,6 +178,11 @@ def connect_agents_to_first_credential(subscription_id: Optional[str] = None) ->
     for name in names:
         try:
             if not is_claude_runtime(runtimes.get(name)):
+                continue
+            # trinity-enterprise#1597 (ruling 6): automatic assignment never
+            # moves an agent on a managed model source. False with no provider.
+            from services import model_source_provider
+            if model_source_provider.is_managed(name):
                 continue
             if subscription_id:
                 _db.assign_subscription_to_agent(name, subscription_id)
@@ -442,10 +454,15 @@ def _decide_and_assign(
     ``old_sub_id`` under the lock too, but assigns unconditionally — it uses the
     value only to choose hot-reload vs recreate.
 
-    Returns ``("already_assigned" | "no_subscription" | "assigned", sub)``.
+    Returns ``("already_assigned" | "managed" | "no_subscription" | "assigned", sub)``.
     """
     if db.get_agent_subscription_id(agent_name) is not None:
         return "already_assigned", None
+    # trinity-enterprise#1597 (ruling 6): an agent on a managed model source is
+    # never moved by an automatic sweep. False with no provider.
+    from services import model_source_provider
+    if model_source_provider.is_managed(agent_name):
+        return "managed", None
     sub = preselected or select_subscription_for_new_agent()
     if sub is None:
         return "no_subscription", None
@@ -606,6 +623,8 @@ async def adopt_for_credentialless_agents(
                     )
                     if status == "already_assigned":
                         skipped["already_assigned"] += 1
+                        continue
+                    if status == "managed":     # ent#1597: never moved automatically
                         continue
                     if status == "no_subscription":
                         logger.warning(

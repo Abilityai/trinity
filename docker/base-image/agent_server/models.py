@@ -61,10 +61,16 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None  # Model to use: sonnet, opus, haiku, or full model name
     system_prompt: Optional[str] = None  # Platform instructions (--append-system-prompt)
     execution_id: Optional[str] = None  # Database execution ID (enables termination tracking)
-    # trinity-enterprise#752: a self-approved turn of a gated skill. Run it in a
-    # fresh session that is NOT kept as the agent's chat session, so the next
-    # caller never resumes a context with the skill loaded. Claude Code only.
+    # trinity-enterprise#752, #1837: the turn runs outside the agent's own
+    # conversation and is NOT kept as it, so it never reads what the agent's
+    # own conversation holds and the next own turn never resumes this one.
+    # The platform sets it for every turn that does not serve the owner.
     isolated_session: bool = False
+    # trinity-enterprise#1837: the conversation an isolated turn continues (a
+    # person's own, kept by the platform). Read ONLY together with
+    # `isolated_session`: an id on its own can never replace the agent's own
+    # conversation. Claude Code and Gemini CLI; the others run the turn fresh.
+    resume_session_id: Optional[str] = None
     # #3470: per-spawn credential for a SUB-003 re-issue. Ignored by old images.
     auth_override: Optional[AuthOverride] = None
     # #4156: the turn serves someone other than the owner — spawn with Claude
@@ -120,8 +126,9 @@ class CompactEvent(BaseModel):
     """One Claude Code auto-compact event observed in the stream-json output.
 
     Claude Code emits ``{"type":"system","subtype":"compact_boundary"}`` mid-turn
-    when its conversation history reaches ~85% of the model window. The compact
-    summarizes ~170k tokens of history into a ~10k summary in place. Capturing
+    when its conversation history reaches the CLI's compaction point (about 375K
+    tokens on a 1M window since 2.1.334, ~85% of a 200K window). The compact
+    summarizes that history into a ~10k summary in place. Capturing
     these events gives users honest signal about session state beyond the
     silent latency cost.
     """

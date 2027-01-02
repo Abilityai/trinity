@@ -68,8 +68,13 @@ from services.task_execution_service import (
 from services.execution_classification import (
     _extract_agent_error as _extract_switch_error,
     classify_switch_failure,
+    is_model_source_refusal_response,
     is_turn_check_unavailable_response,
     is_turn_refusal,
+)
+from services import model_source_provider  # ent#1597
+from services.failure_classifier import (
+    is_model_source_refusal as failure_classifier_is_model_source_refusal,
 )
 from services.capacity_manager import (
     CapacityFull,
@@ -93,11 +98,13 @@ from services.event_dispatch_service import (
     RESERVED_EVENT_TRIGGER_HEADER_VALUE,
     verify_internal_dispatch_secret,
 )
-from services import idempotency_service
+from services import connector_service, idempotency_service
 from services import channel_completion_report
 from services import caller_wake_service  # #4733: a /chat slot release drains a parked wake; #4538: call terms
 from services import dispatch_admission_service
 from services import chat_persistence_service
+from services import chat_conversation  # ent#1837: whose conversation a chat turn continues
+from services import chat_isolation  # ent#1849: can this agent run a turn outside its own conversation
 from services import skill_gate_service
 from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
@@ -121,6 +128,7 @@ from utils.credential_sanitizer import (
 )
 from utils.helpers import utc_now_iso
 from utils.log_masking import masked_text
+from utils.person_label import recorded_email
 from db.write_params import ChatMessageFields, ExecutionResult, TaskExecutionFields
 
 logger = logging.getLogger(__name__)
@@ -215,7 +223,14 @@ async def prepare_chat_execution(
     # Create execution record for ALL chat calls (user, MCP, and agent-to-agent)
     # This ensures every execution appears in the Tasks tab for unified tracking (#96)
     task_execution_id = None
-    triggered_by = chat_trigger(x_source_agent, x_via_mcp)
+    # #5227: a connector key's turn names nobody and is always `mcp`.
+    connector_key = turn_tier_service.is_connector_key(current_user)
+    triggered_by = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
+    # An agent's key outside its owner's own turn: like a connector key's, the
+    # turn is fresh and its words are kept apart from the owner's chat. Asked
+    # once, before the row, so the two never disagree.
+    from dependencies import conversation_user_id
+    apart = connector_key or await asyncio.to_thread(conversation_user_id, current_user) != current_user.id
     # Look up subscription for this agent (best-effort, for usage tracking SUB-004)
     # We fetch this early so it can be passed to the execution record too
     try:
@@ -229,7 +244,7 @@ async def prepare_chat_execution(
         triggered_by=triggered_by,
         fields=TaskExecutionFields(
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -255,7 +270,20 @@ async def prepare_chat_execution(
 
     # trinity-enterprise#752: the self-approval is recorded on THIS row — the
     # id `build_chat_payload` sends. Such a turn also runs in its own session.
-    isolated_session = bool(gate is not None and not gate.ungated and gate.self_approved_by)
+    # trinity-enterprise#1837: whose conversation the turn continues is decided
+    # here, from the row just written: the agent's own only for a turn that
+    # serves the owner or nobody at owner tier, the caller's own for another
+    # person's direct turn, a fresh one for every other turn.
+    conversation = await asyncio.to_thread(
+        chat_conversation.conversation_for,
+        name, task_execution_id, current_user, source_agent=x_source_agent,
+        self_approved=bool(gate is not None and not gate.ungated and gate.self_approved_by))
+    # #5227: a turn through a connector key is always fresh. Its holder is a
+    # visitor: resuming a conversation would hand them somebody else's.
+    # `is_connector_key` also answers for the key's scope alone.
+    if apart:
+        conversation = chat_conversation.FRESH
+    isolated_session = conversation != chat_conversation.OWN
     if gate is not None:
         await skill_gate_service.record_self_approval(
             name, gate, execution_id=task_execution_id, current_user=current_user,
@@ -287,6 +315,9 @@ async def prepare_chat_execution(
         )
 
     # Get or create chat session for this user+agent
+    # #5227: a connector key's turn is kept in a session of its own, which no
+    # person's chat reads back: its holder is a visitor, and the minting user's
+    # next turns must not be built from a visitor's words.
     # Reuse _exec_subscription_id already fetched above (SUB-004)
     _chat_subscription_id = _exec_subscription_id
     session = db.get_or_create_chat_session(
@@ -294,6 +325,7 @@ async def prepare_chat_execution(
         user_id=current_user.id,
         user_email=current_user.email or current_user.username,
         subscription_id=_chat_subscription_id,
+        **({"connector_record": True} if apart else {}),
     )
     # #3380: name the thread on the row, so a watchdog-claimed result (#2944)
     # can still write its reply there. Fail-open: a missing link only means a
@@ -307,9 +339,10 @@ async def prepare_chat_execution(
             )
 
     # Track chat start activity
-    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls, "user" for UI chat
+    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls and for
+    # every connector key's turn, as on its row (#5227), "user" for UI chat
     activity_triggered_by = (
-        "agent" if x_source_agent else ("mcp" if x_via_mcp else "user")
+        "agent" if x_source_agent else ("mcp" if x_via_mcp or connector_key else "user")
     )
     chat_activity_id = await activity_service.track_activity(
         agent_name=name,
@@ -346,6 +379,7 @@ async def prepare_chat_execution(
         session=session,
         is_queued=is_queued,
         isolated_session=isolated_session,
+        person_conversation=conversation == chat_conversation.PERSON,
     )
 
 
@@ -358,13 +392,16 @@ def build_chat_payload(
     x_source_agent: Optional[str],
     task_execution_id: object,
     isolated_session: bool = False,
+    resume_session_id: Optional[str] = None,
 ) -> dict:
     """Build the agent-server /api/chat payload: message + model + the
     runtime-aware platform/execution-context system prompt (MEM-001, #1187), and
     mark the execution dispatched (#686) so the no-session sweep doesn't falsely
-    fail a long turn. `isolated_session` (trinity-enterprise#752) asks the agent
-    to run the turn fresh and not keep it as its chat session; an older agent
-    image ignores the field."""
+    fail a long turn. `isolated_session` (trinity-enterprise#752, #1837) asks
+    the agent to run the turn outside its own conversation and not keep it;
+    `resume_session_id` names the conversation such a turn continues (a
+    person's own), and is sent only with `isolated_session`. An agent image
+    from before #1837 ignores the id, so the turn is fresh there."""
     payload = {"message": request.message, "stream": False}
     # Resolve the agent runtime (best-effort, never raises) so the MCP-tool
     # naming in the platform prompt matches the harness (#1187 F-MCP). Lazy +
@@ -397,14 +434,20 @@ def build_chat_payload(
         payload["model"] = model
     if isolated_session:
         payload["isolated_session"] = True
+        if resume_session_id:
+            payload["resume_session_id"] = resume_session_id
     try:
         exec_ctx = ExecutionContext(
             agent_name=name,
             mode="chat",
             triggered_by=triggered_by,
-            source_user_email=current_user.email or current_user.username,
+            # #5227: a connector key's holder is not the person who minted the
+            # key, so the agent is told the key's name and no user.
+            source_user_email=(None if turn_tier_service.is_connector_key(current_user)
+                               else recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
+            source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             model=model,
         )
         payload["system_prompt"] = compose_system_prompt(
@@ -484,12 +527,22 @@ async def _finalize_chat_success(
     queue_result,
     is_queued,
     idem,
+    person_conversation: bool = False,
+    response_data: Optional[dict] = None,
 ) -> dict:
     """Success finalizer: persist the assistant message + observability, complete
     the chat/collaboration activities, write the terminal SUCCESS row (with a
     UUID-validated claude_session_id), build response["execution"], and store the
-    idempotency snapshot. Returns the response body."""
-    response_data = response.json()
+    idempotency snapshot. Returns the response body.
+
+    ``person_conversation`` (trinity-enterprise#1837): the turn ran in the
+    caller's own conversation, so its id is kept on their chat session for
+    their next turn. No other turn's id is kept anywhere.
+
+    ``response_data`` (trinity-enterprise#1849): the answer in a chat's shape,
+    when the turn was sent as a task. Default: the response's own body."""
+    if response_data is None:
+        response_data = response.json()
     # ent#279: scrub the RAW agent structure ONCE at the top -- before the derived
     # execution_log / tool_calls / sanitized_response and before the DB writes AND
     # the raw idempotency snapshot at the bottom (persisted verbatim and replayed
@@ -608,6 +661,13 @@ async def _finalize_chat_success(
         _spawn_chat_terminal_report(
             won, name, task_execution_id, TaskExecutionStatus.SUCCESS, sanitized_response,
         )
+        if person_conversation and real_session_id is not None:
+            try:
+                await asyncio.to_thread(
+                    db.set_chat_session_claude_id, session.id, str(real_session_id))
+            except Exception as keep_err:  # noqa: BLE001 - the next turn starts fresh
+                logger.warning(
+                    f"[Chat] keeping the conversation of {name} failed: {type(keep_err).__name__}")
 
     # Add execution metadata to response
     response_data["execution"] = {
@@ -649,44 +709,113 @@ async def _finalize_budget_exhausted(
     if _staged:
         budget_msg = scrub_text(_staged, budget_msg)
     cancelled = isinstance(budget_exc, agent_call_limiter.BackendAgentCallCancelled)
+    await _close_unanswered_turn(
+        name=name, message=budget_msg, cancelled=cancelled,
+        task_execution_id=task_execution_id, chat_activity_id=chat_activity_id,
+        collaboration_activity_id=collaboration_activity_id,
+    )
+    raise ChatDispatchError(409 if cancelled else 503, budget_msg)
+
+
+async def _close_unanswered_turn(
+    *,
+    name,
+    message: str,
+    cancelled: bool,
+    task_execution_id,
+    chat_activity_id,
+    collaboration_activity_id,
+    cost: Optional[float] = None,
+) -> None:
+    """Close a turn that ends with no answer and no agent error: the row and
+    both activities, CANCELLED or FAILED with ``message``. A row somebody else
+    already cancelled is left as it is, and its activities close CANCELLED."""
     existing = db.get_execution(task_execution_id) if task_execution_id else None
     if cancelled:
-        budget_close_state = ActivityState.CANCELLED
+        close_state = ActivityState.CANCELLED
     else:
-        budget_close_state = (
+        close_state = (
             activity_state_for_terminal(existing.status)
             if existing
             else ActivityState.FAILED
         )
-    budget_close_error = (
-        budget_msg if budget_close_state == ActivityState.FAILED else None
-    )
+    close_error = message if close_state == ActivityState.FAILED else None
     await activity_service.complete_activity(
         activity_id=chat_activity_id,
-        status=budget_close_state,
-        error=budget_close_error,
+        status=close_state,
+        error=close_error,
     )
     if task_execution_id and (
         not existing or existing.status != TaskExecutionStatus.CANCELLED
     ):
-        budget_status = (
+        status = (
             TaskExecutionStatus.CANCELLED if cancelled else TaskExecutionStatus.FAILED
         )
         won = db.update_execution_status(
             execution_id=task_execution_id,
-            status=budget_status,
+            status=status,
             result=ExecutionResult(
-                error=budget_msg,
+                error=message,
+                cost=cost,
             ),
         )
-        _spawn_chat_terminal_report(won, name, task_execution_id, budget_status, budget_msg)
+        _spawn_chat_terminal_report(won, name, task_execution_id, status, message)
     if collaboration_activity_id:
         await activity_service.complete_activity(
             activity_id=collaboration_activity_id,
-            status=budget_close_state,
-            error=budget_close_error,
+            status=close_state,
+            error=close_error,
         )
-    raise ChatDispatchError(409 if cancelled else 503, budget_msg)
+
+
+async def _isolated_turn_form(name: str, task_execution_id, **activities) -> str:
+    """How a turn outside the agent's own conversation is sent
+    (trinity-enterprise#1849): ``chat_isolation.CHAT`` or ``TASK``. When
+    neither keeps it apart, the turn is closed FAILED and refused with the
+    reason; nothing reaches the agent, and no subscription is switched."""
+    try:
+        form = await chat_isolation.form_for(name)
+    except chat_isolation.IsolationRefused as refused:
+        await _close_unanswered_turn(
+            name=name, message=refused.message, cancelled=False,
+            task_execution_id=task_execution_id, **activities)
+        raise ChatDispatchError(
+            refused.status_code, refused.message,
+            headers=_error_code_headers(
+                refused.code,
+                {EXECUTION_ID_HEADER: task_execution_id} if task_execution_id else None),
+        )
+    # The check can wait for an agent that is starting. A cancel that landed
+    # meanwhile found no process to stop, so the turn must not start now.
+    try:
+        row = await asyncio.to_thread(db.get_execution, task_execution_id) if task_execution_id else None
+        stopped = row is not None and row.status == TaskExecutionStatus.CANCELLED
+    except Exception as e:  # noqa: BLE001 - as before this check: the turn runs
+        logger.warning(f"[Chat] reading {task_execution_id} before dispatch failed: {type(e).__name__}")
+        stopped = False
+    if stopped:
+        await _raise_cancelled(name, task_execution_id, **activities)
+    return form
+
+
+async def _raise_cancelled(name: str, task_execution_id, *, cost=None, **activities):
+    """Close a turn the user stopped, and answer 409 as a parked one does."""
+    message = "Execution cancelled by user"
+    await _close_unanswered_turn(
+        name=name, message=message, cancelled=True, cost=cost,
+        task_execution_id=task_execution_id, **activities)
+    raise ChatDispatchError(409, message)
+
+
+async def _forget_kept_conversation(name: str, session) -> None:
+    """Drop a person's kept conversation when their turn is sent as a task
+    (trinity-enterprise#1849): the turn does not continue it, and an id kept
+    from an image that ignored ``isolated_session`` names the conversation
+    everyone shared."""
+    try:
+        await asyncio.to_thread(db.set_chat_session_claude_id, session.id, None)
+    except Exception as e:  # noqa: BLE001 - the turn itself is fresh either way
+        logger.warning(f"[Chat] forgetting the conversation of {name} failed: {type(e).__name__}")
 
 
 def _parse_agent_http_error(e, name: str):
@@ -785,10 +914,18 @@ def _classify_agent_http_failure(
     ``response`` is the agent's HTTP response, for the typed body: a refusal is
     read from ``error_code: "turn_refused"`` only (ent#978 item 3), never from
     the 403 alone."""
-    from services.failure_classifier import is_model_rejection, is_prompt_too_long
+    from services.failure_classifier import (
+        is_model_rejection,
+        is_model_source_refusal,
+        is_prompt_too_long,
+    )
 
     if agent_status_code is None:
         return TaskExecutionErrorCode.NETWORK
+    # trinity-enterprise#1597: a managed model source refused the call, on any
+    # status — before the 503 → AUTH and 429 → BILLING rules.
+    if is_model_source_refusal(error_msg) or is_model_source_refusal_response(response):
+        return TaskExecutionErrorCode.MODEL_SOURCE_REFUSED
     if is_model_rejection(error_msg):
         return TaskExecutionErrorCode.MODEL_UNSUPPORTED
     if is_turn_refusal(response):
@@ -862,6 +999,14 @@ async def _apply_sub003_autoswitch(
     # runtime's own sentence as a 400, the status the agent itself answers.
     if code.value == TaskExecutionErrorCode.MODEL_UNSUPPORTED.value:
         raise ChatDispatchError(400, error_msg, headers=code_headers)
+
+    # trinity-enterprise#1597: a managed model source refused the call. The
+    # same 400 the agent answers, in the provider's words, never a walk.
+    if code.value == TaskExecutionErrorCode.MODEL_SOURCE_REFUSED.value:
+        raise ChatDispatchError(
+            400, model_source_provider.refusal_sentence(
+                model_source_provider.refusal_row_text(name, error_msg)),
+            headers=code_headers)
 
     # ent#926: the agent refused this turn for who it is for. Its own sentence,
     # as the 403 it is; a 503 would tell every caller to retry a refusal.
@@ -989,6 +1134,13 @@ async def _finalize_http_failure(
     """httpx failure finalizer: #1332 read-before-close mirroring + #678 salvage
     onto the FAILED row + SUB-003 auto-switch. Always raises."""
     error_msg, agent_status_code, partial_metadata = _parse_agent_http_error(e, name)
+    # trinity-enterprise#1597: the row stores a managed model source's refusal
+    # tagged, in the provider's words, at once for every code (ruling T-9).
+    if agent_status_code is not None and (
+        is_model_source_refusal_response(getattr(e, "response", None))
+        or failure_classifier_is_model_source_refusal(error_msg)
+    ):
+        error_msg = model_source_provider.refusal_row_text(name, error_msg)
     # #3470: the walk's trail for the FAILED row and the activity (which
     # credentials were tried). Kept OUT of `error_msg` itself: the classifier
     # and the client-facing wording below read the agent's own text, and the
@@ -1072,6 +1224,7 @@ async def _walk_chat_dispatch(
     chat_timeout: int,
     task_execution_id,
     triggered_by: str,
+    as_task: bool = False,
 ):
     """Dispatch `/api/chat`, walking the subscription pool on a refusal (#3470).
 
@@ -1081,6 +1234,10 @@ async def _walk_chat_dispatch(
     it as a per-spawn `auth_override` — bounded by the chat's own HTTP budget.
     Returns ``(response, walk, last_failure_kind)``; the caller commits a
     served trial and raises the final refusal through `_finalize_http_failure`.
+
+    ``as_task`` (trinity-enterprise#1849): the turn goes to `/api/task`, the
+    one form an older image keeps apart. The agent then ends it itself, at
+    ``timeout_seconds``: what the turn has left, on every attempt.
     """
     from services.subscription_auto_switch import (
         advance_subscription_walk,
@@ -1119,9 +1276,11 @@ async def _walk_chat_dispatch(
         else:
             elapsed = (datetime.utcnow() - turn_started).total_seconds()
             attempt_timeout = max(1.0, http_budget - elapsed)
+        if as_task:
+            attempt_payload["timeout_seconds"] = max(1, int(attempt_timeout) - 10)
         response = await agent_post_with_retry(
             name,
-            "/api/chat",
+            "/api/task" if as_task else "/api/chat",
             attempt_payload,
             max_retries=3,
             retry_delay=1.0,
@@ -1223,9 +1382,15 @@ async def run_chat_turn(
     capacity: object,
     chain_depth: Optional[int] = None,
     isolated_session: bool = False,
+    person_conversation: bool = False,
 ):
     """Execute the chat against the agent and finalize (#1026 slice 3;
     **transitional** sync-chat applier, RD15).
+
+    ``isolated_session``: the turn runs outside the agent's own conversation.
+    ``person_conversation`` (trinity-enterprise#1837): such a turn continues the
+    caller's own conversation, kept on their chat session; without it the turn
+    is fresh and nothing is kept. Read only together with ``isolated_session``.
 
     ``capacity is None`` is a pull pilot's admission (#3127): the turn goes to
     ``run_pulled_chat_turn`` and this push body does not run.
@@ -1271,7 +1436,9 @@ async def run_chat_turn(
             idem=idem,
             chain_depth=chain_depth,
             isolated_session=isolated_session,
+            person_conversation=person_conversation,
         )
+    person_conversation = bool(person_conversation and isolated_session)
     idem_done = False
     walk = None
     try:
@@ -1279,6 +1446,16 @@ async def run_chat_turn(
         if script_response is not None:
             idem_done = True
             return script_response
+        activities = dict(chat_activity_id=chat_activity_id,
+                          collaboration_activity_id=collaboration_activity_id)
+        # ent#1849: an agent on an older image can ignore `isolated_session`,
+        # and answers as if all were well. Asked before the row is marked
+        # dispatched; the agent's own conversation needs no check.
+        as_task = isolated_session and (
+            await _isolated_turn_form(name, task_execution_id, **activities) == chat_isolation.TASK)
+        if as_task and person_conversation:
+            person_conversation = False
+            await _forget_kept_conversation(name, session)
         payload = build_chat_payload(
             name=name,
             request=request,
@@ -1287,7 +1464,13 @@ async def run_chat_turn(
             x_source_agent=x_source_agent,
             task_execution_id=task_execution_id,
             isolated_session=isolated_session,
+            resume_session_id=(
+                await asyncio.to_thread(
+                    chat_conversation.resume_id_for, name, session, current_user)
+                if person_conversation else None),
         )
+        if as_task:
+            payload = chat_isolation.task_payload(payload)
         start_time = datetime.utcnow()
         # #3470: the dispatch walks the subscription pool on a refusal instead
         # of switching once and asking the caller to retry.
@@ -1297,7 +1480,18 @@ async def run_chat_turn(
             chat_timeout=chat_timeout,
             task_execution_id=task_execution_id,
             triggered_by=triggered_by,
+            as_task=as_task,
         )
+        answer = None
+        if as_task and response.status_code < 400:
+            answer = response.json()
+            # A task answers a cancelled turn 200, with a label (#679). Read
+            # before the walk is committed: no credential served this turn.
+            if answer.get("status") == "cancelled":
+                await _raise_cancelled(
+                    name, task_execution_id,
+                    cost=(answer.get("metadata") or {}).get("cost_usd"), **activities)
+            answer = chat_isolation.chat_answer(answer, model=payload.get("model"))
         await _commit_chat_walk(name, walk, last_kind, response, task_execution_id)
         response.raise_for_status()
 
@@ -1315,6 +1509,8 @@ async def run_chat_turn(
             queue_result=queue_result,
             is_queued=is_queued,
             idem=idem,
+            person_conversation=person_conversation,
+            response_data=answer,
         )
         idem_done = True
         return response_data
@@ -1481,7 +1677,7 @@ async def arm_chat_report_back(*, name, execution_id, request, current_user) -> 
     """
     row = db.get_execution(execution_id)
     agent_principal = getattr(current_user, "agent_name", None)
-    if getattr(current_user, "connector_agent", None):
+    if connector_service.is_connector_principal(current_user):
         raise ChatDispatchError(403, "Connector keys cannot arm a report")
     # Existence and dispatcher are evaluated together and answered with ONE
     # 404 (the Invariant #8 self-uniform shape): a row that is missing, belongs
@@ -1598,6 +1794,7 @@ async def run_pulled_chat_turn(
     idem: object,
     chain_depth: Optional[int] = None,
     isolated_session: bool = False,
+    person_conversation: bool = False,
 ):
     """``POST /chat`` on a pull pilot (#3127).
 
@@ -1618,7 +1815,17 @@ async def run_pulled_chat_turn(
     ``isolated_session`` (trinity-enterprise#752, a self-approved gated skill):
     the turn starts cold and its Claude id is not cached, so the session's next
     turn never resumes a context with the skill loaded.
+
+    trinity-enterprise#1837: an agent's key resolves to its owner, so a turn an
+    agent hands over for someone else would resume the owner's conversation
+    here. Every turn outside the agent's own conversation arrives
+    ``isolated_session``; ``person_conversation`` marks the one that continues
+    the caller's own chat session after all (a person's direct turn), with the
+    id sent only while it sits on that person's rows alone.
     """
+    person_conversation = bool(person_conversation and isolated_session)
+    if person_conversation:
+        isolated_session = False
     idem_done = False
     user_email = current_user.email or current_user.username
     # #4538: a pulled /chat ends through the terminal fan-out, so its caller
@@ -1632,7 +1839,13 @@ async def run_pulled_chat_turn(
             caller_wake_service.record_call_terms, name, task_execution_id, wake_terms)
     try:
         start_time = datetime.utcnow()
-        cached_uuid = None if isolated_session else db.get_chat_session_claude_id(session.id)
+        if isolated_session:
+            cached_uuid = None
+        elif person_conversation:
+            cached_uuid = await asyncio.to_thread(
+                chat_conversation.resume_id_for, name, session, current_user)
+        else:
+            cached_uuid = db.get_chat_session_claude_id(session.id)
         try:
             turn = await session_turn_service.run_resumable_turn(
                 agent_name=name,
@@ -1649,7 +1862,7 @@ async def run_pulled_chat_turn(
                 on_resume_failure=lambda: db.set_chat_session_claude_id(session.id, None),
                 execution_id=task_execution_id,
                 source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+                source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                 source_agent_name=x_source_agent,
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -1917,7 +2130,7 @@ def _inherited_channel_context(
                 parent_id,
             )
             return _NO_INHERITED_CONTEXT
-        if getattr(current_user, "connector_agent", None):
+        if connector_service.is_connector_principal(current_user):
             logger.info(
                 "[ent#265] channel-context inheritance refused: connector keys "
                 "are consumption-only (parent execution %s)",
@@ -2281,17 +2494,14 @@ async def finalize_self_task(
                         # #1332: mirror the activity DB state (cancelled stays cancelled)
                         # so the WS event and the persisted row never disagree.
                         "activity_state": activity_status.value,
-                        "action": "Background task completed",
                         "timestamp": utc_now_iso(),
+                        # trinity-enterprise#1856: a trigger. The answer, its
+                        # cost and its duration are read from the execution.
+                        # It names the row's trigger: an event without one
+                        # sends no id (`event_bus.thin_event`).
                         "details": {
                             "execution_id": execution_id,
-                            "chat_session_id": request.chat_session_id,
-                            "cost_usd": result.cost,
-                            "execution_time_ms": execution_time_ms,
-                            "response_preview": (result.response or "")[:200],
-                            "inject_result": request.inject_result,
-                            "result_injected": request.inject_result
-                            and request.chat_session_id is not None,
+                            "triggered_by": "self_task",
                         },
                     }
                 )
@@ -2433,7 +2643,7 @@ async def create_task_execution_and_activities(
         triggered_by=triggered_by,
         fields=TaskExecutionFields(
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -2490,13 +2700,11 @@ async def create_task_execution_and_activities(
                             "agent_name": name,
                             "activity_type": "self_task",
                             "activity_state": "started",
-                            "action": f"Background task: {request.message[:50]}...",
                             "timestamp": utc_now_iso(),
+                            # trinity-enterprise#1856: a trigger, never the prompt.
                             "details": {
                                 "execution_id": execution_id,
-                                "chat_session_id": request.chat_session_id,
-                                "message_preview": request.message[:100],
-                                "inject_result": request.inject_result,
+                                "triggered_by": "self_task",
                             },
                         }
                     )
@@ -2836,6 +3044,13 @@ def _map_task_failure(name, result, *, idem):
                        if isinstance(_eid, str) and _eid else result.error)
             raise ChatDispatchError(504, _detail, headers=code_headers)
         elif getattr(getattr(result, "error_code", None), "value", None) == (
+            TaskExecutionErrorCode.MODEL_SOURCE_REFUSED.value
+        ):
+            # trinity-enterprise#1597: same 400 as the /chat path.
+            raise ChatDispatchError(
+                400, model_source_provider.refusal_sentence(result.error or ""),
+                headers=code_headers)
+        elif getattr(getattr(result, "error_code", None), "value", None) == (
             TaskExecutionErrorCode.MODEL_UNSUPPORTED.value
         ):
             # #3012: same 400 as the /chat path — a refused model is not an
@@ -2958,7 +3173,7 @@ async def _dispatch_async(
         is_self_task=is_self_task,
         self_task_activity_id=self_task_activity_id,
         user_id=current_user.id,
-        user_email=current_user.email or current_user.username,
+        user_email=recorded_email(current_user),
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
@@ -3022,7 +3237,7 @@ async def _dispatch_async(
             collaboration_activity_id=collaboration_activity_id,
             x_source_agent=x_source_agent,
             user_id=current_user.id,
-            user_email=current_user.email or current_user.username,
+            user_email=recorded_email(current_user),
             subscription_id=subscription_id,
             is_self_task=is_self_task,
             self_task_activity_id=self_task_activity_id,
@@ -3196,7 +3411,7 @@ async def _dispatch_sync_immediate(
         message=request.message,
         triggered_by=triggered_by,
         source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-        source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+        source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
         source_agent_name=x_source_agent,
         source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
         source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -3292,7 +3507,7 @@ async def _dispatch_sync(
         is_self_task=is_self_task,
         self_task_activity_id=self_task_activity_id,
         user_id=current_user.id,
-        user_email=current_user.email or current_user.username,
+        user_email=recorded_email(current_user),
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
@@ -3397,7 +3612,7 @@ async def dispatch_parallel_task(
             request_text=gate_text,
             context_text=skill_gate_service.requester_context_text(
                 mcp_key_name=getattr(current_user, "mcp_key_name", None),
-                source_email=current_user.email or current_user.username),
+                source_email=recorded_email(current_user)),
             requester=skill_gate_service.requester_from_principal(
                 current_user, source_agent=x_source_agent,
                 # The platform-injected turn (#2392) first; the model-typed
@@ -3413,7 +3628,7 @@ async def dispatch_parallel_task(
                     timeout_seconds=request.timeout_seconds,
                     allowed_tools=request.allowed_tools,
                     source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                    source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+                    source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                     source_agent_name=x_source_agent,
                     source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                     source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -3422,6 +3637,7 @@ async def dispatch_parallel_task(
                     continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
                 ),
                 **skill_gate_service.frozen_replay(request.message, request.system_prompt),
+                **skill_gate_service.frozen_wake(request),
                 # ent#1105: a held request keeps the project it would have run for.
                 **skill_gate_service.frozen_project(
                     agent_name=name, principal=current_user,

@@ -62,7 +62,10 @@ OUTSIDER = "someone-elses-agent"
 def _principal(scope, agent=None, role="admin", username="owner"):
     return SimpleNamespace(id=1, username=username, email="o@example.com", role=role,
                            mcp_scope=scope, agent_name=agent, connector_agent=None,
-                           mcp_key_id="key-1" if scope else None)
+                           mcp_key_id="key-1" if scope else None,
+                           # where a real `User` records the capability the request
+                           # was admitted by (read by the Files tier, trinity-enterprise#1844)
+                           _capability_reach=set())
 
 
 def _request(path="/api/agents/x/skills", method="PUT"):

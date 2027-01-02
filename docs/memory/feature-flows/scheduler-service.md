@@ -473,17 +473,27 @@ v                                v                               v
 schedules.py:trigger_schedule    main.py:136                     TaskExecutionService
   -> httpx.post to scheduler       _trigger_handler()              execute_task()
                                    -> validate schedule
-                                   -> create_task(_execute_manual_trigger)
+                                   -> expected_updated_at (manual only, optional):
+                                      unreadable -> 400 invalid_expected_updated_at
+                                      another instant than schedule.updated_at
+                                        -> 409 schedule_changed_since_review (no lock, no row)
+                                      matched: reviewed_by_user_id (if any) is the row's person
+                                   -> lock, create the row from this schedule
+                                   -> create_task(_execute_manual_trigger, schedule_version=...)
                                    -> return immediately
 
                                    main.py:191
                                    _execute_manual_trigger()
                                      -> acquire lock
                                      -> _execute_schedule_with_lock(triggered_by="manual")
+                                       -> re-read; with a schedule_version that is no longer
+                                          schedule.updated_at: fail the row, send nothing
                                        -> POST /api/internal/execute-task
 ```
 
 **Endpoint**: `POST /api/schedules/{schedule_id}/trigger` (scheduler service port 8001)
+
+**The reviewed version.** The backend forwards `expected_updated_at` when the person sent the version they reviewed, and when a run that carries the caller on a schedule someone else created needs holding to the version it was rated on (see `scheduling.md` → Run now). On a run with more access than the schedule's own, the person rides `reviewed_by_user_id`, which `_trigger_handler` makes the row's `source_user_id` only after the version matched, answering `reviewed_version: true`; a scheduler that predates the comparison ignores the field, so the run is the schedule's own. Only a run that names a version is handed `schedule_version`, so the call into `_execute_schedule_with_lock` is unchanged for every other trigger. The comparison is `parse_scheduler_ts` (naive UTC) against `Schedule.updated_at`.
 
 **Response**:
 ```json
@@ -600,7 +610,11 @@ _execute_retry() fires:
     │    └─ git-sync freeze → skipped row (triggered_by="retry", reason), no dispatch
     │    (a retry of a manual / webhook run is not gated, as that run was not;
     │     neither branch moves next_run_at — a retry consumes no cron window)
-    ├─ Create new execution record (triggered_by="retry", attempt_number=N+1)
+    ├─ Create new execution record (triggered_by="retry", attempt_number=N+1),
+    │    copying the original's attribution (#1970). The backend rates a retry
+    │    that names a schedule as that schedule's own run, never as that person
+    │    (`turn_tier_service._rating_person`), so the message, model and tools
+    │    read when it was armed run with the schedule's access.
     └─ Call _call_backend_execute_task(deliver_to_workspace_email=schedule's, #3363)
          └─ on exception: FAILED only if the row is still `running`
             (CAS — a pull pilot may already have queued it, #2845)

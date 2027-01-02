@@ -395,7 +395,7 @@ def _start_turn(link, monkeypatch, *, session_token=None):
         m.setattr(pcs.db, "get_or_create_public_user_memory", lambda agent, email: {})
         m.setattr(pcs.db, "create_task_execution", _create_task_execution)
         m.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
-        m.setattr(pcs.memory_service, "recall", _recall)
+        m.setattr(pcs.memory_service, "recall_for_turn", _recall)
         m.setattr(pcs, "format_user_memory_block", lambda memory, retrieved=None: None)
         m.setattr(skill_gate_service, "gate_hold_on_write", lambda agent, message: {})
         # The background run is not part of this: only the row it would adopt.

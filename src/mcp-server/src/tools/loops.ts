@@ -27,6 +27,7 @@ import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { LoopStatus, McpAuthContext } from "../types.js";
 import { accessDenied, checkAgentEdge, resolveClient } from "../access.js";
 import type { DenyCallContext } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 export function createLoopTools(
   client: TrinityClient,
@@ -284,7 +285,7 @@ export function createLoopTools(
         } catch (error) {
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, agentName);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[run_agent_loop] error: ${msg}`);
           return JSON.stringify({ success: false, error: msg }, null, 2);

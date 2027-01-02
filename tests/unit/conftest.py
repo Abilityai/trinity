@@ -447,6 +447,28 @@ def _no_foreign_process_signals(request):
         )
 
 
+@pytest.fixture
+def no_orphan_sweep(monkeypatch):
+    """#5297: a test that drives a whole turn (claude_code, headless_executor,
+    gemini_runtime) reaches the real `kill_cgroup_orphans` when the turn ends.
+    Inside an agent container the sweep is live and targets every process the
+    session does not know, the sibling executions included. The signal guard
+    refuses those kills; this keeps such a test from attempting them at all,
+    by answering "not an agent container" on every loaded copy of the module
+    (the package and the flat import are two copies, #728 class)."""
+    # Patched through each bound function's own globals: a caller such as
+    # gemini_runtime may hold a function whose module copy has since been
+    # evicted from sys.modules, and only its __globals__ still reaches it.
+    seen = set()
+    for mod in list(sys.modules.values()):
+        fn = getattr(mod, "kill_cgroup_orphans", None)
+        g = getattr(fn, "__globals__", None)
+        if g is not None and id(g) not in seen and "is_agent_container" in g:
+            seen.add(id(g))
+            monkeypatch.setitem(g, "is_agent_container", lambda: False)
+    yield
+
+
 # ---------------------------------------------------------------------------
 # #4971: no unit test may reach the network. tests/network_guard.py refuses the
 # call inside the socket layer before any packet leaves (the code under test

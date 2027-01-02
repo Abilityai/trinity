@@ -33,6 +33,7 @@ helper, and the comment job's script under node against the helper's output.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -317,8 +318,13 @@ def test_the_verdict_job_runs_no_pr_code(wf):
             assert "cache" not in (s.get("with") or {})
 
     dl = [s for s in _steps(v) if _action(s) == "actions/download-artifact"]
-    assert len(dl) == 1
-    assert dl[0]["with"] == {"pattern": _PATTERN[wf], "path": "${{ runner.temp }}/untrusted"}
+    want = [{"pattern": _PATTERN[wf], "path": "${{ runner.temp }}/untrusted"}]
+    if _KIND[wf] == "unit":
+        # The `base` job's runs, each by its exact reported name, into its own directory.
+        for seed in _doc(wf)["env"]["NIGHTLY_SEEDS"].split():
+            name = f"nightly-base-seed-{seed}-${{{{ needs.base.outputs.sha256_{seed} }}}}"
+            want.append({"name": name, "path": f"${{{{ runner.temp }}}}/untrusted-base/{name}"})
+    assert [s["with"] for s in dl] == want
 
     runs = [s for s in _steps(v) if "nightly-leg-verdict.py" in str(s.get("run", ""))]
     assert len(runs) == 1
@@ -326,6 +332,10 @@ def test_the_verdict_job_runs_no_pr_code(wf):
     assert re.search(r"(^|\s)python -I scripts/ci/nightly-leg-verdict\.py", code), code
     assert f"--kind {_KIND[wf]}" in code
     assert '--matrix "$MATRIX"' in code
+    if _KIND[wf] == "unit":
+        assert '--base-artifacts "$RUNNER_TEMP/untrusted-base"' in code
+        assert '--base-digests "$BASE_DIGESTS"' in code
+        assert runs[0]["env"]["BASE_DIGESTS"] == "${{ toJSON(needs.base.outputs) }}"
     assert runs[0]["env"]["MATRIX"] == "${{ needs.discover.outputs.matrix }}"
     assert "${{" not in runs[0]["run"], "values reach the shell through env only"
 
@@ -805,8 +815,15 @@ def test_the_verdict_step_runs_as_written(tmp_path, wf):
     step = next(s for s in _steps(jobs["verdict"]) if "nightly-leg-verdict.py" in str(s.get("run", "")))
     kind = _KIND[wf]
     root = tmp_path / "rt" / "untrusted"
+    digests = {}
     if kind == "unit":
         legs = [_unit_leg(seed="1"), _unit_leg(seed="2"), _unit_leg(seed="3")]
+        digest = hashlib.sha256(_CLEAN.encode("utf-8")).hexdigest()
+        for seed in ("1", "2", "3"):
+            d = tmp_path / "rt" / "untrusted-base" / f"nightly-base-seed-{seed}-{digest}"
+            d.mkdir(parents=True)
+            (d / f"junit-base-{seed}.xml").write_text(_CLEAN, encoding="utf-8")
+            digests[f"sha256_{seed}"] = digest
     else:
         legs = [_int_leg(pr=1), _int_leg(pr=2, sha=_SHA2), _int_leg(pr=3)]
     _write_leg(root, kind, legs[0])
@@ -819,7 +836,7 @@ def test_the_verdict_step_runs_as_written(tmp_path, wf):
                head='<?xml version="1.0" encoding="attacker-unknown"?><testsuite/>')
     env = {"PATH": f"{_python_shim(tmp_path)}:/usr/bin:/bin", "HOME": str(tmp_path),
            "RUNNER_TEMP": str(tmp_path / "rt"), "MATRIX": json.dumps({"include": legs}),
-           "LC_ALL": "C.UTF-8"}
+           "BASE_DIGESTS": json.dumps(digests), "LC_ALL": "C.UTF-8"}
     proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=_REPO, env=env,
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr

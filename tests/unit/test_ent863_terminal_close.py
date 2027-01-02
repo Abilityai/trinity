@@ -105,7 +105,7 @@ class _Docker:
         self.end_result = end_result or {"exit_code": 0, "output": "ended", "timed_out": False}
 
     def container(self, *_a, **_k):
-        return SimpleNamespace(id="cid-1", name=f"agent-{AGENT}", status="running")
+        return SimpleNamespace(id="cid-1", name=f"agent-{AGENT}", status="running", attrs={})
 
     async def reload(self, _container):
         return None

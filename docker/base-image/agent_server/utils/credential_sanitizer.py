@@ -102,6 +102,9 @@ SECRET_VALUE_PATTERNS = [
     # second branch is the older alnum form, any length. FIRST in the list, so an
     # `sk-` that happens to sit in a key's random body cannot cut the key short.
     r'trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})',
+    # A token or a code of the MCP sign-in (trinity-enterprise#1752,
+    # the backend's `utils/sign_in_token.py`): the same secret part after the connection's id.
+    r'trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}',
     # One rule for the whole `sk-` family (#2208). Three prefix-specific patterns
     # meant every NEW variant shipped unredacted until someone noticed: the
     # generic `sk-[a-zA-Z0-9]{20,}` stops at the first hyphen, so an OpenAI
@@ -445,6 +448,25 @@ def _redact_kv_pairs(text: str) -> str:
 
 
 _secret_value_re = [re.compile(p) for p in SECRET_VALUE_PATTERNS]
+
+# trinity-enterprise#1597 (E11): a key shape this image does not know, supplied
+# by the platform in the container baseline (a comma-separated list of
+# prefixes). Read from the process env at import — before any `.env` mirror —
+# and validated, so a blank or one-letter prefix cannot redact ordinary text.
+EXTRA_SECRET_PREFIXES_ENV = "TRINITY_EXTRA_SECRET_PREFIXES"
+_EXTRA_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
+
+
+def _extra_prefix_patterns(raw: Optional[str]) -> List["re.Pattern[str]"]:
+    patterns = []
+    for prefix in (raw or "").split(","):
+        prefix = prefix.strip()
+        if _EXTRA_PREFIX_RE.fullmatch(prefix):
+            patterns.append(re.compile(re.escape(prefix) + r"[A-Za-z0-9_-]{16,}"))
+    return patterns
+
+
+_secret_value_re.extend(_extra_prefix_patterns(os.environ.get(EXTRA_SECRET_PREFIXES_ENV)))
 
 # trinity-enterprise#165: a key that output colouring split. `grep
 # --color=always trinity_mcp` prints `trinity_mcp\x1b[m_<rest of the key>`: the

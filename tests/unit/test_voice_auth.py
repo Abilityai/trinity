@@ -192,6 +192,8 @@ _STUBBED_MODULE_NAMES = [
     "services.template_service",
     "services.platform_audit_service",
 ]
+import routers.auth  # noqa: E402,F401
+
 _voice_auth_pre_stub = {name: sys.modules.get(name) for name in _STUBBED_MODULE_NAMES}
 _voice_auth_pkg = sys.modules.get("services")
 _voice_auth_missing = object()

@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,20 @@ def mods():
         mp.setitem(sys.modules, "file_path_policy", _load("file_path_policy", _HOOKS / "file_path_policy.py"))
         mp.setitem(sys.modules, "command_allow_list", acl)
         yield _load("_turn_tier_guard_1637", _HOOKS / "turn-tier-guard.py"), lib, acl
+
+
+@pytest.fixture(autouse=True)
+def _no_restart_wait(mods, tmp_path, monkeypatch):
+    """trinity#5173: a backend that does not answer is asked again for up to a
+    minute, and an owner's answer leaves a note under /logs. Here the waits are
+    short, they count from each test's own start, and notes go to the test's
+    temp dir (test_5173_guard_backend_restart.py drives the waits and notes)."""
+    guard = mods[0]
+    monkeypatch.setattr(guard, "NOTE_DIR", str(tmp_path / "turn-tier"))
+    monkeypatch.setattr(guard, "WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(guard, "WAIT_WITH_NOTE_SECONDS", 0.1)
+    monkeypatch.setattr(guard, "RETRY_PAUSE_SECONDS", 0.05)
+    monkeypatch.setattr(guard, "STARTED_AT", time.monotonic())
 
 
 @pytest.fixture
@@ -412,6 +427,7 @@ def _older_list(w, entries):
     ("node_modules/.bin/tsx", "node_modules/.bin/tsx tools/app.ts q"),
     ("/usr/bin/Rscript", "/usr/bin/Rscript tools/app.R q"),
     ("/usr/bin/java", "/usr/bin/java tools/App.java q"),
+    ("node_modules/.bin/vite-node", "node_modules/.bin/vite-node tools/app.ts q"),
     ("/usr/local/bin/deno", "deno tools/app.ts q"),                 # the bare name
 ])
 def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(world, monkeypatch, capsys,
@@ -420,6 +436,22 @@ def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(worl
     code, said, _ = bash(world, monkeypatch, capsys, line, rev=rev)
     assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
     assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+@pytest.mark.parametrize("script", ["node_modules/.bin/tsx", "node_modules/tsx/dist/cli.mjs"])
+def test_the_guard_runs_none_of_them_as_the_script_node_runs(world, monkeypatch, capsys, script):
+    rev = _older_list(world, [{"program": "/usr/local/bin/node", "script": script, "options": []}, PLAIN])
+    code, said, _ = bash(world, monkeypatch, capsys, f"/usr/local/bin/node {script} tools/app.ts", rev=rev)
+    assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
+    assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+def test_a_list_written_before_keeps_an_owners_script_named_like_a_launcher(world):
+    own = [{"program": "/bin/bash", "script": f"jobs/{name}", "options": []} for name in ("watch", "script", "time")]
+    own.append({"program": "/usr/bin/python3", "script": "jobs/screen", "options": []})
+    _older_list(world, own + [PLAIN])
+    held = world.acl.load(world.list_path, world.home)
+    assert held["entries"] == own + [PLAIN] and held["skipped"] == 0
 
 
 def test_the_guard_runs_no_link_that_leads_to_one_of_them(world, monkeypatch, capsys):
