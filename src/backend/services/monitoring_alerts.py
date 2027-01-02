@@ -312,6 +312,31 @@ class MonitoringAlertService:
         await self._broadcast_alert(notification)
         return notification.id
 
+    @staticmethod
+    def _last_alerted_restart_count(agent_name: str) -> int:
+        """The highest restart count already alerted for this agent (0 when none or unreadable)."""
+        try:
+            recent = db.list_agent_notifications(agent_name, limit=50) or []
+        except Exception:  # noqa: BLE001 - a read failure must not silence a first alert
+            return 0
+        seen = 0
+        for n in recent:
+            meta = getattr(n, "metadata", None)
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except ValueError:
+                    meta = None
+            if not isinstance(meta, dict) or "restart_count" not in meta:
+                continue
+            if not str(getattr(n, "title", "")).endswith("restarting frequently"):
+                continue
+            try:
+                seen = max(seen, int(meta["restart_count"]))
+            except (TypeError, ValueError):
+                continue
+        return seen
+
     async def alert_high_restart_count(
         self,
         agent_name: str,
@@ -321,6 +346,13 @@ class MonitoringAlertService:
         condition = "high_restarts"
 
         if db.is_in_alert_cooldown(agent_name, condition, self.config.unhealthy_cooldown):
+            return None
+
+        # Docker's RestartCount only ever grows for the life of a container, so a count
+        # that has crossed the threshold stays there. Alert when it has grown since the
+        # last "restarting frequently" alert for this agent, not every cooldown: the same
+        # count re-raised every 10 minutes is one restart reported dozens of times.
+        if restart_count <= self._last_alerted_restart_count(agent_name):
             return None
 
         notification = db.create_notification(
