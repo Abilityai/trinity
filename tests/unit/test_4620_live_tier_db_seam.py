@@ -13,8 +13,7 @@ Two things are pinned here:
 * the static part: outside the unit tier, a test module that names both
   ``sqlite3`` and the stack's database file is on a reviewed list or fails;
 * the behaviour: the script the seam runs in the backend container is run
-  here against a real database, on SQLite always and on PostgreSQL when
-  ``TEST_POSTGRES_URL`` is set (``schema-parity.yml``'s PostgreSQL tier).
+  here against the harness's PostgreSQL database.
 """
 from __future__ import annotations
 
@@ -47,7 +46,6 @@ _SKIPS_ON_POSTGRES = (
 #: Reviewed: these name both words and do not open the stack's database.
 #: Paths are relative to ``tests/``.
 NOT_THE_STACK_DATABASE = {
-    "db_harness.py": "the unit-tier harness; it builds its own throwaway SQLite file",
     "integration/test_fail_queued_for_agent.py":
         "opens a SQLite file it creates in a temp directory, never the stack's",
     "scheduler_tests/test_pg_adapter.py":

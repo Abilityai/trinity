@@ -12,8 +12,9 @@ the same trace. Now the second kind is stamped `disposition_reason =
 'outcome_unknown'` in the same compare-and-set that ends it, and the audit row
 says so. Existing rows are never rewritten.
 
-Harness: the real per-process SQLite the unit conftest pins; rows are seeded
-under agent names unique to this file and every assertion filters to them.
+Harness: a fresh PostgreSQL schema per test (`db_harness.db_backend`); rows
+are seeded under agent names unique to this file and every assertion filters
+to them.
 """
 from __future__ import annotations
 
@@ -31,11 +32,13 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def real_db():
+def real_db(db_backend):
     from database import db as real
     return real
 
@@ -156,7 +159,7 @@ class TestTheAuditTrailSaysSo:
         assert "outcome_unknown" not in by_id[held]["details"]
 
 
-# The #3247 sink harness (real SQLite, audit/broadcast/wakes recorded) — reused
+# The #3247 sink harness (real database, audit/broadcast/wakes recorded) — reused
 # so the replace path is driven through `ask_service.raise_ask`, the way an
 # agent reaches it, not only through the db writer.
 from unit.test_3247_replace_ask import _Rejected, _body, _raise, ask  # noqa: E402,F401

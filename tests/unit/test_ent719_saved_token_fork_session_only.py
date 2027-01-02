@@ -34,9 +34,16 @@ from fastapi.testclient import TestClient
 
 import routers.agents as agents_router
 import services.agent_service.crud as crud
+from db_harness import db_backend  # noqa: F401
 from models import User
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_db(db_backend):
+    """The create path reads settings and ownership rows from the harness database."""
+    yield
 
 SAVED = "ghp_saved_personal_s14"
 FORM = "ghp_form_token_s14"

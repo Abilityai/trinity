@@ -45,7 +45,7 @@ os.environ.setdefault("REDIS_URL", "redis://test:test@redis:6379")
 os.environ.setdefault("REDIS_PASSWORD", "test")
 os.environ.setdefault("REDIS_BACKEND_PASSWORD", "test")
 
-from db_harness import run as _hrun, scalar as _scalar, sqlite_only_backend  # noqa: E402,F401
+from db_harness import run as _hrun, scalar as _scalar, db_backend  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -77,7 +77,7 @@ SID = "sch-4892"
 
 
 @pytest.fixture
-def shared_db(sqlite_only_backend, tmp_path):
+def shared_db(db_backend, tmp_path):
     for mod in ("db.connection", "db.schedules", "database", "services.cleanup_service"):
         sys.modules.pop(mod, None)
     _hrun(

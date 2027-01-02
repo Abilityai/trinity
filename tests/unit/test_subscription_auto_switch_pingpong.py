@@ -16,7 +16,6 @@ first-match pick into the service layer; the db-level FILTER is what #444 pins).
 
 from __future__ import annotations
 
-import sqlite3
 import re
 import sys
 import uuid
@@ -25,6 +24,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from db_harness import db_backend, run  # noqa: F401
 
 # Make src/backend importable and evict any shadow `utils` package that the
 # parent tests/ directory would otherwise resolve to (mirrors test_backlog.py).
@@ -45,107 +45,27 @@ sys.path.insert(0, _BACKEND_STR)
 
 
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    """Provision a fresh SQLite DB with the tables SUB-003 touches.
-
-    Only columns read/written by SubscriptionOperations are created — this keeps
-    the test isolated from schema drift elsewhere.
-    """
-    db_path = tmp_path / "trinity.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-
-    cur.execute(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            email TEXT,
-            role TEXT NOT NULL DEFAULT 'user',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE subscription_credentials (
-            id TEXT PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL,
-            encrypted_credentials TEXT NOT NULL,
-            subscription_type TEXT,
-            rate_limit_tier TEXT,
-            owner_id INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE agent_ownership (
-            agent_name TEXT PRIMARY KEY,
-            owner_id INTEGER,
-            subscription_id TEXT,
-            deleted_at TEXT  -- #834: read paths filter `WHERE deleted_at IS NULL`
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE subscription_rate_limit_events (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT NOT NULL,
-            subscription_id TEXT NOT NULL,
-            error_message TEXT,
-            failure_kind TEXT,
-            occurred_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        "CREATE INDEX idx_rate_limit_agent_sub "
-        "ON subscription_rate_limit_events(agent_name, subscription_id, occurred_at DESC)"
-    )
-    cur.execute(
-        "CREATE INDEX idx_rate_limit_sub "
-        "ON subscription_rate_limit_events(subscription_id, occurred_at DESC)"
-    )
-
-    # Seed: 1 user, 2 subscriptions, 1 agent assigned to sub-A
+def tmp_db(db_backend):
+    """A fresh schema seeded with 1 user, 2 subscriptions, 1 agent on sub-A."""
     now = datetime.utcnow().isoformat()
-    cur.execute(
+    run(
         "INSERT INTO users (id, username, email, role, created_at, updated_at) "
-        "VALUES (1, 'tester', 'tester@example.com', 'admin', ?, ?)",
-        (now, now),
+        "VALUES (1, 'tester', 'tester@example.com', 'admin', :n, :n)",
+        n=now,
     )
-    cur.execute(
-        "INSERT INTO subscription_credentials "
-        "(id, name, encrypted_credentials, owner_id, created_at, updated_at) "
-        "VALUES ('sub-a', 'sub-A', 'enc-a', 1, ?, ?)",
-        (now, now),
+    for sid, name, enc in (("sub-a", "sub-A", "enc-a"), ("sub-b", "sub-B", "enc-b")):
+        run(
+            "INSERT INTO subscription_credentials "
+            "(id, name, encrypted_credentials, owner_id, created_at, updated_at) "
+            "VALUES (:sid, :name, :enc, 1, :n, :n)",
+            sid=sid, name=name, enc=enc, n=now,
+        )
+    run(
+        "INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, created_at) "
+        "VALUES ('agent-x', 1, 'sub-a', :n)",
+        n=now,
     )
-    cur.execute(
-        "INSERT INTO subscription_credentials "
-        "(id, name, encrypted_credentials, owner_id, created_at, updated_at) "
-        "VALUES ('sub-b', 'sub-B', 'enc-b', 1, ?, ?)",
-        (now, now),
-    )
-    cur.execute(
-        "INSERT INTO agent_ownership (agent_name, owner_id, subscription_id) "
-        "VALUES ('agent-x', 1, 'sub-a')"
-    )
-    conn.commit()
-    conn.close()
-
-    # Force re-import so the module-level DB_PATH picks up our env var.
-    for mod in ("db.connection", "db.subscriptions"):
-        sys.modules.pop(mod, None)
-
-    yield db_path
+    yield
 
 
 @pytest.fixture
@@ -256,27 +176,14 @@ class TestRateLimitAging:
         429s, would have made these window-aging tests assert against a row
         shape the platform does not produce.
         """
-        import sqlite3
         import uuid as _uuid
 
-        conn = sqlite3.connect(str(tmp_db_path))
-        try:
-            conn.execute(
-                "INSERT INTO subscription_rate_limit_events "
-                "(id, agent_name, subscription_id, error_message, failure_kind, occurred_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    str(_uuid.uuid4()),
-                    "agent-x",
-                    subscription_id,
-                    "429",
-                    failure_kind,
-                    occurred_at,
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        run(
+            "INSERT INTO subscription_rate_limit_events "
+            "(id, agent_name, subscription_id, error_message, failure_kind, occurred_at) "
+            "VALUES (:id, 'agent-x', :sid, '429', :fk, :at)",
+            id=str(_uuid.uuid4()), sid=subscription_id, fk=failure_kind, at=occurred_at,
+        )
 
     def test_event_3h_ago_does_not_rate_limit(self, sub_ops, tmp_db):
         """Event occurred 3h ago → outside the 2h window → not rate-limited.

@@ -23,15 +23,13 @@ from __future__ import annotations
 
 import logging
 import os
-import tempfile
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
+
 os.environ.setdefault("REDIS_URL", "redis://u:p@localhost:6379")
 os.environ.setdefault("SECRET_KEY", "test-secret")
-os.environ.setdefault(
-    "TRINITY_DB_PATH", os.path.join(tempfile.gettempdir(), "trinity_1968_test.db")
-)
 
 pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
@@ -104,8 +102,12 @@ def test_a_busy_schedule_is_not_reported_as_a_failure(monkeypatch):
     )
 
 
-def test_the_busy_case_is_not_logged_as_an_error(monkeypatch, caplog):
-    """ERROR is for faults an operator should act on; a held lock is not one."""
+def test_the_busy_case_is_not_logged_as_an_error(db_backend, monkeypatch, caplog):
+    """ERROR is for faults an operator should act on; a held lock is not one.
+
+    ``db_backend`` gives the audit write on the trigger path a real
+    ``audit_log`` table, so an ERROR seen here comes from the webhook path.
+    """
     client = _client_returning(monkeypatch, _ALREADY_RUNNING)
     with caplog.at_level(logging.INFO, logger=webhooks.logger.name):
         client.post(f"/api/webhooks/{_TOKEN}")

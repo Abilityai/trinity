@@ -17,8 +17,8 @@ A cursor walk orders differently (a row that ended within the walk's margin
 sorts with the pending ones — `test_ent815_queue_walk.py::test_k9`), which is
 why the UI only ever walks `status=pending`.
 
-Harness: the real router in a small FastAPI app over a fresh SQLite file per
-test (the trinity-enterprise#815 harness).
+Harness: the real router in a small FastAPI app over a fresh harness database
+per test (the trinity-enterprise#815 harness).
 
 Related flow: docs/memory/feature-flows/operating-room.md
 """
@@ -39,6 +39,8 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 AGENT = "order-3302"
@@ -54,27 +56,9 @@ def _ago(seconds):
 
 
 @pytest.fixture()
-def qdb(tmp_path):
-    import sqlite3
-    import db.connection as conn_mod
-    from db.schema import init_schema
-    db_file = tmp_path / f"order-{uuid.uuid4().hex[:8]}.db"
-    old_env, old_path = os.environ.get("TRINITY_DB_PATH"), conn_mod.DB_PATH
-    os.environ["TRINITY_DB_PATH"] = str(db_file)
-    conn_mod.DB_PATH = str(db_file)
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-    try:
-        from database import db
-        yield db
-    finally:
-        if old_env is None:
-            os.environ.pop("TRINITY_DB_PATH", None)
-        else:
-            os.environ["TRINITY_DB_PATH"] = old_env
-        conn_mod.DB_PATH = old_path
+def qdb(db_backend):
+    from database import db
+    yield db
 
 
 _PRINCIPAL = {"user": None}

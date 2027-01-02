@@ -37,6 +37,8 @@ _BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from db_harness import db_backend  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 DEFAULT = "claude-sonnet-4-6"
@@ -46,21 +48,13 @@ SECRET = "sk-test-4442-do-not-log"
 
 
 # --------------------------------------------------------------------------- #
-# A real (tmp) database: the column the resolver reads
+# A real database: the column the resolver reads
 # --------------------------------------------------------------------------- #
 @pytest.fixture()
-def ops(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-4442.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    from db.tables import metadata, agent_ownership
-    metadata.create_all(get_engine(), tables=[agent_ownership])
-    from sqlalchemy import insert
-    with get_engine().begin() as conn:
-        for name in ("blank", "env-only", "template-only", "preset", "codex", "nothing", "stopped"):
-            conn.execute(insert(agent_ownership).values(agent_name=name, owner_id=1))
+def ops(db_backend):
+    from db_harness import seed_agent
+    for name in ("blank", "env-only", "template-only", "preset", "codex", "nothing", "stopped"):
+        seed_agent(name, owner_id=1)
     from db.agents import AgentOperations
     return AgentOperations.__new__(AgentOperations)
 

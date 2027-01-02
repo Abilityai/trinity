@@ -35,7 +35,7 @@ from services import system_service
 
 pytestmark = pytest.mark.unit
 
-sqlite_only_backend = db_harness.sqlite_only_backend
+db_backend = db_harness.db_backend
 
 # Non-ambient values: neither is a default anything could produce by accident.
 ORIGINAL_PROMPT = "ORIGINAL-4025 prompt the instance already had"
@@ -83,7 +83,7 @@ class _Seams:
 
 
 @pytest.fixture
-def install(sqlite_only_backend, monkeypatch):
+def install(db_backend, monkeypatch):
     # Own the lazily imported modules so a sibling's sys.modules stub cannot
     # reach create mode's call-time imports.
     monkeypatch.setitem(sys.modules, "routers.agents", agents_router)

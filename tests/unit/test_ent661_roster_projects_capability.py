@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from unit.test_2128_workspace_rooms_capability import (  # noqa: F401 — fixtures
-    _install, _pin_container_state, _seed, entitlements, roster_db,
+    _install, _pin_container_state, _seed, db_backend, entitlements, roster_db,
 )
 
 pytestmark = pytest.mark.unit

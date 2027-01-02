@@ -19,32 +19,13 @@ Pinned here:
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture()
-def rooms_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-budgets.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def rooms_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m,
-        agent_ownership,
-        schedule_executions,   # get_room sums room spend through it
-        system_settings,
-        users,
-    )
-    m.create_all(
-        get_engine(),
-        tables=[agent_ownership, users, system_settings, schedule_executions],
-    )
-
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("enterprise_rooms", "enterprise_room_participants", "enterprise_room_messages",
-                         "room_gate_holds")   # trinity#3402: an agent's room read leaves out its holds
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -54,7 +35,7 @@ def rooms_db(tmp_path, monkeypatch):
         for name in ("agent-a", "agent-b"):
             conn.execute(insert(agent_ownership).values(
                 agent_name=name, owner_id=1, created_at="t"))
-    yield str(db_file)
+    yield
 
 
 @pytest.fixture()

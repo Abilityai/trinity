@@ -15,6 +15,7 @@ same way, so the Workspace never says the team was told when it cannot know.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 from unit.test_2128_workspace_rooms_capability import (  # noqa: F401 — fixtures
     _install, _pin_container_state, _seed, entitlements, roster_db,

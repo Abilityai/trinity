@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -236,25 +237,7 @@ class TestShape:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def sdb(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-465.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from sqlalchemy import delete
-    from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_schedules, schedule_executions, agent_reminders,
-        enterprise_portal_messages, workspace_suggestion_feedback,
-    )
-    tables = [agent_schedules, schedule_executions, agent_reminders,
-              enterprise_portal_messages, workspace_suggestion_feedback]
-    m.create_all(get_engine(), tables=tables)
-    with get_engine().begin() as conn:  # idempotent on a shared PG tier
-        for t in tables:
-            col = t.c.agent_name
-            conn.execute(delete(t).where(col.in_([AGENT, "borealis"])))
+def sdb(db_backend):
     from client_portal.suggestions import db as sdb_mod
     return sdb_mod
 
@@ -262,6 +245,12 @@ def sdb(tmp_path, monkeypatch):
 def _insert(table, **values):
     from sqlalchemy import insert
     from db.engine import get_engine
+    # NOT NULL columns these tests do not care about.
+    required = {
+        "schedule_executions": {"message": "m", "triggered_by": "manual"},
+        "agent_schedules": {"owner_id": 1},
+    }.get(table.name, {})
+    values = {**required, **values}
     with get_engine().begin() as conn:
         conn.execute(insert(table).values(**values))
 

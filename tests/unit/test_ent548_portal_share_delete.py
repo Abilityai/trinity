@@ -33,33 +33,18 @@ the table carries `agent_name` and is registered too.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def shares_db(tmp_path, monkeypatch):
-    """Real SQLite over the four tables these tests touch, seeded idempotently.
-
-    Idempotent because `get_engine()` honours `DATABASE_URL` and the PostgreSQL
-    tier points every test at ONE shared database (the #2242 lesson from
-    `test_ent308_inbox_dir_collision.py`) — an `insert(...).values(id=1)` there
-    is a setup error, not a test failure.
-    """
-    db_file = tmp_path / "trinity-548.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def shares_db(db_backend):
+    """A fresh harness database, seeded over the tables these tests touch."""
     from db.engine import get_engine
     from db.tables import (
-        metadata as m, agent_sharing, agent_ownership, users, system_settings,
-        agent_shared_files, portal_file_dismissals,
+        agent_sharing, agent_ownership, users, agent_shared_files, portal_file_dismissals,
     )
-    m.create_all(get_engine(), tables=[
-        agent_sharing, agent_ownership, users, system_settings,
-        agent_shared_files, portal_file_dismissals,
-    ])
 
     from sqlalchemy import delete, insert, select
 

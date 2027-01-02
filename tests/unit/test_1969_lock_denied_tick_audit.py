@@ -39,6 +39,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -289,65 +290,28 @@ def test_max_instances_path_does_not_go_through_execute_schedule():
     )
 
 
-def test_denied_tick_lands_a_real_skipped_row(tmp_path):
-    """End-to-end against a real SQLite DB, not the `_Recorder` stub.
+def test_denied_tick_lands_a_real_skipped_row(db_backend):
+    """End-to-end against the real schema, not the `_Recorder` stub.
 
     Every assertion above proves the branch *calls* the helper. This one
     proves a row an operator can actually see turns up — the thing the issue
     reports missing. A wiring test alone would still pass if the write path
     were broken downstream.
     """
-    import sqlite3
-
     import src.scheduler.database as scheduler_database
+    from unit.test_1968_trigger_execution_id import _executions, _seed_db
 
-    db_path = tmp_path / "t.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY, agent_name TEXT, name TEXT, cron_expression TEXT,
-            message TEXT, enabled INTEGER, timezone TEXT, description TEXT,
-            owner_id INTEGER, created_at TEXT, updated_at TEXT,
-            last_run_at TEXT, next_run_at TEXT, deleted_at TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY, schedule_id TEXT, agent_name TEXT, status TEXT,
-            started_at TEXT, completed_at TEXT, duration_ms INTEGER, message TEXT,
-            response TEXT, error TEXT, triggered_by TEXT,
-            subscription_id TEXT  -- #4085: snapshotted on every insert
-        )
-        """
-    )
-    conn.execute(
-        # #4085: create_execution snapshots the agent's subscription from here.
-        "CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, "
-        "subscription_id TEXT, deleted_at TEXT)"
-    )
-    conn.execute(
-        "INSERT INTO agent_schedules VALUES ('sch-1','a1','nightly','0 3 * * *',"
-        "'do the thing',1,'UTC',NULL,1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',"
-        "NULL,NULL,NULL)"
-    )
-    conn.commit()
-    conn.close()
+    _seed_db()
 
     service = _service_module().SchedulerService(
-        database=scheduler_database.SchedulerDatabase(str(db_path)),
+        database=scheduler_database.SchedulerDatabase(),
         lock_manager=_FakeLockManager(grant=False),
         redis_url="redis://test:test@redis:6379",
     )
 
     asyncio.run(service._execute_schedule("sch-1"))
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    rows = [dict(r) for r in conn.execute("SELECT * FROM schedule_executions")]
-    conn.close()
+    rows = _executions()
 
     assert len(rows) == 1, "the suppressed tick produced no visible row"
     row = rows[0]

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -47,6 +46,7 @@ from unit.test_1968_trigger_execution_id import (  # noqa: E402
     _seed_db,
     _service_module,
 )
+from db_harness import db_backend  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -89,10 +89,9 @@ def _backend(monkeypatch, answer):
 
 
 @pytest.fixture
-def world(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    db = _database_module().SchedulerDatabase(str(db_path))
+def world(db_backend):
+    _seed_db()
+    db = _database_module().SchedulerDatabase()
     db.get_autonomy_enabled = lambda _n: True
     db.sync_freeze_reason = lambda _n: None
     service = _service_module().SchedulerService(
@@ -111,7 +110,7 @@ def world(tmp_path):
         dispatched.append(execution.id)
 
     service._dispatch_and_record_outcome = _dispatch
-    return service, db_path, dispatched
+    return service, None, dispatched
 
 
 def _fire(service, triggered_by="schedule", execution=None):
@@ -120,14 +119,14 @@ def _fire(service, triggered_by="schedule", execution=None):
 
 
 def test_a_cron_fire_for_a_stopped_agent_is_skipped_with_the_reason(world, monkeypatch):
-    service, db_path, dispatched = world
+    service, _, dispatched = world
     asked = _backend(monkeypatch, _Answer(body={"state": "stopped", "detail": STOPPED_SENTENCE}))
 
     _fire(service)
 
     assert asked and asked[0].endswith("/api/internal/agents/a1/run-state")
     assert dispatched == [], "a stopped agent's fire was dispatched"
-    rows = _executions(db_path)
+    rows = _executions()
     assert len(rows) == 1
     assert rows[0]["status"] == "skipped"
     assert rows[0]["error"] == STOPPED_SENTENCE
@@ -149,18 +148,18 @@ def test_a_cron_fire_for_a_stopped_agent_is_skipped_with_the_reason(world, monke
     ids=["starting", "running", "unknown", "500", "malformed", "not-a-dict", "unreachable"],
 )
 def test_anything_but_stopped_fires(world, monkeypatch, answer):
-    service, db_path, dispatched = world
+    service, _, dispatched = world
     _backend(monkeypatch, answer)
 
     _fire(service)
 
     assert len(dispatched) == 1
-    assert [r["status"] for r in _executions(db_path)] == ["running"]
+    assert [r["status"] for r in _executions()] == ["running"]
 
 
 def test_a_manual_trigger_is_not_asked(world, monkeypatch):
     """The backend router refused a stopped agent before this run existed."""
-    service, db_path, dispatched = world
+    service, _, dispatched = world
     asked = _backend(monkeypatch, _Answer(body={"state": "stopped", "detail": STOPPED_SENTENCE}))
     pre = service.db.create_execution(
         schedule_id="sch-1", agent_name="a1", message="m", triggered_by="manual")

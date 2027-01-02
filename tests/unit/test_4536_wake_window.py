@@ -222,7 +222,12 @@ def test_an_ending_after_the_wake_terminal_wakes_before_the_holder_returns(world
     assert late in world.wakes[1]["message"]
 
 
-def test_a_sweep_that_ended_before_the_claim_is_one_wake(world):
+def test_a_sweep_that_ended_before_the_claim_is_one_wake(world, monkeypatch):
+    # 299 hook calls on PostgreSQL can take longer than the 15 s fold skew, and
+    # a row reached after that is parked (#4733). This test is about the claim
+    # boundary, so the skew is widened out of its way.
+    monkeypatch.setattr(_WAKE, "FOLD_SKEW_SECONDS", 3600)
+
     async def scenario():
         world.gate["event"] = asyncio.Event()
         rows = [_callee_run() for _ in range(300)]

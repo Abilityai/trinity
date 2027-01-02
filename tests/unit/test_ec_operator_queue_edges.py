@@ -48,6 +48,7 @@ while _BACKEND in sys.path:
     sys.path.remove(_BACKEND)
 sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
 import services.operator_queue_service as oqs  # noqa: E402
 from services.operator_queue_choices import (  # noqa: E402
     OPTIONS_DROPPED_MARKER,
@@ -69,12 +70,8 @@ _seq = count()
 
 
 @pytest.fixture
-def real_db():
-    """The unit conftest pins TRINITY_DB_PATH to a per-process temp file; refuse
-    to run if DATABASE_URL would redirect writes anywhere else."""
-    from db.engine import resolve_database_url
-    url = resolve_database_url()
-    assert url.startswith("sqlite:///") and "trinity-unit-tests" in url, url
+def real_db(db_backend):  # noqa: F811
+    """The real db facade on this process's test database."""
     from database import db
     return db
 

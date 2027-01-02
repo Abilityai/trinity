@@ -10,7 +10,7 @@ Under test:
   in the caller's own uploads to this agent, with size and type from there; a
   failed upload keeps its name and reason; a name not in the uploads is recorded
   as failed, never trusted; duplicates collapse; nothing attached → None;
-* the user row stores the JSON (real writer, real SQLite), and the history route
+* the user row stores the JSON (real writer, real PostgreSQL), and the history route
   returns it as a list on that message — the reload path;
 * the streaming route resolves the request's attachments and hands them to the
   turn, so the row the turn writes carries them.
@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -148,14 +149,7 @@ def test_decode_tolerates_whatever_the_column_holds(raw, expected):
 # --- persistence + the reload path --------------------------------------------
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-3265.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    from db.tables import metadata, enterprise_portal_messages, enterprise_portal_sessions
-    metadata.create_all(get_engine(), tables=[enterprise_portal_messages, enterprise_portal_sessions])
+def portal_db(db_backend):
     from client_portal import db as pdb
     from utils.helpers import utc_now_iso
     pdb.create_portal_session(THREAD, AGENT, CLIENT, utc_now_iso())

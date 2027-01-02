@@ -32,7 +32,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import sqlite3
 import sys
 import types
 import uuid
@@ -42,6 +41,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from db_harness import db_backend, run  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -562,43 +562,18 @@ class TestConstants:
 # =============================================================================
 
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "trinity.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-    conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-    cur.execute(
-        "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
-        "email TEXT, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    cur.execute(
-        "CREATE TABLE subscription_credentials (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, "
-        "encrypted_credentials TEXT NOT NULL, subscription_type TEXT, rate_limit_tier TEXT, "
-        "owner_id INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    cur.execute(
-        "CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, owner_id INTEGER, "
-        "subscription_id TEXT, deleted_at TEXT, use_platform_api_key INTEGER DEFAULT 1)"
-    )
-    cur.execute(
-        "CREATE TABLE subscription_rate_limit_events (id TEXT PRIMARY KEY, agent_name TEXT NOT NULL, "
-        "subscription_id TEXT NOT NULL, error_message TEXT, failure_kind TEXT, occurred_at TEXT NOT NULL)"
-    )
+def tmp_db(db_backend):
     now = _iso(datetime.now(timezone.utc))
-    cur.execute("INSERT INTO users (id, username, email, role, created_at, updated_at) "
-                "VALUES (1, 'tester', 'tester@example.com', 'admin', ?, ?)", (now, now))
+    run("INSERT INTO users (id, username, email, role, created_at, updated_at) "
+        "VALUES (1, 'tester', 'tester@example.com', 'admin', :n, :n)", n=now)
     for sid, name in (("sub-a", "sub-A"), ("sub-b", "sub-B"), ("sub-c", "sub-C"), ("sub-d", "sub-D")):
-        cur.execute("INSERT INTO subscription_credentials (id, name, encrypted_credentials, owner_id, created_at, updated_at) "
-                    "VALUES (?, ?, 'enc', 1, ?, ?)", (sid, name, now, now))
+        run("INSERT INTO subscription_credentials (id, name, encrypted_credentials, owner_id, created_at, updated_at) "
+            "VALUES (:sid, :name, 'enc', 1, :n, :n)", sid=sid, name=name, n=now)
     # agent-x on sub-a; two agents on sub-c; sub-b and sub-d unused
-    cur.execute("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id) VALUES ('agent-x', 1, 'sub-a')")
-    cur.execute("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id) VALUES ('agent-y', 1, 'sub-c')")
-    cur.execute("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id) VALUES ('agent-z', 1, 'sub-c')")
-    conn.commit()
-    conn.close()
-    for mod in ("db.connection", "db.subscriptions"):
-        monkeypatch.delitem(sys.modules, mod, raising=False)
-    yield db_path
+    for agent, sid in (("agent-x", "sub-a"), ("agent-y", "sub-c"), ("agent-z", "sub-c")):
+        run("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, created_at) "
+            "VALUES (:a, 1, :sid, :n)", a=agent, sid=sid, n=now)
+    yield
 
 
 @pytest.fixture
@@ -607,16 +582,13 @@ def sub_ops(tmp_db):
     return SubscriptionOperations(encryption_service=MagicMock())
 
 
-def _event(db_path, subscription_id, *, failure_kind="rate_limit", minutes_ago=30):
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
+def _event(_db, subscription_id, *, failure_kind="rate_limit", minutes_ago=30):
+    run(
         "INSERT INTO subscription_rate_limit_events (id, agent_name, subscription_id, error_message, failure_kind, occurred_at) "
-        "VALUES (?, 'agent-x', ?, '', ?, ?)",
-        (uuid.uuid4().hex, subscription_id, failure_kind,
-         _iso(datetime.now(timezone.utc) - timedelta(minutes=minutes_ago))),
+        "VALUES (:id, 'agent-x', :sid, '', :fk, :at)",
+        id=uuid.uuid4().hex, sid=subscription_id, fk=failure_kind,
+        at=_iso(datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)),
     )
-    conn.commit()
-    conn.close()
 
 
 class TestDbListing:

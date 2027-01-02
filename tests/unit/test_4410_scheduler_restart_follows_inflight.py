@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +30,7 @@ from scheduler import service as service_module  # noqa: E402
 from scheduler.database import SchedulerDatabase  # noqa: E402
 from scheduler.models import ExecutionStatus  # noqa: E402
 from scheduler.service import SchedulerService, _FOLLOWED_EXECUTIONS_KEY  # noqa: E402
+from db_harness import db_backend, run as _hrun  # noqa: E402,F401
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -62,57 +62,22 @@ class FakeRedis:
 
 
 @pytest.fixture
-def db(tmp_path) -> SchedulerDatabase:
-    path = str(tmp_path / "scheduler.db")
-    conn = sqlite3.connect(path)
-    conn.executescript(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY, agent_name TEXT NOT NULL, name TEXT NOT NULL,
-            cron_expression TEXT NOT NULL, message TEXT NOT NULL,
-            enabled INTEGER DEFAULT 1, timezone TEXT DEFAULT 'UTC',
-            description TEXT, owner_id INTEGER, created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL, last_run_at TEXT, next_run_at TEXT,
-            model TEXT, timeout_seconds INTEGER, max_retries INTEGER DEFAULT 0,
-            retry_delay_seconds INTEGER DEFAULT 60,
-            validation_enabled INTEGER DEFAULT 0, validation_prompt TEXT,
-            validation_timeout_seconds INTEGER DEFAULT 120, deleted_at TEXT
-        );
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY, schedule_id TEXT, agent_name TEXT NOT NULL,
-            status TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT,
-            duration_ms INTEGER, message TEXT NOT NULL, response TEXT, error TEXT,
-            triggered_by TEXT NOT NULL, context_used INTEGER, context_max INTEGER,
-            cost REAL, tool_calls TEXT, execution_log TEXT, claude_session_id TEXT,
-            source_user_id INTEGER, source_user_email TEXT, source_agent_name TEXT,
-            source_mcp_key_id TEXT, source_mcp_key_name TEXT, model_used TEXT,
-            skip_reason TEXT, attempt_number INTEGER DEFAULT 1,
-            retry_of_execution_id TEXT, retry_scheduled_at TEXT, claim_token TEXT,
-            chain_depth INTEGER, subscription_id TEXT,
-            business_status TEXT, validated_at TEXT, validation_execution_id TEXT
-        );
-        CREATE TABLE agent_ownership (
-            agent_name TEXT PRIMARY KEY, owner_id INTEGER NOT NULL,
-            autonomy_enabled INTEGER DEFAULT 0, created_at TEXT, deleted_at TEXT,
-            subscription_id TEXT
-        );
-        """
-    )
+def db(db_backend) -> SchedulerDatabase:
+    """One agent and one schedule on a fresh harness database. `db_backend`
+    points DATABASE_URL at it, which `SchedulerDatabase` reads."""
     now = datetime.utcnow().isoformat()
-    conn.execute(
+    _hrun(
         "INSERT INTO agent_ownership (agent_name, owner_id, autonomy_enabled, created_at) "
-        "VALUES (?, 1, 1, ?)",
-        (AGENT, now),
+        "VALUES (:a, 1, 1, :n)",
+        a=AGENT, n=now,
     )
-    conn.execute(
+    _hrun(
         "INSERT INTO agent_schedules (id, agent_name, name, cron_expression, message, "
-        "created_at, updated_at, timeout_seconds, max_retries, validation_enabled) "
-        "VALUES (?, ?, 'Morning', '0 9 * * *', 'Run the report', ?, ?, 900, 2, 1)",
-        (SCHEDULE, AGENT, now, now),
+        "owner_id, created_at, updated_at, timeout_seconds, max_retries, validation_enabled) "
+        "VALUES (:s, :a, 'Morning', '0 9 * * *', 'Run the report', 1, :n, :n, 900, 2, 1)",
+        s=SCHEDULE, a=AGENT, n=now,
     )
-    conn.commit()
-    conn.close()
-    return SchedulerDatabase(database_path=path)
+    return SchedulerDatabase()
 
 
 @pytest.fixture
@@ -361,12 +326,10 @@ async def test_an_in_flight_run_with_no_record_is_followed_from_the_database(
 
 async def test_a_queued_run_counts_as_in_flight(db, redis_store):
     run = _run(db)
-    with db.get_connection() as conn:
-        conn.execute(
-            "UPDATE schedule_executions SET status = ? WHERE id = ?",
-            (ExecutionStatus.QUEUED, run.id),
-        )
-        conn.commit()
+    _hrun(
+        "UPDATE schedule_executions SET status = :s WHERE id = :id",
+        s=ExecutionStatus.QUEUED.value, id=run.id,
+    )
 
     assert [r.id for r in db.get_inflight_scheduled_executions()] == [run.id]
 

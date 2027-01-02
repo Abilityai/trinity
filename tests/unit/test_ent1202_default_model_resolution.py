@@ -12,7 +12,6 @@ scheduler gets the resolved model stamped, but only into a blank.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,6 +23,8 @@ import pytest
 _BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
+
+from db_harness import db_backend, seed_schedule, seed_user  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -191,23 +192,23 @@ def test_an_explicit_model_is_never_restamped():
 
 
 # --------------------------------------------------------------------------- #
-# DB layer on a real (tmp) database
+# DB layer on the test database
 # --------------------------------------------------------------------------- #
 @pytest.fixture()
-def tmp_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-1202.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+def tmp_db(db_backend):  # noqa: F811
     from db.engine import get_engine
-    from db.tables import metadata, agent_ownership, schedule_executions
-    metadata.create_all(get_engine(), tables=[agent_ownership, schedule_executions])
+    from db.tables import agent_ownership
     from sqlalchemy import insert
+    seed_user(1, "owner")
     with get_engine().begin() as conn:
         for name in ("live-a", "live-b"):
-            conn.execute(insert(agent_ownership).values(agent_name=name, owner_id=1))
+            conn.execute(insert(agent_ownership).values(
+                agent_name=name, owner_id=1, created_at="2026-01-01T00:00:00Z"))
         conn.execute(insert(agent_ownership).values(
-            agent_name="gone", owner_id=1, deleted_at="2026-01-01T00:00:00Z", default_model=OWN))
+            agent_name="gone", owner_id=1, created_at="2026-01-01T00:00:00Z",
+            deleted_at="2026-01-01T00:00:00Z", default_model=OWN))
+    # schedule_executions.schedule_id references agent_schedules.
+    seed_schedule("s", "live-a")
     return get_engine()
 
 
@@ -255,20 +256,6 @@ def test_stamp_model_used_if_null_fills_only_a_blank(tmp_db):
     with tmp_db.connect() as conn:
         got = dict(conn.execute(select(schedule_executions.c.id, schedule_executions.c.model_used)).all())
     assert got == {"blank": OWN, "pinned": "haiku"}
-
-
-def test_sqlite_migration_adds_the_nullable_column(tmp_path):
-    from db.migrations import MIGRATIONS, _migrate_agent_ownership_default_model
-    assert ("agent_ownership_default_model", _migrate_agent_ownership_default_model) in MIGRATIONS
-    conn = sqlite3.connect(tmp_path / "old.db")
-    cur = conn.cursor()
-    cur.execute("CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, public_channel_model TEXT)")
-    cur.execute("INSERT INTO agent_ownership VALUES ('a', NULL)")
-    _migrate_agent_ownership_default_model(cur, conn)
-    _migrate_agent_ownership_default_model(cur, conn)  # idempotent
-    cols = {r[1]: r for r in cur.execute("PRAGMA table_info(agent_ownership)")}
-    assert "default_model" in cols and cols["default_model"][3] == 0  # nullable
-    assert cur.execute("SELECT default_model FROM agent_ownership").fetchone() == (None,)
 
 
 def test_alembic_revision_chains_on_the_previous_head():

@@ -18,8 +18,15 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_db(db_backend):
+    """The idempotency claims live in the harness database."""
+    yield
 
 AGENT = "agent-3998"
 

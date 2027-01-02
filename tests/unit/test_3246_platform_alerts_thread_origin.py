@@ -28,6 +28,8 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 
@@ -62,7 +64,8 @@ def sink(monkeypatch):
 
 
 @pytest.fixture
-def pa():
+def pa(db_backend):  # noqa: F811
+    """The alert module, on a fresh test database (the operator_queue rows)."""
     from services import platform_alerts
     return platform_alerts
 

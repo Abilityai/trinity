@@ -9,13 +9,15 @@ TWO TIERS
 * **Tier 1 — pure** (`max_examples=200`): the clamp, truncation, prefix
   predicates, the #3243 caps (against an independent oracle), the answer
   validator, the hold ranking, the ingestion-marker write and the aging bound.
-* **Tier 2 — real SQLite** (`max_examples=60`): the #2915 fingerprint ROUND-TRIP
+* **Tier 2 — real database** (`max_examples=60`): the #2915 fingerprint ROUND-TRIP
   — entry → `_clamp_ingested_item` → `create_operator_queue_item_with_outcome`
   → `get_operator_queue_sync_index_for_agent` → `changed_fields(row, entry) == []`.
   The oracle is the production write path itself, so the property is exactly
   "the poller never calls an untouched entry a rewrite". Each example uses a
   FRESH agent name (rows never collide, nothing is deleted); the fixture
-  asserts the engine points at the per-process unit-test SQLite.
+  points the engine at a fresh harness database for the module.
+
+  Generated text excludes NUL: PostgreSQL rejects it in a TEXT column.
 
   The strategy EXCLUDES the input of the remaining strict-xfail bug in the
   edges file (a null `type`, #3315/#3385) — it is pinned there with
@@ -316,38 +318,49 @@ def test_once_aged_always_aged(age_s, hours, later):
 
 
 # ===========================================================================
-# Tier 2 — real SQLite: the #2915 fingerprint round-trip
+# Tier 2 — real database: the #2915 fingerprint round-trip
 # ===========================================================================
 
 @pytest.fixture(scope="module")
 def real_db():
-    from db.engine import resolve_database_url
-    url = resolve_database_url()
-    assert url.startswith("sqlite:///") and "trinity-unit-tests" in url, url
+    from db.engine import dispose_engines
+    from db_harness import fresh_database
+
+    mp = pytest.MonkeyPatch()
+    fresh_database(mp)
     from database import db
-    return db
+    try:
+        yield db
+    finally:
+        dispose_engines()
+        mp.undo()
 
 
-short = st.text(max_size=150)
+def _text(**kw):
+    """`st.text` without NUL, which PostgreSQL refuses in a TEXT column."""
+    return st.text(alphabet=st.characters(exclude_characters="\x00"), **kw)
+
+
+short = _text(max_size=150)
 non_str_text = st.one_of(st.integers(-10**6, 10**6), st.booleans(),
                          st.floats(allow_nan=True, allow_infinity=True), st.just([]), st.just({}))
 entries = st.fixed_dictionaries(
     {"status": st.just("pending")},
     optional={
         # #3314: non-string scalars and empty containers are generated too
-        "title": st.one_of(st.none(), short, st.text(min_size=290, max_size=320), non_str_text),
+        "title": st.one_of(st.none(), short, _text(min_size=290, max_size=320), non_str_text),
         "question": st.one_of(st.none(), short, non_str_text),
-        "options": st.one_of(st.none(), st.sampled_from([[], "", {}, 0, False]), st.lists(st.text(max_size=20), min_size=1, max_size=5),
-                             st.lists(st.dictionaries(st.text(max_size=5), st.integers(), max_size=2),
+        "options": st.one_of(st.none(), st.sampled_from([[], "", {}, 0, False]), st.lists(_text(max_size=20), min_size=1, max_size=5),
+                             st.lists(st.dictionaries(_text(max_size=5), st.integers(), max_size=2),
                                       min_size=1, max_size=3),
                              st.just(["x" * 5000])),
-        "context": st.one_of(st.none(), st.text(max_size=10), st.lists(st.integers(), max_size=3),
-                             st.dictionaries(st.text(max_size=10), json_scalars, max_size=4),
+        "context": st.one_of(st.none(), _text(max_size=10), st.lists(st.integers(), max_size=3),
+                             st.dictionaries(_text(max_size=10), json_scalars, max_size=4),
                              st.just({"blob": "y" * 9000, "execution_id": "e-1"})),
-        "priority": st.one_of(st.sampled_from(sorted(oqs._VALID_PRIORITIES)), st.text(max_size=8)),
+        "priority": st.one_of(st.sampled_from(sorted(oqs._VALID_PRIORITIES)), _text(max_size=8)),
         # a null type is the r92 xfail — excluded here
-        "type": st.one_of(st.sampled_from(["question", "approval", "alert", ""]), st.text(max_size=12)),
-        "expires_at": st.one_of(st.none(), st.just(""), st.text(max_size=12),
+        "type": st.one_of(st.sampled_from(["question", "approval", "alert", ""]), _text(max_size=12)),
+        "expires_at": st.one_of(st.none(), st.just(""), _text(max_size=12),
                                 st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1))
                                 .map(lambda d: d.isoformat() + "Z"),
                                 st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1),

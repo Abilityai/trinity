@@ -18,7 +18,6 @@ run did. An unreadable original is gated (it is not known to be an operator's).
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -26,6 +25,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 _REPO = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO / "src" / "backend"
@@ -139,16 +139,7 @@ class TestDisplaySites:
 
         assert work_kind({"triggered_by": "retry"}) == work_kind({"triggered_by": "schedule"})
 
-    def test_a_run_that_only_succeeded_on_retry_is_an_autonomous_success(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "trinity-3363.db"
-        monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-        import db.connection as conn_mod
-        monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-        from db.schema import init_schema
-        raw = sqlite3.connect(db_file)
-        init_schema(raw.cursor(), raw)
-        raw.commit()
-        raw.close()
+    def test_a_run_that_only_succeeded_on_retry_is_an_autonomous_success(self, db_backend):
         from database import db
 
         from db.write_params import ExecutionResult

@@ -18,21 +18,15 @@ spend stays visible.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture()
-def stats_db(tmp_path, monkeypatch):
-    """Sqlite with schedule_executions + agent_ownership, seeded with a live
-    agent, a soft-deleted one, and a hard-purged one."""
-    db_file = tmp_path / "trinity-stats.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def stats_db(db_backend):
+    """The harness database, seeded with a live agent, a soft-deleted one,
+    and a hard-purged one."""
     from db.engine import get_engine
-    from db.tables import metadata as m, schedule_executions, agent_ownership, users
-    m.create_all(get_engine(), tables=[schedule_executions, agent_ownership, users])
+    from db.tables import schedule_executions, agent_ownership, users
 
     from sqlalchemy import insert
     from utils.helpers import utc_now_iso
@@ -58,7 +52,7 @@ def stats_db(tmp_path, monkeypatch):
         _exec("e2", "live-agent", "failed", 0.5)
         _exec("e3", "gone-agent", "success", 2.0)      # soft-deleted
         _exec("e4", "ghost", "success", 4.0)           # no ownership row at all
-    yield str(db_file)
+    yield
 
 
 def _stats(agent_names=None, hours=0):

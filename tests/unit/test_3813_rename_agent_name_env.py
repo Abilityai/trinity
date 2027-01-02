@@ -25,6 +25,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
+
 pytestmark = pytest.mark.unit
 
 OLD = "oracle-5-geopolitics"
@@ -46,7 +48,10 @@ def _container(env: dict | None = None, labels: dict | None = None, status: str 
 
 def _recreate(monkeypatch, agent_name: str, old_env: list[str], old_labels: dict):
     """Drive the real `recreate_container_with_updated_config` (the #3106
-    harness shape) and return the env + labels handed to the run tail."""
+    harness shape) and return the env + labels handed to the run tail.
+
+    The recreate reads platform settings (`system_settings`) from the real
+    database, so the callers take `db_backend`."""
     from services.agent_service import lifecycle
 
     captured: dict = {}
@@ -88,7 +93,7 @@ def _recreate(monkeypatch, agent_name: str, old_env: list[str], old_labels: dict
     return captured["env_vars"], captured["labels"]
 
 
-def test_recreate_after_rename_bakes_the_live_name(monkeypatch):
+def test_recreate_after_rename_bakes_the_live_name(db_backend, monkeypatch):
     from services.agent_auth import derive_agent_token
 
     env, labels = _recreate(
@@ -105,7 +110,7 @@ def test_recreate_after_rename_bakes_the_live_name(monkeypatch):
     assert labels["trinity.template"] == "t"
 
 
-def test_recreate_of_a_never_renamed_agent_is_unchanged(monkeypatch):
+def test_recreate_of_a_never_renamed_agent_is_unchanged(db_backend, monkeypatch):
     env, labels = _recreate(monkeypatch, NEW, [f"AGENT_NAME={NEW}"], {"trinity.agent-name": NEW})
     assert env["AGENT_NAME"] == NEW
     assert labels["trinity.agent-name"] == NEW

@@ -34,8 +34,16 @@ import pytest
 from unit.test_ent611_native_ask import ask, real_db, _body, _seed_owner, OWNER  # noqa: F401 — fixtures
 
 import services.operator_queue_service as oqs
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_db(db_backend):
+    """Each test runs on a fresh harness database. Generated user ids start
+    above any id an earlier test seeded explicitly."""
+    yield
 
 _REAL = {name: getattr(oqs, name, None) for name in ("_workspace_thread_for", "_workspace_attachment")}
 

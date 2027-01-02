@@ -47,6 +47,8 @@ if str(_TESTS) not in sys.path:
 
 PROBE_TABLE = "probe_module_agent_owned"
 
+from db_harness import db_backend  # noqa: E402,F401
+
 
 @pytest.fixture
 def registry_isolated():
@@ -72,35 +74,26 @@ def registry_isolated():
 
 
 @pytest.fixture
-def probe_db(tmp_path, monkeypatch):
-    """A throwaway SQLite file carrying one table that the OSS MetaData has
-    never heard of — exactly the shape of an entitled module's private table."""
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "rename.db"))
-    import db.connection as conn_mod
+def probe_db(db_backend):
+    """The harness database plus one table that the OSS MetaData has never
+    heard of — exactly the shape of an entitled module's private table."""
+    yield _with_probe_table()
 
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(tmp_path / "rename.db"))
 
+def _with_probe_table():
     from sqlalchemy import text
 
-    from db.engine import dispose_engines, get_engine
+    from db.engine import get_engine
 
-    dispose_engines()
     engine = get_engine()
-    # The OSS tables the cascade touches must exist — `cascade_delete` ends in
-    # `delete_reports_to_refs`, which is a real statement against `agent_tags`,
-    # not an existence-guarded sweep.
-    from conftest import ensure_schema_tables
-
-    ensure_schema_tables("agent_tags", "agent_ownership")
     with engine.begin() as conn:
         conn.execute(
             text(
                 f"CREATE TABLE {PROBE_TABLE} ("
-                " id INTEGER PRIMARY KEY, agent_name TEXT NOT NULL, payload TEXT)"
+                " id SERIAL PRIMARY KEY, agent_name TEXT NOT NULL, payload TEXT)"
             )
         )
-    yield engine
-    dispose_engines()
+    return engine
 
 
 def _rows(engine):
@@ -216,30 +209,13 @@ def test_the_docstring_no_longer_promises_what_the_code_did_not_do():
 
 
 @pytest.fixture
-def full_schema_db(tmp_path, monkeypatch):
+def full_schema_db(db_backend):
     """The real production schema, because `rename_agent` needs `agent_ownership`
     and the tag-ref sweep, not just the probe table."""
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "rename-full.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    import db.connection as conn_mod
-
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(tmp_path / "rename-full.db"))
-
     from sqlalchemy import text
 
-    from db.engine import dispose_engines, get_engine
-    from db_harness import bootstrap_schema
-
-    dispose_engines()
-    bootstrap_schema()
-    engine = get_engine()
+    engine = _with_probe_table()
     with engine.begin() as conn:
-        conn.execute(
-            text(
-                f"CREATE TABLE {PROBE_TABLE} ("
-                " id INTEGER PRIMARY KEY, agent_name TEXT NOT NULL, payload TEXT)"
-            )
-        )
         conn.execute(
             text(
                 "INSERT INTO agent_ownership (agent_name, owner_id, created_at) "
@@ -247,7 +223,6 @@ def full_schema_db(tmp_path, monkeypatch):
             )
         )
     yield engine
-    dispose_engines()
 
 
 def test_the_production_rename_path_still_rekeys_a_registered_table(

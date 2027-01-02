@@ -29,6 +29,8 @@ while _BACKEND in sys.path:
     sys.path.remove(_BACKEND)
 sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
+
 _LIFECYCLE_SRC = Path(_BACKEND) / "services" / "agent_service" / "lifecycle.py"
 _SERVICE_SRC = Path(_BACKEND) / "services" / "agent_mcp_key_service.py"
 _ROUTER_SRC = Path(_BACKEND) / "routers" / "agent_mcp_key.py"
@@ -38,26 +40,10 @@ _ROUTER_SRC = Path(_BACKEND) / "routers" / "agent_mcp_key.py"
 # Fixtures
 # --------------------------------------------------------------------------- #
 @pytest.fixture()
-def keys_db(tmp_path, monkeypatch):
-    """Isolated SQLite carrying just the tables this feature reads/writes."""
-    db_file = tmp_path / "trinity-1854.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def keys_db(db_backend):
+    """Fresh PostgreSQL schema plus the owner row every key belongs to."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m,
-        agent_ownership,
-        users,
-        mcp_api_keys,
-        schedule_executions,
-    )
-    m.create_all(
-        get_engine(),
-        tables=[agent_ownership, users, mcp_api_keys, schedule_executions],
-    )
+    from db.tables import users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -65,7 +51,7 @@ def keys_db(tmp_path, monkeypatch):
             id=1, username="owner", email="owner@example.com", role="admin",
             created_at="t", updated_at="t",
         ))
-    yield str(db_file)
+    yield db_backend
 
 
 def _mk_agent(name: str, **cols):

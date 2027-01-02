@@ -20,29 +20,14 @@ What is pinned here:
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture()
-def delegate_db(tmp_path, monkeypatch):
+def delegate_db(db_backend):
     """Two end users, one with a share and one without, plus a users row."""
-    db_file = tmp_path / "trinity-delegate.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_sharing, agent_ownership, users, email_login_codes,
-        mcp_api_keys,
-    )
-    m.create_all(get_engine(), tables=[
-        agent_sharing, agent_ownership, users, email_login_codes, mcp_api_keys,
-    ])
-    # ent#281: sign-in consults the block table, so the module's own schema must
-    # exist here exactly as it does in production (`register()` creates it).
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("enterprise_portal_sessions", "enterprise_portal_messages", "enterprise_client_blocks")
+    from db.tables import agent_ownership, agent_sharing, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -59,7 +44,7 @@ def delegate_db(tmp_path, monkeypatch):
         conn.execute(insert(agent_sharing).values(
             agent_name="borealis", shared_with_email="carol@example.com",
             shared_by_id=1, created_at="t"))
-    yield str(db_file)
+    yield
 
 
 # ---------------------------------------------------------------------------

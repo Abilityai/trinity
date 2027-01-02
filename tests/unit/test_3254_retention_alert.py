@@ -28,11 +28,9 @@ fixed date: the guard's `_clock`, the seam's `datetime`, and `utc_now_iso` as
 both the seam and `db/operator_queue.py` bind it (patched through the running
 method's globals, R6). No assertion compares a literal to the real `now`.
 
-The file runs on a SQLite database of its own (`_own_db`). The unit tier's
-default file is shared by every xdist worker (they inherit the controller's
-`TRINITY_DB_PATH`), and these tests run the real expiry sweep at a simulated
-day 30 and write and end real alarm rows: on the shared file they would expire
-or end other workers' rows, and other workers' cleanup cycles would end theirs.
+The file runs on a fresh copy of this process's harness database (`_own_db`).
+These tests run the real expiry sweep at a simulated day 30 and write and end
+real alarm rows, so they need a database no other test file is writing to.
 """
 import logging
 import os
@@ -87,21 +85,18 @@ class _Clocks:
 
 
 @pytest.fixture(scope="module")
-def _own_db(tmp_path_factory):
-    """A SQLite database of this file's own, for the whole module (#3254).
+def _own_db():
+    """A fresh harness database for the whole module (#3254).
 
-    The unit tier's default file is shared by every xdist worker (they inherit
-    the controller's `TRINITY_DB_PATH`), and the cleanup cycles other files drive
-    now end real `retention_refused` rows through `note_allowed`. Built with the
-    real schema (`db_harness.bootstrap_schema`) once per module rather than once
-    per test; the tests clear the alarm host's rows between them."""
+    The cleanup cycles other files drive end real `retention_refused` rows
+    through `note_allowed`, so this file gets a schema of its own
+    (`db_harness.fresh_database`) once per module; the tests clear the alarm
+    host's rows between them."""
     from db.engine import dispose_engines
-    from db_harness import bootstrap_schema
+    from db_harness import fresh_database
     mp = pytest.MonkeyPatch()
-    mp.setenv("TRINITY_DB_PATH", str(tmp_path_factory.mktemp("retention-alarm") / "trinity.db"))
-    mp.delenv("DATABASE_URL", raising=False)
     dispose_engines()
-    bootstrap_schema()
+    fresh_database(mp)
     yield
     mp.undo()
     dispose_engines()

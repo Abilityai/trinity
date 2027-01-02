@@ -143,21 +143,17 @@ def _alarm_rows(key, status=None):
 
 
 @pytest.fixture(scope="module")
-def _own_db(tmp_path_factory):
-    """A SQLite database of this file's own, for the whole module (#3254).
+def _own_db():
+    """A fresh harness database for the whole module (#3254, #4175).
 
-    The unit tier's default file is shared by every xdist worker (they inherit
-    the controller's `TRINITY_DB_PATH`), and the cleanup cycles other files drive
-    now end real `retention_refused` rows through `note_allowed`. Built with the
-    real schema (`db_harness.bootstrap_schema`) once per module rather than once
-    per test; the tests clear the alarm host's rows between them."""
+    The cleanup cycles other files drive end real `retention_refused` rows
+    through `note_allowed`, so this file builds its own schema once per module
+    (`db_harness.fresh_database`); the tests clear the alarm host's rows
+    between them."""
     from db.engine import dispose_engines
-    from db_harness import bootstrap_schema
+    from db_harness import fresh_database
     mp = pytest.MonkeyPatch()
-    mp.setenv("TRINITY_DB_PATH", str(tmp_path_factory.mktemp("retention-alarm") / "trinity.db"))
-    mp.delenv("DATABASE_URL", raising=False)
-    dispose_engines()
-    bootstrap_schema()
+    fresh_database(mp)
     yield
     mp.undo()
     dispose_engines()

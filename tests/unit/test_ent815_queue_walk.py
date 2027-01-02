@@ -18,7 +18,7 @@ Two writes would move a row's sort key mid-walk, and each has its fix:
     carries (TTL 1 h); the walk orders them by the snapshot. An expired walk
     is a 410, never a silent restart.
 
-Harness: the ent#715 router harness over a fresh SQLite file per test, and a
+Harness: the ent#715 router harness over a fresh PostgreSQL harness database per test, and a
 fakeredis client patched onto the service's Redis accessor.
 
 Related flow: docs/memory/feature-flows/operating-room.md
@@ -61,28 +61,18 @@ def _ago(seconds):
 
 
 @contextlib.contextmanager
-def _fresh_db(dirpath):
-    """A fresh SQLite file, usable inside a hypothesis example (no fixtures)."""
-    import sqlite3
-    import db.connection as conn_mod
-    from db.schema import init_schema
-    db_file = dirpath / f"walk-{uuid.uuid4().hex[:8]}.db"
-    old_env, old_path = os.environ.get("TRINITY_DB_PATH"), conn_mod.DB_PATH
-    os.environ["TRINITY_DB_PATH"] = str(db_file)
-    conn_mod.DB_PATH = str(db_file)
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
+def _fresh_db(_dirpath=None):
+    """A fresh harness database, usable inside a hypothesis example (no fixtures)."""
+    from db.engine import dispose_engines
+    from db_harness import fresh_database
+    mp = pytest.MonkeyPatch()
+    fresh_database(mp)
     try:
         from database import db
         yield db
     finally:
-        if old_env is None:
-            os.environ.pop("TRINITY_DB_PATH", None)
-        else:
-            os.environ["TRINITY_DB_PATH"] = old_env
-        conn_mod.DB_PATH = old_path
+        mp.undo()
+        dispose_engines()
 
 
 @pytest.fixture()

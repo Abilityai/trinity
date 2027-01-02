@@ -4,17 +4,19 @@
 this person" and "this person declined" were the same stored value. Now:
 NULL = not asked, 0 = declined, 1 = consented (operator ruling 2026-10-06).
 
-Pinned against the unit island's real SQLite:
+Pinned against a fresh harness database (`db_backend`):
 
 * a new share is written NULL — "not asked", never the legacy DEFAULT 0;
 * the Access toggle writes 0 / 1, read back as declined / consented;
 * both read paths (the share list and the Access-tab operator list) say which;
 * only `consented` lets an agent send unprompted — unchanged;
-* the data migration moves existing 0s to NULL, leaves 1s, and is idempotent.
+* the Alembic revision moves existing 0s to NULL.
 """
 import uuid
 
 import pytest
+
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -24,7 +26,7 @@ def _agent():
 
 
 @pytest.fixture
-def owner():
+def owner(db_backend):
     """An admin who can share any agent, plus the agent's ownership row."""
     from database import db
     from db.engine import get_engine
@@ -92,38 +94,9 @@ def test_only_consent_lets_an_agent_send(owner):
     assert db.get_proactive_enabled_shares(agent) == ["yes@example.com"]
 
 
-def test_the_migration_moves_legacy_zeros_to_not_asked_and_is_idempotent(owner):
-    from database import db
-    from db.engine import get_engine
-    from db.migrations import _migrate_proactive_consent_not_asked
-    from sqlalchemy import text
-    name, agent = owner
-    db.share_agent(agent, name, "legacy@example.com")
-    db.share_agent(agent, name, "yes@example.com")
-    with get_engine().begin() as conn:      # what every pre-#817 share looked like
-        conn.execute(text("UPDATE agent_sharing SET allow_proactive = 0 "
-                          "WHERE agent_name = :a AND shared_with_email = 'legacy@example.com'"),
-                     {"a": agent})
-    db.set_allow_proactive(agent, "yes@example.com", True, name)
-
-    # The engine's own DBAPI connection, not `get_db_connection()`: the rows
-    # above went through the engine, and under some test orders the two point
-    # at different files ("no such table: agent_sharing", seed 12345).
-    for _ in range(2):
-        raw = get_engine().raw_connection()
-        try:
-            _migrate_proactive_consent_not_asked(raw.cursor(), raw)
-        finally:
-            raw.close()
-    assert _stored(agent, "legacy@example.com") is None
-    assert _stored(agent, "yes@example.com") == 1
-
-
-def test_the_migration_is_registered_on_both_tracks():
+def test_the_migration_ships_as_an_alembic_revision():
     from pathlib import Path
-    from db import migrations
-    names = [n for n, _ in migrations.MIGRATIONS]
-    assert "proactive_consent_not_asked" in names
-    rev = (Path(migrations.__file__).resolve().parents[1]
+    import db
+    rev = (Path(db.__file__).resolve().parents[1]
            / "migrations" / "versions" / "0098_proactive_consent_not_asked.py").read_text()
     assert "allow_proactive = NULL WHERE allow_proactive = 0" in rev

@@ -7,8 +7,8 @@ payment door. Every gate test stubs `db.nevermined_payer_owns_execution`, so the
 query on the money path, and the one carrying a security property, was covered
 only by its callers' stand-in.
 
-This file runs the method itself against a throwaway SQLite carrying the real
-`nevermined_payment_log` table, in the shape of the other `db/` tests. The
+This file runs the method itself against the PostgreSQL test harness carrying
+the real `nevermined_payment_log` table, in the shape of the other `db/` tests. The
 properties pinned are the ones an authorization predicate is judged on:
 
 * it matches the payer's own row, and matches it across the facilitator's
@@ -22,6 +22,7 @@ properties pinned are the ones an authorization predicate is judged on:
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -31,18 +32,10 @@ PAYER = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
 
 
 @pytest.fixture()
-def nevermined_db(tmp_path, monkeypatch):
-    """A throwaway SQLite carrying the real payment-log table."""
-    db_file = tmp_path / "trinity-ent679-i6.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def nevermined_db(db_backend):
+    """A fresh harness database carrying the real payment-log table."""
     from db.engine import get_engine
-    from db.tables import metadata, nevermined_payment_log
 
-    metadata.create_all(get_engine(), tables=[nevermined_payment_log])
     yield get_engine()
 
 

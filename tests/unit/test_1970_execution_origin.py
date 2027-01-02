@@ -28,8 +28,8 @@ What is pinned here:
     the specific hop where the identity was dropped).
 
 `src/scheduler` is a standalone package that cannot import the backend, so the
-DB object is exercised directly against a temp SQLite file rather than mocked —
-a mock would have happily accepted the pre-fix signature.
+DB object is exercised directly against the per-test PostgreSQL database
+(`db_backend`): a mock would have happily accepted the pre-fix signature.
 """
 
 from __future__ import annotations
@@ -37,11 +37,11 @@ from __future__ import annotations
 import ast
 import os
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend, engine_conn, run  # noqa: F401
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -85,63 +85,16 @@ def _scheduler_models_module():
     return scheduler_models
 
 
-def _seed(db_path: Path) -> None:
-    """Just enough `schedule_executions` to exercise the INSERT.
-
-    Deliberately declares the five origin columns: the point of the test is
-    that `create_execution` writes them, and a table without them would make a
-    regressed INSERT pass by silently having nothing to fill.
-    """
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY,
-            schedule_id TEXT NOT NULL,
-            agent_name TEXT NOT NULL,
-            status TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            duration_ms INTEGER,
-            message TEXT NOT NULL,
-            response TEXT,
-            error TEXT,
-            triggered_by TEXT NOT NULL,
-            model_used TEXT,
-            attempt_number INTEGER DEFAULT 1,
-            retry_of_execution_id TEXT,
-            source_user_id INTEGER,
-            source_user_email TEXT,
-            source_agent_name TEXT,
-            source_mcp_key_id TEXT,
-            source_mcp_key_name TEXT,
-            chain_depth INTEGER,
-            subscription_id TEXT  -- #4085: snapshotted on every insert
-        )
-        """
-    )
-    conn.execute(
-        # #4085: create_execution snapshots the agent's subscription from here.
-        "CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, "
-        "subscription_id TEXT, deleted_at TEXT)"
-    )
-    conn.commit()
-    conn.close()
+def _db():
+    return _scheduler_database_module().SchedulerDatabase()
 
 
-def _db(db_path: Path):
-    return _scheduler_database_module().SchedulerDatabase(str(db_path))
-
-
-def _row(db_path: Path, execution_id: str) -> dict:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    row = conn.execute(
+def _row(execution_id: str) -> dict:
+    row = engine_conn().execute(
         "SELECT * FROM schedule_executions WHERE id = ?", (execution_id,)
     ).fetchone()
-    conn.close()
     assert row is not None, "create_execution did not persist a row"
-    return dict(row)
+    return dict(row._mapping)
 
 
 # ---------------------------------------------------------------------------
@@ -149,12 +102,10 @@ def _row(db_path: Path, execution_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_create_execution_persists_all_origin_columns(tmp_path):
+def test_create_execution_persists_all_origin_columns(db_backend):
     """The literal bug: five columns accepted, none written."""
-    db_path = tmp_path / "t.db"
-    _seed(db_path)
 
-    execution = _db(db_path).create_execution(
+    execution = _db().create_execution(
         schedule_id="sch-1",
         agent_name="a1",
         message="go",
@@ -166,7 +117,7 @@ def test_create_execution_persists_all_origin_columns(tmp_path):
         source_mcp_key_name="ops laptop",
     )
 
-    row = _row(db_path, execution.id)
+    row = _row(execution.id)
     assert row["source_user_id"] == 7
     assert row["source_user_email"] == "operator@example.com"
     assert row["source_agent_name"] == "caller-agent"
@@ -174,17 +125,15 @@ def test_create_execution_persists_all_origin_columns(tmp_path):
     assert row["source_mcp_key_name"] == "ops laptop"
 
 
-def test_returned_model_mirrors_the_persisted_origin(tmp_path):
+def test_returned_model_mirrors_the_persisted_origin(db_backend):
     """The in-memory `ScheduleExecution` must agree with the row.
 
     Callers act on the returned object (broadcasts, follow-up writes); if it
     reported NULLs while the row held an identity, every downstream consumer
     would still see the bug and no DB assertion would catch it.
     """
-    db_path = tmp_path / "t.db"
-    _seed(db_path)
 
-    execution = _db(db_path).create_execution(
+    execution = _db().create_execution(
         schedule_id="sch-1",
         agent_name="a1",
         message="go",
@@ -203,7 +152,7 @@ def test_returned_model_mirrors_the_persisted_origin(tmp_path):
     assert execution.source_mcp_key_name == "ops laptop"
 
 
-def test_cron_tick_stays_null(tmp_path):
+def test_cron_tick_stays_null(db_backend):
     """A cron fire has no caller. NULL is the correct, honest record.
 
     This is the half of the fix that must NOT change: attributing an autonomous
@@ -211,26 +160,22 @@ def test_cron_tick_stays_null(tmp_path):
     misleading — worse than the blank, because a blank is legible as "unknown"
     while a wrong name is not.
     """
-    db_path = tmp_path / "t.db"
-    _seed(db_path)
 
-    execution = _db(db_path).create_execution(
+    execution = _db().create_execution(
         schedule_id="sch-1", agent_name="a1", message="go"
     )
 
-    row = _row(db_path, execution.id)
+    row = _row(execution.id)
     assert row["triggered_by"] == "schedule"
     for column in ORIGIN_COLUMNS:
         assert row[column] is None, f"{column} must stay NULL for a cron tick"
 
 
-def test_origin_is_optional_so_existing_callers_keep_working(tmp_path):
+def test_origin_is_optional_so_existing_callers_keep_working(db_backend):
     """Every parameter is keyword-optional — an un-migrated call site still
     inserts a valid row rather than raising."""
-    db_path = tmp_path / "t.db"
-    _seed(db_path)
 
-    execution = _db(db_path).create_execution(
+    execution = _db().create_execution(
         schedule_id="sch-1",
         agent_name="a1",
         message="go",
@@ -240,18 +185,16 @@ def test_origin_is_optional_so_existing_callers_keep_working(tmp_path):
         retry_of_execution_id="exec-original",
     )
 
-    row = _row(db_path, execution.id)
+    row = _row(execution.id)
     assert row["attempt_number"] == 2
     assert row["retry_of_execution_id"] == "exec-original"
 
 
-def test_partial_origin_is_accepted(tmp_path):
+def test_partial_origin_is_accepted(db_backend):
     """A webhook has no user; a UI click has no MCP key. Neither is an error —
     the columns are independent, not a five-part all-or-nothing record."""
-    db_path = tmp_path / "t.db"
-    _seed(db_path)
 
-    execution = _db(db_path).create_execution(
+    execution = _db().create_execution(
         schedule_id="sch-1",
         agent_name="a1",
         message="go",
@@ -259,7 +202,7 @@ def test_partial_origin_is_accepted(tmp_path):
         source_user_id=3,
     )
 
-    row = _row(db_path, execution.id)
+    row = _row(execution.id)
     assert row["source_user_id"] == 3
     assert row["source_user_email"] is None
     assert row["source_mcp_key_id"] is None
@@ -372,62 +315,39 @@ def test_wrong_typed_strings_are_dropped():
 # ---------------------------------------------------------------------------
 
 
-def test_reminder_row_exposes_its_provenance(tmp_path):
+def test_reminder_row_exposes_its_provenance(db_backend):
     """#1296 persists who set a reminder; the scheduler's `Reminder` model has
     to surface it or the fire path has nothing to attribute with."""
-    db_path = tmp_path / "t.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE agent_reminders (
-            id TEXT PRIMARY KEY, agent_name TEXT, message TEXT, fire_at TEXT,
-            status TEXT, fire_attempts INTEGER, firing_at TEXT, model TEXT,
-            timeout_seconds INTEGER, allowed_tools TEXT, execution_id TEXT,
-            error TEXT, owner_id INTEGER, created_by_email TEXT,
-            source_agent_name TEXT, source_mcp_key_id TEXT
-        )
-        """
+    run(
+        "INSERT INTO agent_reminders (id, agent_name, message, fire_at, status, "
+        "fire_attempts, created_at, owner_id, created_by_email, source_agent_name, "
+        "source_mcp_key_id) VALUES ('rem_1', 'a1', 'ping', '2026-01-01T00:00:00Z', "
+        "'pending', 0, '2026-01-01T00:00:00Z', 11, 'owner@example.com', 'a1', 'key-9')"
     )
-    conn.execute(
-        "INSERT INTO agent_reminders VALUES "
-        "('rem_1','a1','ping','2026-01-01T00:00:00Z','pending',0,NULL,NULL,"
-        "NULL,NULL,NULL,NULL,11,'owner@example.com','a1','key-9')"
-    )
-    conn.commit()
-    conn.close()
 
-    reminder = _db(db_path).get_reminder_by_id("rem_1")
+    reminder = _db().get_reminder_by_id("rem_1")
     assert reminder.owner_id == 11
     assert reminder.created_by_email == "owner@example.com"
     assert reminder.source_agent_name == "a1"
     assert reminder.source_mcp_key_id == "key-9"
 
 
-def test_reminder_mapper_tolerates_a_table_without_provenance(tmp_path):
+def test_reminder_mapper_tolerates_a_table_without_provenance(db_backend):
     """The mapper runs `SELECT *` against whatever the deploy has. A bare
     `row["owner_id"]` on an older table raises and takes the whole fire path
     down — trading a missing audit field for a dead reminder."""
-    db_path = tmp_path / "t.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE agent_reminders (
-            id TEXT PRIMARY KEY, agent_name TEXT, message TEXT, fire_at TEXT,
-            status TEXT, fire_attempts INTEGER, firing_at TEXT, model TEXT,
-            timeout_seconds INTEGER, allowed_tools TEXT, execution_id TEXT,
-            error TEXT
-        )
-        """
+    run(
+        "ALTER TABLE agent_reminders DROP COLUMN owner_id, "
+        "DROP COLUMN created_by_email, DROP COLUMN source_agent_name, "
+        "DROP COLUMN source_mcp_key_id"
     )
-    conn.execute(
-        "INSERT INTO agent_reminders VALUES "
-        "('rem_1','a1','ping','2026-01-01T00:00:00Z','pending',0,NULL,NULL,"
-        "NULL,NULL,NULL,NULL)"
+    run(
+        "INSERT INTO agent_reminders (id, agent_name, message, fire_at, status, "
+        "fire_attempts, created_at) VALUES ('rem_1', 'a1', 'ping', "
+        "'2026-01-01T00:00:00Z', 'pending', 0, '2026-01-01T00:00:00Z')"
     )
-    conn.commit()
-    conn.close()
 
-    reminder = _db(db_path).get_reminder_by_id("rem_1")
+    reminder = _db().get_reminder_by_id("rem_1")
     assert reminder.id == "rem_1"
     assert reminder.owner_id is None
 

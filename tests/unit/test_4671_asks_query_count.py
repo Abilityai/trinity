@@ -19,7 +19,8 @@ Visibility is pinned beside it, because a batched read that drops the
 per-agent fail-closed check or turns an unreadable roster into an empty list
 would pass every count here.
 
-Harness: the unit island's per-process SQLite, real roster, real access rules.
+Harness: a fresh per-test PostgreSQL schema (`db_backend`), real roster, real
+access rules.
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ import services.operator_queue_service  # noqa: E402,F401
 import client_portal.asks.service  # noqa: E402,F401
 import client_portal.db  # noqa: E402,F401
 
+from db_harness import db_backend  # noqa: E402,F401
 from query_counter import count_queries  # noqa: E402
 
 
@@ -55,7 +57,7 @@ def _uid() -> str:
 
 
 @pytest.fixture
-def real_db():
+def real_db(db_backend):
     from database import db as real
     return real
 

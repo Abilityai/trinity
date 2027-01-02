@@ -1,9 +1,8 @@
 """Tests for agent-scoped execution analytics (#1107).
 
-Exercises `ScheduleOperations.get_agent_analytics` against an ephemeral
-SQLite. Same fixture machinery as `tests/unit/test_schedule_analytics.py`
-(#868) — `db.connection.DB_PATH` is monkeypatched at a tmp file and stale
-sibling `db.*` stubs are popped from `sys.modules`.
+Exercises `ScheduleOperations.get_agent_analytics` against the harness
+database (`db_harness.db_backend`). Stale sibling `db.*` stubs are popped from
+`sys.modules` (the `tests/unit/test_schedule_analytics.py` machinery, #868).
 
 Locked behaviour (from the /autoplan review on the issue):
   * `triggered_by` is grouped into user-facing buckets (Chat/Tasks, MCP,
@@ -19,12 +18,13 @@ Locked behaviour (from the /autoplan review on the issue):
 """
 from __future__ import annotations
 
-import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from db_harness import db_backend  # noqa: F401
 
 
 _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
@@ -81,63 +81,10 @@ def _restore_sys_modules():
                 setattr(db_pkg, attr, value)
 
 
-def _make_db_schema(conn: sqlite3.Connection) -> None:
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY,
-            username TEXT UNIQUE NOT NULL,
-            password_hash TEXT,
-            role TEXT DEFAULT 'user',
-            auth0_sub TEXT, name TEXT, picture TEXT, email TEXT,
-            created_at TEXT, updated_at TEXT, last_login TEXT
-        )
-        """
-    )
-    # Only the columns get_agent_analytics reads. context_used added (#1107).
-    cur.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY,
-            schedule_id TEXT NOT NULL,
-            agent_name TEXT NOT NULL,
-            status TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            duration_ms INTEGER,
-            cost REAL,
-            context_used INTEGER,
-            context_max INTEGER,
-            tool_calls TEXT,
-            triggered_by TEXT NOT NULL DEFAULT 'manual',
-            message TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
-    cur.execute(
-        "CREATE INDEX idx_executions_agent_started "
-        "ON schedule_executions(agent_name, started_at DESC)"
-    )
-    cur.execute("INSERT INTO users(id, username, role) VALUES (1, 'owner', 'user')")
-    conn.commit()
-
-
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "trinity.db"
-    conn = sqlite3.connect(str(db_path))
-    _make_db_schema(conn)
-    conn.close()
-
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-    monkeypatch.delitem(sys.modules, "db.connection", raising=False)
-    try:
-        import db.connection as connection_mod
-    except ImportError:
-        pytest.skip("backend venv required")
-    monkeypatch.setattr(connection_mod, "DB_PATH", str(db_path))
-    return str(db_path)
+def tmp_db(db_backend):
+    from db_harness import seed_user
+    seed_user(1, "owner")
 
 
 @pytest.fixture
@@ -164,7 +111,6 @@ _seq = [0]
 
 
 def _seed(
-    db_path: str,
     agent_name: str = "agent-1",
     *,
     started_at: str | None = None,
@@ -180,19 +126,17 @@ def _seed(
     if exec_id is None:
         _seq[0] += 1
         exec_id = f"e-{_seq[0]}"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
+    from db_harness import run
+    run(
         """
         INSERT INTO schedule_executions
             (id, schedule_id, agent_name, status, started_at,
              duration_ms, context_used, context_max, triggered_by, message)
-        VALUES (?, 'sid', ?, ?, ?, ?, ?, ?, ?, '')
+        VALUES (:id, 'sid', :a, :st, :sa, :du, :cu, :cm, :tb, '')
         """,
-        (exec_id, agent_name, status, started_at,
-         duration_ms, context_used, context_max, triggered_by),
+        id=exec_id, a=agent_name, st=status, sa=started_at, du=duration_ms,
+        cu=context_used, cm=context_max, tb=triggered_by,
     )
-    conn.commit()
-    conn.close()
     return exec_id
 
 
@@ -214,7 +158,7 @@ class TestBucketing:
         }
         for trig, n in seeds.items():
             for _ in range(n):
-                _seed(tmp_db, triggered_by=trig)
+                _seed(triggered_by=trig)
 
         out = ops.get_agent_analytics("agent-1", 24)
         totals = {b["bucket"]: b["total"] for b in out["by_type"]}
@@ -231,14 +175,14 @@ class TestBucketing:
         assert out["total_executions"] == sum(seeds.values())
 
     def test_unmapped_trigger_falls_into_other(self, tmp_db, ops):
-        _seed(tmp_db, triggered_by="some_future_channel")
+        _seed(triggered_by="some_future_channel")
         out = ops.get_agent_analytics("agent-1", 24)
         assert {b["bucket"] for b in out["by_type"]} == {"Other"}
 
     def test_loop_is_its_own_bucket_not_scheduled_or_other(self, tmp_db, ops):
         """#1150: loop runs must not fold into Scheduled (the pre-#1150
         mapping) nor leak into the Other catch-all."""
-        _seed(tmp_db, triggered_by="loop")
+        _seed(triggered_by="loop")
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["by_type"] == [{"bucket": "Loops", "total": 1}]
 
@@ -246,11 +190,11 @@ class TestBucketing:
 class TestSuccessRateTerminal:
     def test_terminal_based_rate(self, tmp_db, ops):
         for _ in range(7):
-            _seed(tmp_db, status="success")
+            _seed(status="success")
         for _ in range(2):
-            _seed(tmp_db, status="failed")
-        _seed(tmp_db, status="error")          # error counts as failed
-        _seed(tmp_db, status="running", duration_ms=None)  # excluded from rate
+            _seed(status="failed")
+        _seed(status="error")          # error counts as failed
+        _seed(status="running", duration_ms=None)  # excluded from rate
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["success_count"] == 7
         assert out["failed_count"] == 3        # 2 failed + 1 error
@@ -270,9 +214,9 @@ class TestDurationAvgFullSetVsSampledP95:
         # 5 newest rows = 100ms, 5 oldest = 1000ms. Full-set avg = 550.
         # The capped pool (newest 5) is all-100 → a sampled avg would be 100.
         for i in range(5):
-            _seed(tmp_db, started_at=_iso_ago(minutes=i), duration_ms=100)
+            _seed(started_at=_iso_ago(minutes=i), duration_ms=100)
         for i in range(10, 15):
-            _seed(tmp_db, started_at=_iso_ago(minutes=i), duration_ms=1000)
+            _seed(started_at=_iso_ago(minutes=i), duration_ms=1000)
 
         out = ops.get_agent_analytics("agent-1", 24)
         # avg over ALL 10 rows — proves it isn't from the capped pool
@@ -283,17 +227,17 @@ class TestDurationAvgFullSetVsSampledP95:
         assert out["sample_size"] == 5
 
     def test_avg_excludes_failed_durations(self, tmp_db, ops):
-        _seed(tmp_db, status="success", duration_ms=200)
-        _seed(tmp_db, status="failed", duration_ms=9999)  # not in success avg
+        _seed(status="success", duration_ms=200)
+        _seed(status="failed", duration_ms=9999)  # not in success avg
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["duration_ms"]["avg"] == 200
 
 
 class TestContextAvgNullSkipping:
     def test_null_context_skipped_not_zeroed(self, tmp_db, ops):
-        _seed(tmp_db, context_used=1000)
-        _seed(tmp_db, context_used=3000)
-        _seed(tmp_db, context_used=None)   # unmeasured — must NOT read as 0
+        _seed(context_used=1000)
+        _seed(context_used=3000)
+        _seed(context_used=None)   # unmeasured — must NOT read as 0
         out = ops.get_agent_analytics("agent-1", 24)
         # (1000 + 3000) / 2 = 2000, not /3
         assert out["context_avg"] == 2000
@@ -303,8 +247,8 @@ class TestContextAvgNullSkipping:
         # percentage, and tokens alone cannot give one — the window size is
         # per run. 50% and 10% average to 30, not (100k+100k)/(200k+1M).
         started_at = _iso_ago(hours=1)
-        _seed(tmp_db, started_at=started_at, context_used=100_000, context_max=200_000)
-        _seed(tmp_db, started_at=started_at, context_used=100_000, context_max=1_000_000)
+        _seed(started_at=started_at, context_used=100_000, context_max=200_000)
+        _seed(started_at=started_at, context_used=100_000, context_max=1_000_000)
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["context_pct_avg"] == 30
         day = next(p for p in out["timeline"] if p["date"] == started_at[:10])
@@ -313,34 +257,34 @@ class TestContextAvgNullSkipping:
     def test_context_pct_skips_runs_with_no_known_window(self, tmp_db, ops):
         # A run with tokens but no (or a zero) window has no percentage: it
         # is skipped, never read as 0% and never a division by zero.
-        _seed(tmp_db, context_used=50_000, context_max=200_000)
-        _seed(tmp_db, context_used=50_000, context_max=None)
-        _seed(tmp_db, context_used=50_000, context_max=0)
+        _seed(context_used=50_000, context_max=200_000)
+        _seed(context_used=50_000, context_max=None)
+        _seed(context_used=50_000, context_max=0)
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["context_pct_avg"] == 25
 
     def test_context_pct_none_when_nothing_measured(self, tmp_db, ops):
-        _seed(tmp_db, context_used=None)
+        _seed(context_used=None)
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["context_pct_avg"] is None
         assert all(p["context_pct_avg"] is None for p in out["timeline"])
 
     def test_no_context_rows_yields_none(self, tmp_db, ops):
-        _seed(tmp_db, context_used=None)
+        _seed(context_used=None)
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["context_avg"] is None
 
 
 class TestWindowBoundary:
     def test_outside_window_excluded(self, tmp_db, ops):
-        _seed(tmp_db, started_at=_iso_ago(hours=1))
-        _seed(tmp_db, started_at=_iso_ago(hours=48))
+        _seed(started_at=_iso_ago(hours=1))
+        _seed(started_at=_iso_ago(hours=48))
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["total_executions"] == 1
 
     def test_other_agent_excluded(self, tmp_db, ops):
-        _seed(tmp_db, agent_name="agent-1")
-        _seed(tmp_db, agent_name="agent-2")
+        _seed(agent_name="agent-1")
+        _seed(agent_name="agent-2")
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["total_executions"] == 1
 
@@ -361,7 +305,7 @@ class TestEmptyAgent:
 
 class TestTimelineGapFill:
     def test_zero_days_present_and_rate_null(self, tmp_db, ops):
-        _seed(tmp_db, started_at=_iso_ago(hours=1))
+        _seed(started_at=_iso_ago(hours=1))
         out = ops.get_agent_analytics("agent-1", 168)  # 7d window
         assert len(out["timeline"]) >= 7
         # Days with no executions report success_rate=None (chart gap),
@@ -379,9 +323,9 @@ class TestTimelineGapFill:
 
     def test_day_stacks_present_in_by_type(self, tmp_db, ops):
         started_at = _iso_ago(hours=1)
-        _seed(tmp_db, started_at=started_at, triggered_by="chat")
-        _seed(tmp_db, started_at=started_at, triggered_by="schedule")
-        _seed(tmp_db, started_at=started_at, triggered_by="loop")
+        _seed(started_at=started_at, triggered_by="chat")
+        _seed(started_at=started_at, triggered_by="schedule")
+        _seed(started_at=started_at, triggered_by="loop")
         out = ops.get_agent_analytics("agent-1", 24)
         # Pick the seeded day, not ``timeline[-1]``: between 00:00 and
         # 01:00 UTC "an hour ago" is yesterday, and the last point (today)

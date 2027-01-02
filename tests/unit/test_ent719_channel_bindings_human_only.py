@@ -54,7 +54,7 @@ if str(_BACKEND) not in sys.path:
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from db_harness import bootstrap_schema, run as _hrun  # noqa: E402
+from db_harness import fresh_database, run as _hrun  # noqa: E402
 
 import dependencies  # noqa: E402
 import routers.telegram as _TG  # noqa: E402
@@ -329,20 +329,17 @@ def _assert_answer(res, status: int, subset: dict):
 
 
 @pytest.fixture(scope="module")
-def _world(tmp_path_factory):
-    """One fresh SQLite schema for the whole module, with every key minted once.
+def _world():
+    """One fresh harness database for the whole module, with every key minted
+    once.
 
     Nothing here writes state: every refusal stops at the route gate, and every
     person path on a fresh install is a 404, a 400 or a read. So one world
-    serves every case, and the gates under test read no database at all (the
-    ownership lookup behind them does), so SQLite alone is enough."""
+    serves every case."""
     from db.engine import dispose_engines
 
     mp = pytest.MonkeyPatch()
-    mp.setenv("TRINITY_DB_PATH", str(tmp_path_factory.mktemp("ch719") / "trinity.db"))
-    mp.delenv("DATABASE_URL", raising=False)
-    dispose_engines()
-    bootstrap_schema()
+    fresh_database(mp)
     mp.setattr(dependencies, "get_breaker_redis", lambda: None)
     mp.setenv("CREDENTIAL_ENCRYPTION_KEY", secrets.token_hex(32))
     # VoIP on (VOIP_ENABLED + GEMINI_API_KEY in production); the other-shape

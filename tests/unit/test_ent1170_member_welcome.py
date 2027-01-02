@@ -26,18 +26,22 @@ def _uniq(prefix: str) -> str:
 def _rows(msg_id: str):
     from db.engine import get_engine
 
+    from sqlalchemy import text
+
     with get_engine().connect() as conn:
-        return [dict(r._mapping) for r in conn.exec_driver_sql(
-            "SELECT * FROM enterprise_portal_messages WHERE id = ?", (msg_id,))]
+        return [dict(r._mapping) for r in conn.execute(
+            text("SELECT * FROM enterprise_portal_messages WHERE id = :id"), {"id": msg_id})]
 
 
 def _message_count(session_id: str) -> int:
     from db.engine import get_engine
 
+    from sqlalchemy import text
+
     with get_engine().connect() as conn:
-        return conn.exec_driver_sql(
-            "SELECT message_count FROM enterprise_portal_sessions WHERE id = ?",
-            (session_id,)).scalar()
+        return conn.execute(
+            text("SELECT message_count FROM enterprise_portal_sessions WHERE id = :id"),
+            {"id": session_id}).scalar()
 
 
 # --------------------------------------------------------------------------- #
@@ -86,7 +90,7 @@ class TestAddPortalMessageOnce:
     def test_the_conflict_target_is_the_primary_key_on_postgresql(self, monkeypatch):
         """PostgreSQL refuses ``ON CONFLICT (col)`` unless ``col`` carries a
         unique or primary-key constraint. The runs above prove it against the
-        SQLite DDL; PostgreSQL is built from ``db/tables.py``. Record what the
+        live schema; this one checks it against ``db/tables.py``. Record what the
         helper really executes, compile it for PostgreSQL, and check the
         conflict target and the binds against that definition."""
         import re
@@ -129,8 +133,8 @@ class TestAddPortalMessageOnce:
         assert target, sql
         pk = {c.name for c in enterprise_portal_messages.primary_key.columns}
         assert {target.group(1)} == pk
-        # Every bind the statement names is supplied (a missing one is a
-        # PostgreSQL-time error, not a SQLite one).
+        # Every bind the statement names is supplied (a missing one fails
+        # at execution time on PostgreSQL).
         assert set(re.findall(r"%\((\w+)\)s", sql)) <= set(params)
 
 

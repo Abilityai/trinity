@@ -45,7 +45,6 @@ Sync throughout (`tests/unit/pytest.ini` runs pytest-asyncio in strict mode).
 """
 from __future__ import annotations
 
-import shutil
 import sys
 import time
 import types
@@ -60,7 +59,7 @@ import routers.public_links as public_links_router
 import routers.sharing as sharing_router
 from client_portal import router as portal_router
 from db.engine import dispose_engines
-from db_harness import bootstrap_schema, run, seed_agent, seed_user
+from db_harness import fresh_database, run, seed_agent, seed_user
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from models import User
@@ -280,10 +279,8 @@ INTERACTIVE_ROUTES = [r for r in ROUTES if r.rule == INTERACTIVE_RULE]
 # The world: a real schema, real ownership, real reach
 # --------------------------------------------------------------------------- #
 #
-# SQLite only, and built once per module: the rule under test does not depend on
-# the dialect, and the full-schema bootstrap is the slow step (seconds per test
-# on a loaded host). Each test gets its own copy of a seeded template file, so
-# no test sees another's writes.
+# Each test gets a fresh test database (a clone of the built schema) and seeds
+# its world into it, so no test sees another's writes.
 
 def _seed_people_and_agents() -> None:
     seed_user(1, ADMIN, role="admin")
@@ -327,32 +324,6 @@ def _seed_fresh() -> dict:
     return {"request_id": "no-such-request", "link_id": "no-such-link", "share_id": "no-such-share"}
 
 
-def _point_engine_at(monkeypatch, path) -> None:
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("TRINITY_DB_PATH", str(path))
-    dispose_engines()
-
-
-@pytest.fixture(scope="module")
-def templates(tmp_path_factory):
-    root = tmp_path_factory.mktemp("ent719-reach")
-    built = {}
-    with pytest.MonkeyPatch.context() as mp:
-        empty = root / "empty.db"
-        _point_engine_at(mp, empty)
-        bootstrap_schema()
-        dispose_engines()
-        for name, seed in (("world", _seed_world), ("fresh", _seed_fresh)):
-            path = root / f"{name}.db"
-            shutil.copy(empty, path)
-            _point_engine_at(mp, path)
-            built[name] = (path, seed())
-            dispose_engines()
-    for path, _ids in built.values():
-        assert not path.with_name(path.name + "-wal").exists(), "copy the WAL too"
-    return built
-
-
 class _Container:
     status = "running"
     attrs: ClassVar[dict[str, list]] = {"Mounts": []}
@@ -393,24 +364,25 @@ def _install_stubs(monkeypatch, live: set[str]) -> list:
     return audit
 
 
-def _install(name, templates, tmp_path, monkeypatch, live):
-    path, ids = templates[name]
-    target = tmp_path / "trinity.db"
-    shutil.copy(path, target)
-    _point_engine_at(monkeypatch, target)
+_SEEDS = {"world": _seed_world, "fresh": _seed_fresh}
+
+
+def _install(name, monkeypatch, live):
+    fresh_database(monkeypatch)
+    ids = _SEEDS[name]()
     audit = _install_stubs(monkeypatch, live)
     return types.SimpleNamespace(ids=dict(ids), audit=audit)
 
 
 @pytest.fixture
-def world(templates, tmp_path, monkeypatch):
-    yield _install("world", templates, tmp_path, monkeypatch, live={A, PARENT, TARGET})
+def world(monkeypatch):
+    yield _install("world", monkeypatch, live={A, PARENT, TARGET})
     dispose_engines()
 
 
 @pytest.fixture
-def fresh(templates, tmp_path, monkeypatch):
-    yield _install("fresh", templates, tmp_path, monkeypatch, live={A})
+def fresh(monkeypatch):
+    yield _install("fresh", monkeypatch, live={A})
     dispose_engines()
 
 

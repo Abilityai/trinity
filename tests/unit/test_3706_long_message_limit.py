@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from db_harness import db_backend  # noqa: E402,F401
 from test_3210_room_oversized_reply import (  # noqa: E402,F401 — the shared world
     _mk_room, _run, _user, allow_all, fake_execute, rooms_db,
 )

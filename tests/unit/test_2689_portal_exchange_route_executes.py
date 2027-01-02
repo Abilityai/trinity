@@ -27,32 +27,16 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def delegate_db(tmp_path, monkeypatch):
+def delegate_db(db_backend):
     """One email with a share, one without. Mirrors the ent#163 fixture."""
-    db_file = tmp_path / "trinity-2689.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_sharing, agent_ownership, users, email_login_codes,
-        mcp_api_keys,
-    )
-    m.create_all(get_engine(), tables=[
-        agent_sharing, agent_ownership, users, email_login_codes, mcp_api_keys,
-    ])
-    from conftest import ensure_schema_tables
-    ensure_schema_tables(
-        "enterprise_portal_sessions", "enterprise_portal_messages",
-        "enterprise_client_blocks",
-    )
+    from db.tables import agent_sharing, agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -64,7 +48,7 @@ def delegate_db(tmp_path, monkeypatch):
         conn.execute(insert(agent_sharing).values(
             agent_name="atlas", shared_with_email="bob@example.com",
             shared_by_id=1, created_at="t"))
-    yield str(db_file)
+    yield db_backend
 
 
 def _request():

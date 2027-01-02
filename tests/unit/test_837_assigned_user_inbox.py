@@ -18,8 +18,8 @@ answers it; one the agent is NOT shared with never sees it — an assignment is 
 relationship, not an access grant (ent#500) — which is why assigning someone on
 the Access tab also shares the agent with them.
 
-Harness: the unit island's per-process SQLite; names and emails are unique per
-test. The sink's side effects (dispatch, broadcast, audit) are stubbed as in
+Harness: a fresh harness database per test (`db_backend`); names and emails
+are unique per test. The sink's side effects (dispatch, broadcast, audit) are stubbed as in
 test_ent816_shared_asks.py.
 """
 from __future__ import annotations
@@ -31,6 +31,8 @@ import time
 import uuid
 
 import pytest
+
+from db_harness import db_backend  # noqa: F401
 
 pytest.importorskip("sqlalchemy")
 
@@ -56,14 +58,14 @@ def _uniq(prefix):
 
 
 @pytest.fixture
-def real_db():
+def real_db(db_backend):
     from database import db as real
     return real
 
 
 @pytest.fixture(autouse=True)
 def sink(monkeypatch, real_db):
-    """The real sink over the real SQLite; only its side effects are stubbed."""
+    """The real sink over the real database; only its side effects are stubbed."""
     import json as _json
     from services import ask_service as svc
     from services import assignment_provider

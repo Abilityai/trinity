@@ -27,7 +27,7 @@ naming the cause, and restoring the fix makes them green again. A rot detector
 that has never been shown to go red is decoration.
 
 Chosen, not exhaustive: `test_1771c_schedules_analytics_edges.py` is the other
-obviously calendar-shaped file but takes ~176s (it builds real SQLite schemas per
+obviously calendar-shaped file but takes ~176s (it builds a real schema per
 case), so re-running it here would triple this file's cost for a second sample of
 the same property. The absolute-failure gate on `dev` pushes covers the general
 case; this covers the specific class cheaply.
@@ -58,6 +58,12 @@ CALENDAR_SENSITIVE = [
 SHIFT_DAYS = 7
 
 
+def _pg_base_url() -> str:
+    import os
+
+    return os.environ.get("TRINITY_TEST_PG_BASE_URL") or os.environ["TEST_POSTGRES_URL"]
+
+
 def _run_shifted(target: str, days: int) -> subprocess.CompletedProcess:
     env = {
         # `-p clockshift` resolves plugins before pytest puts `tests/` on sys.path.
@@ -65,6 +71,8 @@ def _run_shifted(target: str, days: int) -> subprocess.CompletedProcess:
         "CLOCKSHIFT_DAYS": str(days),
         "PATH": __import__("os").environ.get("PATH", ""),
         "HOME": __import__("os").environ.get("HOME", ""),
+        # The child's unit conftest creates its own databases on this server (#4175).
+        "TRINITY_TEST_PG_BASE_URL": _pg_base_url(),
     }
     return subprocess.run(
         [

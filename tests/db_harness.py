@@ -1,51 +1,30 @@
 """
-Backend-agnostic database test harness (#300).
+Database test harness (#300, #4175).
 
-Replaces the per-file bespoke pattern (a hand-rolled ``tmp_db`` fixture +
-``_make_db_schema`` partial DDL + raw ``sqlite3.connect`` seed helpers) that
-hardwired unit tests to SQLite. Tests built on this harness run on **either**
-backend: SQLite always, and PostgreSQL when ``TEST_POSTGRES_URL`` names a test
-database (``pg_test_target``: the name must mark it for tests,
-abilityai/trinity-enterprise#1130).
-
-Why this exists
----------------
-The old fixtures wrote seed rows with raw ``sqlite3`` and built a partial
-schema by hand. That (a) could not target PostgreSQL and (b) silently drifted
-from the real schema. This harness instead:
-
-* builds the schema from the canonical Core table metadata
-  (``db.tables.metadata.create_all``) — one source of truth, dialect-correct
-  on both backends, and crucially WITHOUT importing ``database`` /
-  ``services`` / ``config`` (so lightweight unit tests keep their minimal
-  import surface and don't acquire a ``REDIS_URL`` requirement);
-* seeds via the active SQLAlchemy engine, so writes land in whatever backend
-  ``db_backend`` selected;
-* gives each test a clean database (a fresh temp file on SQLite; a
-  drop-and-recreate of the ``public`` schema on PostgreSQL).
+Unit tests run on PostgreSQL only. ``db_backend`` points the engine at this
+process's harness database (``TEST_POSTGRES_URL``, created per process by
+``pg_test_target.setup_process_databases``) and gives each test a fresh
+schema: the ``public`` schema is dropped and rebuilt from
+``db.schema.init_schema_postgres``. Seeds go through the active SQLAlchemy
+engine. Nothing here imports ``database`` / ``services`` / ``config``, so
+lightweight tests keep a minimal import surface.
 
 Usage
 -----
     from db_harness import db_backend, seed_schedule, seed_execution
 
-    def test_something(db_backend):           # runs once per available backend
+    def test_something(db_backend):
         seed_schedule("sid-1")
         seed_execution("sid-1", duration_ms=100)
         ...
-
-Backends that legitimately only make sense on SQLite (e.g. tests of the
-SQLite migration runner itself) should depend on ``sqlite_only_backend``
-instead of ``db_backend``.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
-from pathlib import Path
 
 import pytest
-from pg_test_target import postgres_test_url, validate_postgres_test_url
+from pg_test_target import validate_postgres_test_url
 from sqlalchemy import text
 
 SQLITE = "sqlite"
@@ -53,14 +32,8 @@ POSTGRES = "postgres"
 
 
 def available_backends() -> list[str]:
-    """SQLite always; PostgreSQL only when TEST_POSTGRES_URL names a test database.
-
-    An unmarked URL raises rather than quietly dropping the backend.
-    """
-    backends = [SQLITE]
-    if postgres_test_url("TEST_POSTGRES_URL") is not None:
-        backends.append(POSTGRES)
-    return backends
+    """PostgreSQL only (#4175). Kept for callers that parametrize on it."""
+    return [POSTGRES]
 
 
 def _reset_postgres() -> None:
@@ -81,127 +54,107 @@ def _reset_postgres() -> None:
 def bootstrap_schema() -> None:
     """Build the full production schema on the active engine.
 
-    Uses the real schema builders — ``db.schema.init_schema`` (cursor-based
-    raw DDL) on SQLite and ``init_schema_postgres`` on PostgreSQL — so the
-    test schema is a faithful reproduction of production, INCLUDING UNIQUE
-    constraints and append-only triggers. (``metadata.create_all`` was an
-    earlier approach but dropped UNIQUE constraints that ``ON CONFLICT`` and
-    production upserts rely on.) Still import-light: ``db.schema`` pulls in
-    no ``services``/``config`` chain.
+    ``init_schema_postgres`` emits the same head DDL the Alembic baseline
+    reuses, including UNIQUE constraints and append-only triggers.
+    Import-light: ``db.schema`` pulls in no ``services``/``config`` chain.
     """
-    from db.engine import get_engine, is_sqlite
+    from db.engine import get_engine
+    from db.schema import init_schema_postgres
 
-    engine = get_engine()
-    if is_sqlite():
-        from db import schema as sch
-
-        raw = engine.raw_connection()
-        try:
-            cur = raw.cursor()
-            sch.init_schema(cur, raw)
-            raw.commit()
-        finally:
-            raw.close()
-    else:
-        from db.schema import init_schema_postgres
-
-        init_schema_postgres(engine)
+    init_schema_postgres(get_engine())
 
 
-# #4096: one schema build per worker process, copied per test. `init_schema`
-# is pure DDL (no seed rows, no timestamps), so the copy is content-identical
-# to a fresh build — and it is what made `db_backend` cost ~330ms per test,
-# 36% of the unit suite's phase time. Module-global rather than a session
-# fixture so `_activate_backend` stays a plain function; xdist gives every
-# worker its own process AND its own `tmp_path_factory` basetemp, so the
-# template is never shared across workers.
-_SQLITE_TEMPLATE: Path | None = None
+# One schema build per process, cloned per test (the #4096 idea on
+# PostgreSQL): `CREATE DATABASE ... TEMPLATE` copies the built schema in a
+# fraction of the time `init_schema_postgres` takes.
+_TEMPLATE_BUILT: str | None = None
 
 
-def sqlite_template(tmp_path_factory) -> Path:
-    """The per-process SQLite schema template, built on first use."""
-    global _SQLITE_TEMPLATE
-    if _SQLITE_TEMPLATE is not None and _SQLITE_TEMPLATE.exists():
-        return _SQLITE_TEMPLATE
+def _template_name(url) -> str:
+    return f"{url.database[:-len('_test')]}_tpl_test"
 
+
+def _clone_from_template() -> None:
+    global _TEMPLATE_BUILT
     from db.engine import dispose_engines
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.pool import NullPool
 
-    template = Path(tmp_path_factory.mktemp("db-template")) / "trinity.db"
-    saved = {k: os.environ.get(k) for k in ("TRINITY_DB_PATH", "DATABASE_URL")}
-    os.environ["TRINITY_DB_PATH"] = str(template)
-    os.environ.pop("DATABASE_URL", None)
+    url = make_url(os.environ["TEST_POSTGRES_URL"])
+    validate_postgres_test_url(url, "TEST_POSTGRES_URL")
+    template = _template_name(url)
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT", poolclass=NullPool)
     try:
-        dispose_engines()
-        bootstrap_schema()
-    finally:
-        # Close the engine so the file is complete before anyone copies it,
-        # then put the environment back exactly as it was.
-        dispose_engines()
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-    _SQLITE_TEMPLATE = template
-    return template
-
-
-def _activate_backend(backend: str, tmp_path, monkeypatch, tmp_path_factory=None) -> None:
-    """Point the engine at `backend` and give the test a fresh schema.
-
-    With `tmp_path_factory` (the two fixtures below pass it) the SQLite schema
-    is a copy of the per-process template; a direct caller that omits it
-    (test_ent695_apply_engine builds a second world mid-test) gets the full
-    `init_schema` build, same result, ~300ms slower.
-    """
-    from db.engine import dispose_engines
-
-    if backend == SQLITE:
-        db_path = tmp_path / "trinity.db"
-        monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-        monkeypatch.delenv("DATABASE_URL", raising=False)
-        dispose_engines()
-        if tmp_path_factory is None:
+        if _TEMPLATE_BUILT != template:
+            dispose_engines()
+            _reset_postgres()
             bootstrap_schema()
-        else:
-            shutil.copyfile(sqlite_template(tmp_path_factory), db_path)
-    elif backend == POSTGRES:
-        monkeypatch.setenv("DATABASE_URL", os.environ["TEST_POSTGRES_URL"])
+            _raise_sequences()
+            dispose_engines()
+            with admin.connect() as conn:
+                conn.execute(text(f'DROP DATABASE IF EXISTS "{template}" WITH (FORCE)'))
+                conn.execute(text(f'CREATE DATABASE "{template}" TEMPLATE "{url.database}"'))
+            import atexit
+            from pg_test_target import _drop
+            atexit.register(_drop, url.render_as_string(hide_password=False), template)
+            _TEMPLATE_BUILT = template
+            return
         dispose_engines()
-        _reset_postgres()
-        bootstrap_schema()
-    else:  # pragma: no cover - guard
+        with admin.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{url.database}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{url.database}" TEMPLATE "{template}"'))
+    finally:
+        admin.dispose()
+
+
+# Tests seed rows with explicit small ids (`users.id = 1`) and then let the
+# code under test insert more. SQLite's rowid picks max+1; a PostgreSQL
+# sequence does not see explicit ids, so its first value would collide.
+SEQUENCE_START = 100000
+
+
+def _raise_sequences() -> None:
+    from db.engine import get_engine
+
+    with get_engine().begin() as conn:
+        for (seq,) in conn.execute(text(
+                "SELECT quote_ident(sequence_schema) || '.' || quote_ident(sequence_name) "
+                "FROM information_schema.sequences WHERE sequence_schema = 'public'")):
+            conn.execute(text("SELECT setval(:s, :v, false)"), {"s": seq, "v": SEQUENCE_START})
+
+
+def fresh_database(monkeypatch) -> None:
+    """Point the engine at this process's harness database with a fresh schema.
+
+    For a fixture that cannot take ``db_backend`` (module scope, a second world
+    built mid-test): pass a ``pytest.MonkeyPatch``. Same result as
+    ``db_backend``.
+    """
+    _activate_backend(POSTGRES, None, monkeypatch)
+
+
+def _activate_backend(backend: str = POSTGRES, tmp_path=None, monkeypatch=None, tmp_path_factory=None) -> None:
+    """Point the engine at this process's harness database (``TEST_POSTGRES_URL``,
+    see ``pg_test_target.setup_process_databases``) with a fresh schema."""
+    if backend != POSTGRES:  # pragma: no cover - guard
         raise ValueError(f"unknown backend {backend!r}")
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_POSTGRES_URL"])
+    _clone_from_template()
 
 
 @pytest.fixture(params=available_backends())
 def db_backend(request, tmp_path, monkeypatch, tmp_path_factory):
-    """Parametrized DB backend.
+    """The test database (PostgreSQL), with a fresh schema.
 
-    Yields the backend name (``"sqlite"`` / ``"postgres"``) after pointing the
-    engine at it and giving the test a fresh schema (a copy of the per-process
-    template on SQLite, #4096). Disposes cached engines on teardown so the
-    next test/param starts clean.
+    Yields ``"postgres"``. Disposes cached engines on teardown so the next
+    test starts clean.
     """
     from db.engine import dispose_engines
 
     _activate_backend(request.param, tmp_path, monkeypatch, tmp_path_factory)
     try:
         yield request.param
-    finally:
-        dispose_engines()
-
-
-@pytest.fixture
-def sqlite_only_backend(tmp_path, monkeypatch, tmp_path_factory):
-    """SQLite-only variant for tests that are inherently SQLite-specific
-    (e.g. the SQLite migration runner). Mirrors ``db_backend`` but never
-    parametrizes onto PostgreSQL."""
-    from db.engine import dispose_engines
-
-    _activate_backend(SQLITE, tmp_path, monkeypatch, tmp_path_factory)
-    try:
-        yield SQLITE
     finally:
         dispose_engines()
 

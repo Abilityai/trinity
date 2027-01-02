@@ -26,7 +26,6 @@ real imported module and restores via pytest's monkeypatch.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -34,6 +33,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from db_harness import db_backend, run  # noqa: F401
 
 # Make src/backend importable (mirrors test_subscription_auto_switch_pingpong.py).
 _THIS = Path(__file__).resolve()
@@ -50,124 +50,21 @@ def _iso(dt: datetime) -> str:
 
 
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    """Fresh SQLite DB with the tables the #471 readers touch."""
-    db_path = tmp_path / "trinity.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-
-    conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            email TEXT,
-            role TEXT NOT NULL DEFAULT 'user',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE subscription_credentials (
-            id TEXT PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL,
-            encrypted_credentials TEXT NOT NULL,
-            subscription_type TEXT,
-            rate_limit_tier TEXT,
-            owner_id INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE agent_ownership (
-            agent_name TEXT PRIMARY KEY,
-            owner_id INTEGER,
-            subscription_id TEXT,
-            use_platform_api_key INTEGER DEFAULT 1,
-            deleted_at TEXT
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE subscription_rate_limit_events (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT NOT NULL,
-            subscription_id TEXT NOT NULL,
-            error_message TEXT,
-            failure_kind TEXT,
-            occurred_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE chat_messages (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT,
-            subscription_id TEXT,
-            role TEXT,
-            timestamp TEXT,
-            context_used INTEGER,
-            output_tokens INTEGER,
-            cost REAL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT,
-            subscription_id TEXT,
-            status TEXT,
-            started_at TEXT,
-            context_used INTEGER,
-            cost REAL
-        )
-        """
-    )
+def tmp_db(db_backend):
+    """A fresh harness database seeded for the #471 readers."""
     now = _iso(datetime.now(timezone.utc))
-    cur.execute(
-        "INSERT INTO users (id, username, email, role, created_at, updated_at) "
-        "VALUES (1, 'tester', 'tester@example.com', 'admin', ?, ?)",
-        (now, now),
-    )
-    cur.execute(
-        "INSERT INTO subscription_credentials "
+    run("INSERT INTO users (id, username, email, role, created_at, updated_at) "
+        "VALUES (1, 'tester', 'tester@example.com', 'admin', :n, :n)", n=now)
+    run("INSERT INTO subscription_credentials "
         "(id, name, encrypted_credentials, owner_id, created_at, updated_at) "
-        "VALUES ('sub-a', 'sub-A', 'enc-a', 1, ?, ?)",
-        (now, now),
-    )
-    cur.execute(
-        "INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, use_platform_api_key) "
-        "VALUES ('agent-x', 1, 'sub-a', 0)"
-    )
-    cur.execute(
-        "INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, use_platform_api_key) "
-        "VALUES ('agent-api', 1, NULL, 1)"
-    )
-    cur.execute(
-        "INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, deleted_at) "
-        "VALUES ('agent-dead', 1, 'sub-a', ?)",
-        (now,),
-    )
-    conn.commit()
-    conn.close()
-
-    # Force re-import so the module-level DB path picks up our env var
-    # (same intent as test_subscription_auto_switch_pingpong.py, but via
-    # monkeypatch so the original modules are restored at teardown).
-    for mod in ("db.connection", "db.subscriptions"):
-        monkeypatch.delitem(sys.modules, mod, raising=False)
-
-    yield db_path
+        "VALUES ('sub-a', 'sub-A', 'enc-a', 1, :n, :n)", n=now)
+    run("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, use_platform_api_key, created_at) "
+        "VALUES ('agent-x', 1, 'sub-a', 0, :n)", n=now)
+    run("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, use_platform_api_key, created_at) "
+        "VALUES ('agent-api', 1, NULL, 1, :n)", n=now)
+    run("INSERT INTO agent_ownership (agent_name, owner_id, subscription_id, deleted_at, created_at) "
+        "VALUES ('agent-dead', 1, 'sub-a', :n, :n)", n=now)
+    yield
 
 
 @pytest.fixture
@@ -177,16 +74,13 @@ def sub_ops(tmp_db):
     return SubscriptionOperations(encryption_service=MagicMock())
 
 
-def _insert_event(db_path, subscription_id, occurred_at, failure_kind="rate_limit", agent="agent-x"):
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
+def _insert_event(_db, subscription_id, occurred_at, failure_kind="rate_limit", agent="agent-x"):
+    run(
         "INSERT INTO subscription_rate_limit_events "
         "(id, agent_name, subscription_id, error_message, failure_kind, occurred_at) "
-        "VALUES (?, ?, ?, '', ?, ?)",
-        (uuid.uuid4().hex, agent, subscription_id, failure_kind, occurred_at),
+        "VALUES (:id, :agent, :sid, '', :fk, :at)",
+        id=uuid.uuid4().hex, agent=agent, sid=subscription_id, fk=failure_kind, at=occurred_at,
     )
-    conn.commit()
-    conn.close()
 
 
 # =============================================================================
@@ -275,56 +169,53 @@ class TestUsageExtension:
 # =============================================================================
 
 class TestBreakdown:
-    def _seed_consumption(self, db_path):
+    def _seed_consumption(self, _db):
         """Realistic seeds: a modern turn writes BOTH an execution row and (for
         /chat + persisted /task) a cost-bearing chat message — verified live on
         2026-08-19 (one sync-chat turn: chat_messages cost 0.0687 AND a
         triggered_by='chat' execution cost 0.0687)."""
         now = datetime.now(timezone.utc)
         recent = _iso(now - timedelta(hours=1))
-        conn = sqlite3.connect(str(db_path))
         # agent-x turn 1: chat turn — BOTH rows carry the same cost (the pair)
-        conn.execute(
-            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost) "
-            "VALUES ('m1', 'agent-x', 'sub-a', 'assistant', ?, 1000, 200, 0.10)",
-            (recent,),
+        run(
+            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost, session_id, user_id, user_email, content) "
+            "VALUES ('m1', 'agent-x', 'sub-a', 'assistant', :r, 1000, 200, 0.10, \'s\', 1, \'tester@example.com\', \'c\')",
+            r=recent,
         )
-        conn.execute(
-            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost) "
-            "VALUES ('e1', 'agent-x', 'sub-a', 'success', ?, 1000, 0.10)",
-            (recent,),
+        run(
+            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost, schedule_id, message, triggered_by) "
+            "VALUES ('e1', 'agent-x', 'sub-a', 'success', :r, 1000, 0.10, '__manual__', 'm', 'chat')",
+            r=recent,
         )
         # agent-x turn 2: schedule run (execution only, no chat row)
-        conn.execute(
-            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost) "
-            "VALUES ('e2', 'agent-x', 'sub-a', 'success', ?, 2000, 0.20)",
-            (recent,),
+        run(
+            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost, schedule_id, message, triggered_by) "
+            "VALUES ('e2', 'agent-x', 'sub-a', 'success', :r, 2000, 0.20, 'sched-1', 'm', 'schedule')",
+            r=recent,
         )
         # agent-y: one chat turn (paired rows)
-        conn.execute(
-            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost) "
-            "VALUES ('m2', 'agent-y', 'sub-a', 'assistant', ?, 500, 100, 0.50)",
-            (recent,),
+        run(
+            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost, session_id, user_id, user_email, content) "
+            "VALUES ('m2', 'agent-y', 'sub-a', 'assistant', :r, 500, 100, 0.50, \'s\', 1, \'tester@example.com\', \'c\')",
+            r=recent,
         )
-        conn.execute(
-            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost) "
-            "VALUES ('e3', 'agent-y', 'sub-a', 'success', ?, 500, 0.50)",
-            (recent,),
+        run(
+            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost, schedule_id, message, triggered_by) "
+            "VALUES ('e3', 'agent-y', 'sub-a', 'success', :r, 500, 0.50, '__manual__', 'm', 'chat')",
+            r=recent,
         )
         # user-role row must NOT count
-        conn.execute(
-            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost) "
-            "VALUES ('m3', 'agent-x', 'sub-a', 'user', ?, 999, 999, 9.99)",
-            (recent,),
+        run(
+            "INSERT INTO chat_messages (id, agent_name, subscription_id, role, timestamp, context_used, output_tokens, cost, session_id, user_id, user_email, content) "
+            "VALUES ('m3', 'agent-x', 'sub-a', 'user', :r, 999, 999, 9.99, \'s\', 1, \'tester@example.com\', \'c\')",
+            r=recent,
         )
         # running row must NOT count
-        conn.execute(
-            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost) "
-            "VALUES ('e4', 'agent-x', 'sub-a', 'running', ?, 5000, 5.00)",
-            (recent,),
+        run(
+            "INSERT INTO schedule_executions (id, agent_name, subscription_id, status, started_at, context_used, cost, schedule_id, message, triggered_by) "
+            "VALUES ('e4', 'agent-x', 'sub-a', 'running', :r, 5000, 5.00, '__manual__', 'm', 'chat')",
+            r=recent,
         )
-        conn.commit()
-        conn.close()
 
     def test_chat_turn_cost_counted_once(self, sub_ops, tmp_db):
         """THE dedup pin: a chat turn present in both tables contributes its

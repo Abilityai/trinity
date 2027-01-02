@@ -19,7 +19,7 @@ it is kind `user` with its admin owner's role, and that view admits it to every
 room; its answer on this route is pinned as today's behaviour, not ruled here.
 
 Everything goes through the real rooms router (`shared_sessions.router.router`),
-the real rooms service and the real idempotency service, over a temp SQLite DB.
+the real rooms service and the real idempotency service, over the PostgreSQL test harness.
 The principals are the resolved shapes `get_room_principal` hands the route, with
 every scope field set, and that dependency is overridden. The loopback case sends
 a real, signed event-loopback JWT through real authentication instead.
@@ -40,6 +40,7 @@ import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import insert, select
@@ -147,31 +148,9 @@ ADMIN_VIEW = {
 # --------------------------------------------------------------------------- #
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent719-rooms.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def env(db_backend, monkeypatch):
     from db.engine import get_engine
-    from db.tables import (
-        agent_ownership, idempotency_keys, metadata, operator_queue, schedule_executions, users)
-    # `operator_queue` holds person tags, which every room read annotates.
-    metadata.create_all(get_engine(), tables=[
-        agent_ownership, users, schedule_executions, idempotency_keys, operator_queue])
-    # The room tables come from their canonical DDL, not from a `conftest`
-    # import: a bare `from conftest import ...` resolves through `sys.path`
-    # and breaks when another file puts a different directory first.
-    from db.schema import INDEXES, TABLES
-    from sqlalchemy import text
-    room_tables = ("enterprise_rooms", "enterprise_room_participants", "enterprise_room_messages")
-    markers = tuple(f"{name}(" for name in room_tables)
-    with get_engine().begin() as conn:
-        for name in room_tables:
-            conn.execute(text(TABLES[name]))
-        for stmt in INDEXES:
-            if any(marker in stmt for marker in markers):
-                conn.execute(text(stmt))
+    from db.tables import agent_ownership, idempotency_keys, users
     with get_engine().begin() as conn:
         for uid, name, role in ((1, "admin", "admin"), (2, "bob", "creator"),
                                 (3, "carol", "creator")):

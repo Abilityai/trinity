@@ -13,20 +13,21 @@ freeze-on-error would silently stop every schedule in the fleet the moment this
 query broke, which is strictly worse than the bug being fixed.
 
 `src/scheduler` is a standalone package (it cannot import the backend), so the
-DB object is exercised directly against a temp SQLite file rather than mocked.
+DB object is exercised directly against the per-test PostgreSQL database
+(`db_backend` points `DATABASE_URL` at it, and the scheduler reads that).
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from db_harness import db_backend, run  # noqa: F401
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -65,7 +66,6 @@ def _iso(dt: datetime) -> str:
 
 
 def _seed(
-    db_path: Path,
     *,
     freeze: int,
     status: str | None,
@@ -77,45 +77,35 @@ def _seed(
     diverged_since: str | None = None,
     last_check_at: str | None = "now",
 ) -> None:
-    """Minimal schema + one agent's git config and sync state.
+    """One agent's git config and sync state, in the real tables.
 
-    The columns are the ones the gate reads, named as in `db/schema.py`
-    (trinity-enterprise#706 added the divergence inputs). `last_check_at`
+    The columns are the ones the gate reads (trinity-enterprise#706 added the
+    divergence inputs); the other NOT NULL columns get placeholders. `last_check_at`
     defaults to "now": every real row carries it, because the poller's upsert
     stamps it on every write.
     """
     if last_check_at == "now":
         last_check_at = _iso(datetime.now(timezone.utc) - timedelta(seconds=30))
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE agent_git_config (agent_name TEXT PRIMARY KEY, "
-        "freeze_schedules_if_sync_failing INTEGER DEFAULT 0, "
-        "source_mode INTEGER DEFAULT 0, auto_sync_enabled INTEGER DEFAULT 0)"
-    )
-    conn.execute(
-        "CREATE TABLE agent_sync_state (agent_name TEXT PRIMARY KEY, "
-        "last_sync_status TEXT, consecutive_failures INTEGER, "
-        "ahead_main INTEGER DEFAULT 0, behind_main INTEGER DEFAULT 0, "
-        "ahead_working INTEGER DEFAULT 0, behind_working INTEGER DEFAULT 0, "
-        "diverged_since TEXT, last_check_at TEXT)"
-    )
-    conn.execute(
-        "INSERT INTO agent_git_config VALUES (?, ?, ?, ?)",
-        ("a1", freeze, source_mode, auto_sync),
+    run(
+        "INSERT INTO agent_git_config (id, agent_name, github_repo, working_branch, "
+        "instance_id, created_at, freeze_schedules_if_sync_failing, source_mode, "
+        "auto_sync_enabled) VALUES ('gc-1', :a, 'o/r', 'trinity/a1/x', 'x', "
+        "'2026-01-01T00:00:00Z', :f, :sm, :au)",
+        a="a1", f=freeze, sm=source_mode, au=auto_sync,
     )
     if status is not None:
-        conn.execute(
+        run(
             "INSERT INTO agent_sync_state (agent_name, last_sync_status, "
             "consecutive_failures, ahead_working, behind_working, diverged_since, "
-            "last_check_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("a1", status, failures, ahead, behind, diverged_since, last_check_at),
+            "last_check_at, updated_at) VALUES (:a, :st, :fl, :ah, :bh, :ds, :lc, "
+            "'2026-01-01T00:00:00Z')",
+            a="a1", st=status, fl=failures, ah=ahead, bh=behind, ds=diverged_since,
+            lc=last_check_at,
         )
-    conn.commit()
-    conn.close()
 
 
-def _db(db_path: Path):
-    return _scheduler_database_module().SchedulerDatabase(str(db_path))
+def _db():
+    return _scheduler_database_module().SchedulerDatabase()
 
 
 @pytest.mark.parametrize(
@@ -134,31 +124,28 @@ def _db(db_path: Path):
         (1, None, None, False),
     ],
 )
-def test_freeze_predicate(tmp_path, freeze, status, failures, expected):
-    db_path = tmp_path / "t.db"
-    _seed(db_path, freeze=freeze, status=status, failures=failures)
-    assert (_db(db_path).sync_freeze_reason("a1") is not None) is expected
+def test_freeze_predicate(db_backend, freeze, status, failures, expected):
+    _seed(freeze=freeze, status=status, failures=failures)
+    assert (_db().sync_freeze_reason("a1") is not None) is expected
 
 
-def test_unknown_agent_does_not_freeze(tmp_path):
+def test_unknown_agent_does_not_freeze(db_backend):
     """An agent with no git config must never be frozen."""
-    db_path = tmp_path / "t.db"
-    _seed(db_path, freeze=1, status="failed", failures=5)
-    assert _db(db_path).sync_freeze_reason("someone-else") is None
+    _seed(freeze=1, status="failed", failures=5)
+    assert _db().sync_freeze_reason("someone-else") is None
 
 
-def test_fails_open_when_the_query_breaks(tmp_path):
+def test_fails_open_when_the_query_breaks(db_backend):
     """A broken/missing table must fire the schedule, never freeze the fleet.
 
     Freezing on error would turn any schema drift into a silent, fleet-wide
     halt of all scheduled work — worse than the bug this fixes.
     """
-    db_path = tmp_path / "t.db"
-    sqlite3.connect(db_path).close()  # valid DB, no tables at all
-    assert _db(db_path).sync_freeze_reason("a1") is None
+    run("DROP TABLE agent_git_config")
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_threshold_matches_the_backend(tmp_path):
+def test_threshold_matches_the_backend():
     """The scheduler's threshold must stay in step with the backend's.
 
     trinity-enterprise#706: both read it from ONE policy module (vendored
@@ -178,54 +165,22 @@ def test_threshold_matches_the_backend(tmp_path):
     assert "sync_freeze_policy" in view
 
 
-def test_mapping_only_rows_still_freeze(tmp_path, monkeypatch):
+def test_mapping_only_rows_still_freeze(db_backend):
     """PostgreSQL rows (#300) are RealDictCursor mappings with NO positional
     access — `row[0]` raises KeyError there, which the fail-open except would
     swallow, leaving the freeze silently inert on every PG deploy. Pin that the
     predicate reads columns by name (`row["col"]`, the module convention)."""
-    from contextlib import contextmanager
-
-    db_path = tmp_path / "t.db"
-    _seed(db_path, freeze=1, status="failed", failures=5)
-    db = _db(db_path)
-
-    class _DictRowCursor:
-        """sqlite3 cursor whose rows are plain dicts (mapping-only access)."""
-
-        def __init__(self, cur):
-            self._cur = cur
-
-        def execute(self, sql, params=()):
-            self._cur.execute(sql, params)
-            return self
-
-        def fetchone(self):
-            row = self._cur.fetchone()
-            return None if row is None else dict(row)
-
-    @contextmanager
-    def dict_row_connection():
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield type(
-                "Conn", (), {"cursor": lambda self: _DictRowCursor(conn.cursor())}
-            )()
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(db, "get_connection", dict_row_connection)
-    assert db.sync_freeze_reason("a1") is not None
+    _seed(freeze=1, status="failed", failures=5)
+    assert _db().sync_freeze_reason("a1") is not None
 
 
 # ---------------------------------------------------------------------------
 # trinity-enterprise#706: the freeze also keys on divergence age (work agents)
 # ---------------------------------------------------------------------------
 
-def _diverged_seed(db_path, *, age: timedelta, **kw):
+def _diverged_seed(*, age: timedelta, **kw):
     kw.setdefault("freeze", 1)
     _seed(
-        db_path,
         status="success",
         failures=0,
         ahead=kw.pop("ahead", 7),
@@ -234,96 +189,59 @@ def _diverged_seed(db_path, *, age: timedelta, **kw):
     )
 
 
-def test_divergence_past_24h_freezes_a_work_agent(tmp_path):
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=24, seconds=1))
-    db = _db(db_path)
+def test_divergence_past_24h_freezes_a_work_agent(db_backend):
+    _diverged_seed(age=timedelta(hours=24, seconds=1))
+    db = _db()
     reason = db.sync_freeze_reason("a1")
     assert reason is not None and reason.startswith("diverged 0 behind / 7 ahead for 24h")
 
 
-def test_divergence_under_24h_fires(tmp_path):
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=24) - timedelta(seconds=1))
-    assert _db(db_path).sync_freeze_reason("a1") is None
+def test_divergence_under_24h_fires(db_backend):
+    _diverged_seed(age=timedelta(hours=24) - timedelta(seconds=1))
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_control_arm_no_divergence_clock_fires(tmp_path):
+def test_control_arm_no_divergence_clock_fires(db_backend):
     """The SAME row with diverged_since NULL fires — the freeze above comes
     from divergence, not from anything ambient in the seed."""
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=None)
-    assert _db(db_path).sync_freeze_reason("a1") is None
+    _diverged_seed(age=None)
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_a_deployment_never_divergence_freezes(tmp_path):
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=300), source_mode=1, auto_sync=0)
-    assert _db(db_path).sync_freeze_reason("a1") is None
+def test_a_deployment_never_divergence_freezes(db_backend):
+    _diverged_seed(age=timedelta(hours=300), source_mode=1, auto_sync=0)
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_fork_to_own_divergence_freezes(tmp_path):
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=30), source_mode=1, auto_sync=1)
-    assert _db(db_path).sync_freeze_reason("a1") is not None
+def test_fork_to_own_divergence_freezes(db_backend):
+    _diverged_seed(age=timedelta(hours=30), source_mode=1, auto_sync=1)
+    assert _db().sync_freeze_reason("a1") is not None
 
 
-def test_a_stale_observation_does_not_divergence_freeze(tmp_path):
+def test_a_stale_observation_does_not_divergence_freeze(db_backend):
     """D6: fail open when the poller has not seen the agent for 15+ minutes."""
-    db_path = tmp_path / "t.db"
     _diverged_seed(
-        db_path, age=timedelta(hours=30),
+        age=timedelta(hours=30),
         last_check_at=_iso(datetime.now(timezone.utc) - timedelta(minutes=16)),
     )
-    assert _db(db_path).sync_freeze_reason("a1") is None
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_divergence_needs_the_owner_opt_in(tmp_path):
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=30), freeze=0)
-    assert _db(db_path).sync_freeze_reason("a1") is None
+def test_divergence_needs_the_owner_opt_in(db_backend):
+    _diverged_seed(age=timedelta(hours=30), freeze=0)
+    assert _db().sync_freeze_reason("a1") is None
 
 
-def test_sync_failing_reason_names_the_failures(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed(db_path, freeze=1, status="failed", failures=4)
-    assert _db(db_path).sync_freeze_reason("a1").startswith(
+def test_sync_failing_reason_names_the_failures(db_backend):
+    _seed(freeze=1, status="failed", failures=4)
+    assert _db().sync_freeze_reason("a1").startswith(
         "last sync failed (seen on 4 polls)")
 
 
-def test_mapping_only_rows_divergence_freeze(tmp_path, monkeypatch):
+def test_mapping_only_rows_divergence_freeze(db_backend):
     """The PG RealDictCursor shape (#300) for the new divergence columns."""
-    from contextlib import contextmanager
-
-    db_path = tmp_path / "t.db"
-    _diverged_seed(db_path, age=timedelta(hours=30))
-    db = _db(db_path)
-
-    class _DictRowCursor:
-        def __init__(self, cur):
-            self._cur = cur
-
-        def execute(self, sql, params=()):
-            self._cur.execute(sql, params)
-            return self
-
-        def fetchone(self):
-            row = self._cur.fetchone()
-            return None if row is None else dict(row)
-
-    @contextmanager
-    def dict_row_connection():
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield type(
-                "Conn", (), {"cursor": lambda self: _DictRowCursor(conn.cursor())}
-            )()
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(db, "get_connection", dict_row_connection)
-    assert db.sync_freeze_reason("a1") is not None
+    _diverged_seed(age=timedelta(hours=30))
+    assert _db().sync_freeze_reason("a1") is not None
 
 
 # ---------------------------------------------------------------------------
