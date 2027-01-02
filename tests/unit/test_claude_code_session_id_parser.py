@@ -363,7 +363,8 @@ def test_process_stream_line_does_not_overwrite_tokens_from_result_usage():
     assert metadata.context_window == 200_000
 
     # tokens must reflect the LATEST assistant per-call values, NOT cumulative result.usage
-    assert metadata.input_tokens == 120_000, "result.usage cumulative tokens leaked into metadata"
+    # input_tokens is the full prompt: per-call input + cache_read + cache_creation.
+    assert metadata.input_tokens == 230_000, "result.usage cumulative tokens leaked into metadata"
     assert metadata.cache_read_tokens == 110_000
     assert metadata.output_tokens == 4_000
     assert metadata.cache_creation_tokens == 0
@@ -403,6 +404,7 @@ def test_parse_stream_json_output_does_not_overwrite_tokens_from_result_usage():
 
     assert metadata.cost_usd == 1.234
     assert metadata.context_window == 200_000
-    assert metadata.input_tokens == 120_000, "result.usage cumulative tokens leaked into metadata"
+    # input_tokens is the full prompt: per-call input + cache_read + cache_creation.
+    assert metadata.input_tokens == 230_000, "result.usage cumulative tokens leaked into metadata"
     assert metadata.cache_read_tokens == 110_000
     assert metadata.output_tokens == 4_000
