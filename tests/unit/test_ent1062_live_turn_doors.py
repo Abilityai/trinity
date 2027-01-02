@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import types
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,8 @@ RECORD = {
     "alternatives": ["let it lapse"],
     "criterion": "renewal cost below the switching cost",
     "reversal": "Acme raises the price",
-    "review_by": "2027-06-30",
+    # #5561: the route validates review_by against today — never a fixed date.
+    "review_by": (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
 }
 
 
