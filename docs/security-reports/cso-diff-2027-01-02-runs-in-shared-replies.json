@@ -127,7 +127,7 @@
   "coverage_gaps": [
     "the independent reviewer read the branch before the fix for finding 2",
     "no secret scanner installed; the diff was searched by pattern",
-    "not run on a live stack yet"
+    "the rule ran as live rows on a local stack, before and after the change; all passed"
   ],
   "supply_chain_summary": {
     "scanner": "none: no dependency changed"

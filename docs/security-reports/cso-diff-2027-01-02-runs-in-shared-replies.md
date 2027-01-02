@@ -1,4 +1,4 @@
-# /cso --diff: an agent reads no runs in a turn whose reply other people may read
+# /cso --diff: run reads ask who reads the turn's reply
 
 Date 2027-01-02 · daily gate · diff against `acc0140d9` · not a full run.
 
@@ -40,7 +40,7 @@ They are written in `docs/memory/architecture/security.md` §5d, and none passed
 
 - The independent reviewer read the branch after the fix for finding 1 and before the fix for finding 2. The second fix was proved by tests, not by a second independent review.
 - No secret scanner was installed; the diff was searched by pattern.
-- Not run on a live stack yet.
+- The rule ran as live rows on a local stack, before and after the change; all passed.
 - Phases 3, 4, 5 and 8 have no overlap with the diff.
 
 ## Trend
