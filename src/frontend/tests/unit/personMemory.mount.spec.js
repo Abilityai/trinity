@@ -16,6 +16,8 @@ vi.mock('../../src/api', () => ({
 }))
 
 import api from '../../src/api'
+import LoadFailed from '../../src/components/LoadFailed.vue'
+import BaseButton from '../../src/components/base/BaseButton.vue'
 import PersonMemorySection from '../../src/components/agent-settings/PersonMemorySection.vue'
 import { usePersonMemoryStore } from '../../src/stores/personMemory'
 
@@ -113,6 +115,23 @@ describe('PersonMemorySection — the people list', () => {
     expect(q('[data-testid="person-memory-total"]').textContent).toContain('2 people')
   })
 
+  it('keeps the compact list minimum through loading, empty and ready (#4877)', async () => {
+    serve({ people: { ...PEOPLE, total: 0, people: [] } })
+    w = mount(PersonMemorySection, { props: { agentName: AGENT }, attachTo: document.body })
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
+    const bars = w.get('.skeleton-loader').findAll('[style*="height"]')
+    expect(bars.map((bar) => bar.element.style.height)).toEqual(['64px'])
+    await flushPromises()
+    expect(q('[data-testid="person-memory-empty"]')).not.toBeNull()
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
+    w.unmount(); document.body.innerHTML = ''
+
+    setActivePinia(createPinia())
+    serve()
+    await mountSection()
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
+  })
+
   it('an empty agent says so only after a read that succeeded; a failed read is a failed state', async () => {
     serve({ people: { ...PEOPLE, total: 0, people: [] } })
     await mountSection()
@@ -123,7 +142,22 @@ describe('PersonMemorySection — the people list', () => {
     api.get.mockRejectedValue(new Error('network'))
     await mountSection()
     expect(q('[data-testid="person-memory-empty"]')).toBeNull()
-    expect(document.body.textContent).toContain("Couldn't load person memory")
+    const region = w.get('[data-testid="person-memory-region"]')
+    expect(region.classes()).toContain('min-h-16')
+    const failed = region.get('[data-testid="person-memory-failed"]')
+    expect(failed.attributes('role')).toBe('alert')
+    expect(failed.text()).toContain("Couldn't load person memory")
+    // The primitive, not a lookalike, and its retry is the button primitive.
+    const primitive = w.findComponent(LoadFailed)
+    expect(primitive.props('compact')).toBe(true)
+    expect(primitive.findComponent(BaseButton).exists()).toBe(true)
+
+    api.get.mockClear()
+    serve({ people: { ...PEOPLE, total: 0, people: [] } })
+    await failed.get('button').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith(`${BASE}/person-memory`, { params: { offset: 0, limit: 50 } })
+    expect(q('[data-testid="person-memory-empty"]')).not.toBeNull()
   })
 })
 
@@ -233,6 +267,8 @@ describe('PersonMemoryModal — one person', () => {
     serve()
     await openAnn()
     const input = document.querySelector('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-input"]')
+    const region = q('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-region"]')
+    expect(region.classList.contains('min-h-10')).toBe(true)
     input.value = 'invoices'
     input.dispatchEvent(new Event('input'))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))

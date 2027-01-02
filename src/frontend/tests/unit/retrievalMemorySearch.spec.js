@@ -3,7 +3,7 @@
  * trinity-enterprise#1028 — the owner searches what an agent remembers, MOUNTED.
  *
  * The search box drives `GET /api/agents/{name}/retrieval-memory/search` and
- * the results region has four honest faces on one footprint: idle (no search
+ * the compact results region shows idle (no search
  * yet), loading (no data for this query), empty (a fetch that SUCCEEDED and
  * returned nothing), ready (hits with their `(date, source)` line and a
  * relevance percent), plus a failed verb that persists as an InlineError while
@@ -54,6 +54,28 @@ describe('RetrievalMemorySearch (agent settings → Memory)', () => {
     expect(api.get).not.toHaveBeenCalled()
   })
 
+  it('keeps the compact results minimum through idle, loading, hits and empty (#4877)', async () => {
+    const region = (w) => w.get('[data-testid="retrieval-memory-search-region"]')
+    const w = mount(RetrievalMemorySearch, { props: { agentName: 'analyst' } })
+    expect(region(w).classes()).toContain('min-h-10')
+
+    let resolve
+    api.get.mockReturnValueOnce(new Promise((r) => { resolve = r }))
+    await w.get('[data-testid="retrieval-memory-search-input"]').setValue('report')
+    await w.get('[data-testid="retrieval-memory-search-input"]').trigger('keydown.enter')
+    expect(region(w).classes()).toContain('min-h-10')
+    const bars = region(w).get('.skeleton-loader').findAll('[style*="height"]')
+    expect(bars.map((bar) => bar.element.style.height)).toEqual(['40px'])
+    resolve({ data: HITS })
+    await flushPromises()
+    expect(region(w).classes()).toContain('min-h-10')
+
+    api.get.mockResolvedValueOnce({ data: [] })
+    await search(w, 'unicorns')
+    expect(w.find('[data-testid="retrieval-memory-search-empty"]').exists()).toBe(true)
+    expect(region(w).classes()).toContain('min-h-10')
+  })
+
   it('Enter searches the agent scope with q and k', async () => {
     api.get.mockResolvedValue({ data: HITS })
     const w = mount(RetrievalMemorySearch, { props: { agentName: 'analyst' } })
@@ -99,7 +121,9 @@ describe('RetrievalMemorySearch (agent settings → Memory)', () => {
     api.get.mockRejectedValueOnce({ response: { data: { detail: { code: 'memory_off', message: 'Retrieval memory is off for this agent.' } } } })
     const w = mount(RetrievalMemorySearch, { props: { agentName: 'analyst' } })
     await search(w, 'invoices')
-    expect(w.get('[data-testid="retrieval-memory-search-error"]').text()).toContain('Retrieval memory is off')
+    const region = w.get('[data-testid="retrieval-memory-search-region"]')
+    expect(region.classes()).toContain('min-h-10')
+    expect(region.get('[data-testid="retrieval-memory-search-error"]').text()).toContain('Retrieval memory is off')
     expect(w.text()).not.toContain('0 facts')
     expect(w.find('[data-testid="retrieval-memory-search-empty"]').exists()).toBe(false)
     expect(w.find('[data-testid="retrieval-memory-search-idle"]').exists()).toBe(false)
