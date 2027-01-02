@@ -87,7 +87,7 @@ Lists every `trinity-*` and `agent-*` container with its status, then probes the
 ./scripts/restart.sh
 ```
 
-Restarts all platform services using `docker compose restart` — not `down/up`, which would orphan running agent containers by removing the `trinity-agent-network`.
+Restarts all platform services using `docker compose restart` — not `down/up`, which would orphan running agent containers by removing the `trinity-agent-network`. It keeps the existing containers, so it does not apply a rebuilt image.
 
 ### Update Trinity
 
@@ -151,8 +151,9 @@ If an update breaks the instance:
 # Rebuild platform services from the reverted code
 ./scripts/run.sh "cd ~/trinity && docker compose -f docker-compose.prod.yml build --no-cache backend frontend mcp-server scheduler"
 
-# Restart
-./scripts/restart.sh
+# Start the rebuilt images (restart.sh would keep the old ones). With the enterprise
+# overlay, add -f docker-compose.prod.enterprise.yml here and in the build above.
+./scripts/run.sh "cd ~/trinity && docker compose -f docker-compose.prod.yml up -d"
 ```
 
 On a **hosted** install there is nothing to rebuild. Set `TRINITY_IMAGE_TAG` in the server's `.env` back to the previous release, check out the matching tag, and re-run `start.sh --hosted`, which also pulls that release's agent base image. An install on the bundled PostgreSQL cannot roll back to v0.9.5 or earlier — see [Upgrading → Rollback](upgrading.md#rollback).

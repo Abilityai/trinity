@@ -253,7 +253,7 @@ The `/mcp` proxy on the production nginx means an install that exposes only port
 
 ## Restart vs. Down
 
-> **Use `docker compose restart`, not `down/up`.** `docker compose down` removes the `trinity-agent-network`, which orphans every running agent container — they keep running but lose their network and have to be removed and recreated. `restart` preserves both the agents and the network. The only times to use `down` are: (1) intentional full teardown, (2) recovering from a corrupted compose state.
+> **Use `docker compose restart`, not `down/up`.** `docker compose down` removes the `trinity-agent-network`, which orphans every running agent container — they keep running but lose their network and have to be removed and recreated. `restart` preserves both the agents and the network. It also keeps each container's image, so after a rebuild use `up -d` instead — see [Upgrading → Step 4](upgrading.md#step-4-start-the-new-images). The only times to use `down` are: (1) intentional full teardown, (2) recovering from a corrupted compose state.
 
 ```bash
 # Correct way to restart platform services

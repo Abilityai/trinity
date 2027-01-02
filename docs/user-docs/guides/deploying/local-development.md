@@ -147,7 +147,8 @@ If you add or remove a Python dependency (edit `requirements.txt`) or change the
 ```bash
 docker compose build backend   # after requirements.txt change
 docker compose build frontend  # after package.json change
-docker compose up -d backend   # restart after rebuild
+docker compose up -d backend   # start the rebuilt backend image
+docker compose up -d -V --no-deps frontend  # start the rebuilt frontend image with its new packages
 ```
 
 ## Viewing Logs
