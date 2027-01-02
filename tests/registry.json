@@ -13874,6 +13874,17 @@
         "unit"
       ],
       "description": "A chat, a person's chat and a task continue a conversation on another subscription, on the platform API key and back, against a stand-in claude that stops the way Claude Code's changelog describes unless --allow-account-switch is passed; only a resume carries the flag, a control run without it stops, and the image pins a release that knows the flag."
+    },
+    {
+      "file": "unit/test_5077_fill_leaves_the_platform_default.py",
+      "feature": "#5077",
+      "added": "2027-01-02",
+      "categories": [
+        "backend",
+        "database",
+        "unit"
+      ],
+      "description": "An agent whose owner chose no model keeps following the platform default. Over a real ownership table, with the fill's and the resolver's own readers, the four upgrade cases of the report: a turn on the old default, no turn, a turn on the step-down model, and a turn on the current default, each followed by a backend boot and a changed platform default, resolve to the new default. A model one turn named is not stored and the agent's live model is not read. A model from Settings, the container env or template.yaml is kept, also when it equals the default of the day; a fresh install fills nothing."
     }
   ]
 }
