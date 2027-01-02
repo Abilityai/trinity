@@ -32,6 +32,7 @@ Every value in this file is inert.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import re
@@ -491,6 +492,33 @@ _ENV_WRITER_MODULES = {
 _QUOTED = re.compile(r"['\"]([A-Za-z0-9_]+)['\"]")
 
 
+def _names_it_may_write(source: str) -> set:
+    """Every quoted name in a module, less a list the module only removes from
+    the environment (#5581). That is a constant whose every use is
+    ``for name in LIST: env_vars.pop(name, None)``: a name in it is never
+    written. Only the list's own lines are left out, so the same name anywhere
+    else in the module still counts, and any other use of the list brings all
+    its names back."""
+    tree = ast.parse(source)
+    removals, uses = {}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            uses[node.id] = uses.get(node.id, 0) + 1
+        if (isinstance(node, ast.For) and isinstance(node.iter, ast.Name)
+                and isinstance(node.target, ast.Name) and not node.orelse
+                and [ast.unparse(line) for line in node.body]
+                == [f"env_vars.pop({node.target.id}, None)"]):
+            removals[node.iter.id] = removals.get(node.iter.id, 0) + 1
+    lines = source.splitlines()
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and removals.get(node.targets[0].id, 0) == uses.get(node.targets[0].id, 0) > 0):
+            for number in range(node.lineno - 1, node.end_lineno):
+                lines[number] = ""
+    return set(_QUOTED.findall("\n".join(lines)))
+
+
 def test_every_module_that_writes_an_agent_s_environment_is_accounted_for():
     found = {
         str(path.relative_to(_BACKEND))
@@ -507,11 +535,29 @@ def test_every_secret_the_backend_writes_into_an_agent_is_reserved():
     names = set(settings_service.OPENCODE_PROVIDER_ENV_KEYS) | set(template_service._PLATFORM_INJECTED_EXACT)
     for rel, how in _ENV_WRITER_MODULES.items():
         if how == "scan":
-            names.update(m.group(1) for m in _QUOTED.finditer((_BACKEND / rel).read_text()))
+            names |= _names_it_may_write((_BACKEND / rel).read_text())
     secrets = sorted(n for n in names if _SECRET_SHAPED.fullmatch(n))
     assert "GH_TOKEN" in secrets and "TRINITY_MCP_API_KEY" in secrets  # the scan reads
     assert [n for n in secrets
             if policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None] == []
+
+
+_DROPS = 'GONE = ("ACME_KEY",)\nfor name in GONE:\n    env_vars.pop(name, None)\n'
+
+
+def test_a_name_that_is_only_removed_is_not_one_the_backend_writes():
+    assert _names_it_may_write(_DROPS) == set()
+
+
+@pytest.mark.parametrize("write", [
+    'env_vars["ACME_KEY"] = value',
+    'env_vars.update({"ACME_KEY": value})',
+    "for name in GONE:\n    env_vars[name] = value",
+    "env_vars.update(dict.fromkeys(GONE, value))",
+    "for name in GONE:\n    env_vars.pop(name, None)\n    env_vars[name] = value",
+])
+def test_a_name_that_is_also_written_still_counts(write):
+    assert _names_it_may_write(_DROPS + write) == {"ACME_KEY"}
 
 
 # ---------------------------------------------------------------------------
