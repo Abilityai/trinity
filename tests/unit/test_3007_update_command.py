@@ -117,6 +117,13 @@ case "$1" in
         default_json='{"services": {}}'
         printf '%s\n' "${STUB_COMPOSE_JSON:-$default_json}"; exit "${STUB_COMPOSE_JSON_RC:-0}" ;;
       *"config -q"*) exit "${STUB_COMPOSE_CONFIG_RC:-0}" ;;
+      *" run "*" --entrypoint "*" backend "*)
+        # A one-off backend container: run its entrypoint here, stdin included.
+        entry=""
+        while [ "$1" != backend ]; do [ "$1" != --entrypoint ] || entry="$2"; shift; done
+        shift
+        [ "$entry" != python ] || entry="$STUB_PYTHON"
+        exec "$entry" "$@" ;;
       *" build"*) exit "${STUB_BUILD_RC:-0}" ;;
       *" up"*) exit "${STUB_UP_RC:-0}" ;;
     esac
@@ -293,8 +300,7 @@ class Instance:
         return ",".join(str(self.root / n) for n in names)
 
     # -- run -----------------------------------------------------------------
-    def run(self, *args: str, env: dict | None = None, stdin: str = "",
-            script: Path | None = None) -> subprocess.CompletedProcess:
+    def env(self, extra: dict | None = None) -> dict:
         base_env = {
             "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(self.tmp),
@@ -311,10 +317,14 @@ class Instance:
         }
         if shutil.which("python3"):
             base_env["PATH"] += ":" + str(Path(shutil.which("python3")).parent)
+        return {**base_env, **(extra or {})}
+
+    def run(self, *args: str, env: dict | None = None, stdin: str = "",
+            script: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(script or self.root / "scripts" / "deploy" / "update.sh"), *args],
             cwd=self.root, capture_output=True, text=True, input=stdin,
-            env={**base_env, **(env or {})}, timeout=120,
+            env=self.env(env), timeout=120,
         )
 
     # -- observations ----------------------------------------------------------
@@ -924,8 +934,7 @@ def test_postgres_rollback_prints_pg_restore_of_the_dump(tmp_path):
     _schema(inst, "after002")
     proc = inst.run("--rollback", "--yes", env=env)
     assert proc.returncode != 0
-    assert "pg_restore --no-owner" in proc.stderr
-    assert "/data/backups/pre-update-20261015-120000.dump" in proc.stderr
+    assert "- restore /data/backups/pre-update-20261015-120000.dump" in proc.stderr
 
 
 def test_rollback_with_db_restored_skips_the_schema_check(tmp_path):
@@ -1276,35 +1285,250 @@ def test_hosted_rollback_without_a_concrete_tag_is_refused(tmp_path, label):
     assert not any(c.startswith("start.sh") for c in inst.calls_list())
 
 
-def test_printed_postgres_restore_empties_the_schema_before_restoring(tmp_path):
-    """`pg_restore --clean` drops only what the dump holds; tables from the newer
-    migrations survive it while alembic_version goes back."""
+# --------------------------------------------------------------------------- #
+# The three printed steps on PostgreSQL, run as the operator runs them (#5078)
+# --------------------------------------------------------------------------- #
+
+_DUMP = "/data/backups/pre-update-20261015-120000.dump"
+
+# pg_restore 17 writes this statement itself, whatever wrote the copy, and a
+# PostgreSQL 16 server does not know the setting.
+_UNKNOWN_SETTING = (
+    'pg_restore: error: could not execute query: ERROR:  unrecognized configuration parameter "transaction_timeout"\n'
+    "Command was: SET transaction_timeout = 0;\n"
+)
+_ONE_IGNORED = "pg_restore: warning: errors ignored on restore: 1\n"
+
+_FAKE_PSQL = r"""printf 'psql %s\n' "$*" >> "$PG_CALLS"
+echo "psql: what the server said" >&2
+exit "${FAKE_PSQL_RC:-0}"
+"""
+_FAKE_PG_RESTORE = r"""printf 'pg_restore %s\n' "$*" >> "$PG_CALLS"; printf 'pgpassword %s\n' "$PGPASSWORD" >> "$PG_CALLS"
+case "$*" in *--list*) [ "${FAKE_LIST_RC:-0}" = 0 ] || echo "pg_restore: error: cannot read this copy" >&2; exit "${FAKE_LIST_RC:-0}" ;; esac
+if [ "$LC_ALL" = C ]; then cat "$FAKE_RESTORE_STDERR" >&2; else echo "pg_restore: Fehler: in another language" >&2; fi
+exit "$FAKE_RESTORE_RC"
+"""
+
+
+def _refused_pg_rollback(tmp_path: Path, dump: str = _DUMP) -> tuple[Instance, dict, str]:
+    """An instance updated across a migration, and what its refused rollback printed."""
     (tmp_path / "i").mkdir()
     inst = Instance(tmp_path / "i", enterprise=False)
     f = _schema(inst, "before01")
-    env = _no_ent(inst, STUB_SCHEMA_FILE=str(f),
-                  STUB_BACKUP_JSON='{"status": "ok", "path": "/data/backups/pre-update-20261015-120000.dump"}')
+    env = _no_ent(inst, STUB_SCHEMA_FILE=str(f), STUB_BACKUP_JSON=json.dumps({"status": "ok", "path": dump}))
     assert inst.run("--yes", env=env).returncode == 0
     _schema(inst, "after002")
-    err = inst.run("--rollback", "--yes", env=env).stderr
-    assert "--clean" not in err
-    payload = re.search(r"^\s*'(.*pg_restore.*)'$", err, re.MULTILINE).group(1)
+    refused = inst.run("--rollback", "--yes", env=env)
+    assert refused.returncode != 0
+    return inst, env, refused.stderr
 
-    log = tmp_path / "restore.log"
-    bin_dir = tmp_path / "pgbin"
-    bin_dir.mkdir()
-    for tool in ("psql", "pg_restore"):
-        p = bin_dir / tool
-        p.write_text(f'#!/bin/sh\nprintf \'{tool} %s\\n\' "$*" >> "{log}"\n')
-        p.chmod(0o755)
-    proc = subprocess.run(["sh", "-c", payload], capture_output=True, text=True, env={
-        "PATH": f"{bin_dir}:/usr/bin:/bin", "DATABASE_URL": "postgresql+psycopg://u:p@db/t"})
+
+def _run_printed_steps(inst: Instance, env: dict, printed: str, **extra: str) -> subprocess.CompletedProcess:
+    """Paste the three printed commands as one chain that stops on a failure."""
+    steps = [re.sub(r"\\\n\s*", "", "\n".join(re.findall(r"^ {8,}(\S.*)$", block, re.MULTILINE)))
+             for block in re.split(r"^ {3}[123]\. ", printed, flags=re.MULTILINE)[1:]]
+    assert len(steps) == 3, printed
+    assert all("\n" not in step for step in steps), steps
+    return subprocess.run(
+        ["bash", "-c", " && ".join(steps)], cwd=inst.root, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, env={**inst.env(env), "STUB_PYTHON": sys.executable,
+                                       "PYTHONPATH": str(_REPO / "src" / "backend"),
+                                       "REDIS_URL": "redis://backend:pw@localhost:6379/0", **extra})
+
+
+def _run_steps_with_fake_tools(tmp_path: Path, stderr: str, rc: int, **extra: str):
+    pytest.importorskip("sqlalchemy")
+    inst, env, printed = _refused_pg_rollback(tmp_path)
+    _fake_bin(tmp_path, "psql", _FAKE_PSQL)
+    fakebin = _fake_bin(tmp_path, "pg_restore", _FAKE_PG_RESTORE)
+    (tmp_path / "stderr.txt").write_text(stderr)
+    log = tmp_path / "pg.log"
+    log.write_text("")
+    proc = _run_printed_steps(
+        inst, env, printed, PATH=f"{fakebin}:{inst.env(env)['PATH']}", PG_CALLS=str(log),
+        FAKE_RESTORE_STDERR=str(tmp_path / "stderr.txt"), FAKE_RESTORE_RC=str(rc),
+        DATABASE_URL="postgresql+psycopg://trinity:s3cret@db:5432/trinity?sslmode=require", **extra)
+    return inst, proc, log.read_text()
+
+
+@pytest.mark.parametrize("stderr,rc", [
+    (_UNKNOWN_SETTING + _ONE_IGNORED, 1),
+    ("WARNING:  database has a collation version mismatch\n" + _UNKNOWN_SETTING + _ONE_IGNORED, 1),
+    ("", 0),
+], ids=["server-16", "server-16-with-a-server-warning", "server-17"])
+def test_printed_postgres_steps_run_as_one_chain_after_a_complete_restore(tmp_path, stderr, rc):
+    inst, proc, _ = _run_steps_with_fake_tools(tmp_path, stderr, rc)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "pg_restore: error" not in proc.stdout + proc.stderr
+    assert f"restored from {_DUMP}" in proc.stdout
+    assert inst.version() == "1.0.0", "step 3 must have been reached"
+
+
+@pytest.mark.parametrize("stderr,rc", [
+    (_UNKNOWN_SETTING + 'pg_restore: error: could not execute query: ERROR:  role "gone" does not exist\n'
+     "Command was: GRANT SELECT ON TABLE public.t TO gone;\n" + _ONE_IGNORED.replace("1", "2"), 1),
+    ('pg_restore: error: could not execute query: ERROR:  role "gone" does not exist\n'
+     "Command was: GRANT SELECT ON TABLE public.t TO gone;\n" + _ONE_IGNORED, 1),
+    (_UNKNOWN_SETTING + "pg_restore: error: could not read from input file: end of file\n", 1),
+    (_UNKNOWN_SETTING, 1),
+    (_UNKNOWN_SETTING + "pg_restore: warning: unexpected extra results during COPY of table \"t\"\n" + _ONE_IGNORED, 1),
+    (_UNKNOWN_SETTING.replace("unrecognized configuration parameter", "permission denied to set parameter")
+     + _ONE_IGNORED, 1),
+    (_UNKNOWN_SETTING + _ONE_IGNORED, 137),
+    ("", 1),
+], ids=["a-second-error", "another-error", "copy-cut-short", "no-count", "extra-warning",
+        "another-reason", "killed", "no-message"])
+def test_a_failed_postgres_restore_stops_the_chain(tmp_path, stderr, rc):
+    inst, proc, _ = _run_steps_with_fake_tools(tmp_path, stderr, rc)
+    assert proc.returncode != 0
+    assert stderr in proc.stderr, "pg_restore's own words must reach the operator"
+    assert "FAILED" in proc.stderr
+    assert inst.version() == "1.1.0", "step 3 must not run on an incomplete database"
+
+
+def test_printed_postgres_restore_empties_the_schema_before_restoring(tmp_path):
+    """`pg_restore --clean` drops only what the dump holds; tables from the newer
+    migrations survive it while alembic_version goes back."""
+    _, proc, log = _run_steps_with_fake_tools(tmp_path, _UNKNOWN_SETTING + _ONE_IGNORED, 1)
     assert proc.returncode == 0, proc.stderr
-    calls = log.read_text().splitlines()
-    assert "DROP SCHEMA public CASCADE" in calls[0] and "CREATE SCHEMA public" in calls[0]
-    assert "ON_ERROR_STOP=1" in calls[0]
-    assert calls[1].startswith("pg_restore --no-owner")
-    assert "postgresql+psycopg" not in "".join(calls), "libpq rejects the SQLAlchemy driver suffix"
+    calls = [c for c in log.splitlines() if not c.startswith("pgpassword")]
+    assert calls[0].startswith("pg_restore --list") and _DUMP in calls[0]
+    assert "DROP SCHEMA public CASCADE" in calls[1] and "CREATE SCHEMA public" in calls[1]
+    assert "ON_ERROR_STOP=1" in calls[1]
+    assert calls[2].startswith("pg_restore --no-owner") and calls[2].endswith(_DUMP)
+    assert len(calls) == 3 and "--clean" not in log
+    assert "+psycopg" not in log, "libpq rejects the SQLAlchemy driver suffix"
+    assert "sslmode=require" in calls[1] and "sslmode=require" in calls[2]
+    assert "s3cret" not in "".join(calls), "the password must never reach argv"
+    assert "pgpassword s3cret" in log
+
+
+def test_an_unreadable_copy_is_refused_before_the_schema_is_dropped(tmp_path):
+    inst, proc, log = _run_steps_with_fake_tools(tmp_path, "", 0, FAKE_LIST_RC="1")
+    assert proc.returncode != 0
+    assert "cannot read this copy" in proc.stderr and "was not touched" in proc.stderr
+    assert "DROP SCHEMA" not in log
+    assert inst.version() == "1.1.0"
+
+
+def test_a_schema_that_cannot_be_emptied_is_not_restored_into(tmp_path):
+    inst, proc, log = _run_steps_with_fake_tools(tmp_path, "", 0, FAKE_PSQL_RC="3")
+    assert proc.returncode != 0
+    assert "what the server said" in proc.stderr
+    assert "--no-owner" not in log
+    assert inst.version() == "1.1.0"
+
+
+def test_restore_mode_refuses_a_sqlite_install(tmp_path):
+    proc = _helper(["restore", _DUMP], {"TRINITY_DB_PATH": str(tmp_path / "trinity.db"), "PATH": os.environ["PATH"]})
+    assert proc.returncode != 0
+    assert "PostgreSQL" in _last_json(proc)["error"]
+
+
+# The same chain against a real server. It needs TEST_POSTGRES_URL and the
+# client tools (psql, pg_dump, pg_restore) on PATH.
+
+class _LivePg:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def sql(self, sql: str) -> str:
+        proc = subprocess.run(["psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", self.url, "-c", sql],
+                              capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    def script(self) -> str:
+        """The whole database as SQL, without the per-run lines."""
+        out = subprocess.run(["pg_dump", "-d", self.url], capture_output=True, text=True, check=True).stdout
+        return "\n".join(line for line in out.splitlines() if not re.match(r"\\(un)?restrict ", line))
+
+
+def _major(tool: str) -> int:
+    out = subprocess.run([tool, "--version"], capture_output=True, text=True, check=True).stdout
+    return int(re.search(r"(\d+)", out).group(1))
+
+
+@pytest.fixture
+def live_pg():
+    url = os.getenv("TEST_POSTGRES_URL")  # conftest refuses a database not named for tests
+    if not url:
+        pytest.skip("TEST_POSTGRES_URL not set")
+    missing = [t for t in ("psql", "pg_dump", "pg_restore") if shutil.which(t) is None]
+    if missing:
+        pytest.skip(f"no {', '.join(missing)} on PATH")
+    pg = _LivePg(url)
+    empty = "DROP SCHEMA public CASCADE; CREATE SCHEMA public"
+    pg.sql(empty)
+    pg.sql("CREATE TABLE alembic_version (version_num varchar(255) PRIMARY KEY);"
+           "INSERT INTO alembic_version VALUES ('0124_before');"
+           "CREATE TABLE agents (id bigserial PRIMARY KEY, note text);"
+           "CREATE INDEX idx_agents_note ON agents (note);"
+           "INSERT INTO agents (note) SELECT 'agent ' || g FROM generate_series(1, 5000) g;"
+           # A row may hold the very statement: it is data and must survive.
+           "INSERT INTO agents (note) VALUES ('SET transaction_timeout = 0;')")
+    yield pg
+    pg.sql(empty)
+
+
+def _take_copy(pg: _LivePg, tmp_path: Path) -> Path:
+    """The pre-update copy, by the code that takes it during an update."""
+    proc = _helper(["backup"], {"PATH": os.environ["PATH"], "PYTHONPATH": str(_REPO / "src" / "backend"),
+                                "DATABASE_URL": pg.url, "TRINITY_DB_PATH": str(tmp_path / "data" / "trinity.db"),
+                                "REDIS_URL": "redis://backend:pw@localhost:6379/0", "HOME": str(tmp_path)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return Path(_last_json(proc)["path"])
+
+
+def _migrate(pg: _LivePg) -> None:
+    pg.sql("CREATE TABLE newer (x int); ALTER TABLE agents ADD COLUMN added int;"
+           "UPDATE alembic_version SET version_num = '0127_after'; DELETE FROM agents WHERE id > 10")
+
+
+@pytest.mark.requires_postgres
+def test_live_printed_steps_restore_the_copy_and_end_clean(live_pg, tmp_path):
+    if _major("pg_restore") < 17:
+        pytest.skip("only pg_restore 17 and newer writes the setting this is about")
+    before = live_pg.script()
+    copy = _take_copy(live_pg, tmp_path)
+    _migrate(live_pg)
+    inst, env, printed = _refused_pg_rollback(tmp_path, str(copy))
+    proc = _run_printed_steps(inst, env, printed, DATABASE_URL=live_pg.url,
+                              PATH=f"{inst.bin}:{os.environ['PATH']}")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "error" not in (proc.stdout + proc.stderr).lower()
+    assert inst.version() == "1.0.0"
+    assert live_pg.script() == before
+
+
+@pytest.mark.requires_postgres
+def test_live_failed_restore_stops_before_step_three(live_pg, tmp_path):
+    role = "trinity_5078_gone_test"
+    live_pg.sql(f"DROP ROLE IF EXISTS {role}")
+    live_pg.sql(f"CREATE ROLE {role}")
+    live_pg.sql(f"GRANT SELECT ON agents TO {role}")
+    copy = _take_copy(live_pg, tmp_path)
+    live_pg.sql(f"DROP OWNED BY {role}")
+    live_pg.sql(f"DROP ROLE {role}")
+    inst, env, printed = _refused_pg_rollback(tmp_path, str(copy))
+    proc = _run_printed_steps(inst, env, printed, DATABASE_URL=live_pg.url,
+                              PATH=f"{inst.bin}:{os.environ['PATH']}")
+    assert proc.returncode != 0
+    assert f'role "{role}" does not exist' in proc.stderr
+    assert inst.version() == "1.1.0"
+
+
+@pytest.mark.requires_postgres
+def test_live_copy_cut_short_stops_before_step_three(live_pg, tmp_path):
+    copy = _take_copy(live_pg, tmp_path)
+    data = copy.read_bytes()
+    copy.write_bytes(data[:-2000])
+    inst, env, printed = _refused_pg_rollback(tmp_path, str(copy))
+    proc = _run_printed_steps(inst, env, printed, DATABASE_URL=live_pg.url,
+                              PATH=f"{inst.bin}:{os.environ['PATH']}")
+    assert proc.returncode != 0
+    assert "FAILED" in proc.stderr
+    assert inst.version() == "1.1.0"
 
 
 def test_printed_sqlite_restore_keeps_unchecked_writes_in_the_safety_copy(tmp_path):

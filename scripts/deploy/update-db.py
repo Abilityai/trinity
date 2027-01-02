@@ -36,6 +36,13 @@ schema
   hash: "could not look" must not read as "no enterprise migrations".
   Two positions differ exactly when a migration ran between them, which is
   what decides whether rolling the CODE back alone is safe.
+
+restore <copy>
+  PostgreSQL only, run by the OPERATOR from the steps `update.sh --rollback`
+  prints, in a one-off backend container with the writers stopped. Checks that
+  the copy can be read, empties the `public` schema, restores the copy into it.
+  Prints plain sentences, not JSON, and exits 0 only when the restore is
+  complete (see `_only_the_unknown_setting` for the one error it accepts).
 """
 import hashlib
 import json
@@ -151,6 +158,65 @@ def _pg_backup():
     _emit({"status": "ok", "path": final, "bytes": os.path.getsize(final)}, 0)
 
 
+# --- restore --------------------------------------------------------------------
+
+# pg_restore 17 writes this statement itself, whatever wrote the copy. A server older
+# than 17 (the bundled one is 16) rejects it; pg_restore goes on and exits 1 (#5078).
+_UNKNOWN_SETTING = (
+    'pg_restore: error: could not execute query: ERROR:  unrecognized configuration '
+    'parameter "transaction_timeout"\nCommand was: SET transaction_timeout = 0;\n'
+)
+_ONE_IGNORED = "pg_restore: warning: errors ignored on restore: 1"
+
+
+def _only_the_unknown_setting(returncode, stderr):
+    """Whether that statement is pg_restore's one and only complaint.
+
+    Such a server always rejects it, so it takes one place in the count of ignored
+    errors and a count of 1 means nothing else failed. Any other message from
+    pg_restore, a missing count, or wording this does not know is a failure.
+    """
+    said = [line for line in stderr.splitlines() if line.startswith("pg_restore: ")]
+    return (returncode == 1 and _UNKNOWN_SETTING in stderr
+            and len(said) == 2 and said[1] == _ONE_IGNORED)
+
+
+def _run_for_operator(argv, env):
+    """(exit status, stderr). A missing tool is a failure like any other."""
+    try:
+        proc = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        return 127, "%s not found in this backend image\n" % argv[0]
+    return proc.returncode, proc.stderr.decode("utf-8", "replace")
+
+
+def _pg_restore(path):
+    conninfo, env = _pg_conn()
+    env["LC_ALL"] = "C"  # pg_restore's messages are read below
+
+    rc, err = _run_for_operator(["pg_restore", "--list", path], env)
+    if rc != 0:
+        sys.exit("%sThe copy %s cannot be read. The database was not touched." % (err, path))
+
+    # Empty the schema first: --clean drops only what the copy holds, so tables from
+    # the newer migrations would survive while alembic_version goes back, and the next
+    # update's CREATE TABLE crash-loops the backend. Enterprise tables live here too.
+    rc, err = _run_for_operator(
+        ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", conninfo,
+         "-c", "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"], env)
+    if rc != 0:
+        sys.exit("%sThe restore FAILED: the old contents could not be removed. "
+                 "Do not go on with the next step." % err)
+
+    rc, err = _run_for_operator(["pg_restore", "--no-owner", "--dbname", conninfo, path], env)
+    if rc != 0 and not _only_the_unknown_setting(rc, err):
+        sys.exit("%sThe restore FAILED (pg_restore exited %d, its messages are above). "
+                 "Do not go on with the next step. Once the cause is fixed, this step can be "
+                 "run again." % (err, rc))
+    print("The database is restored from %s. Go on with the next step." % path)
+
+
 # --- schema position --------------------------------------------------------------
 
 def _position(lines):
@@ -222,8 +288,12 @@ def main(argv):
         _pg_backup() if kind == "postgresql" else _sqlite_backup(target)
     elif mode == "schema":
         _pg_schema() if kind == "postgresql" else _sqlite_schema(target)
+    elif mode == "restore":
+        if kind != "postgresql" or len(argv) != 3:
+            _fail("restore takes the path of one copy, on a PostgreSQL install")
+        _pg_restore(argv[2])
     else:
-        _fail("unknown mode %r (expected backup or schema)" % mode)
+        _fail("unknown mode %r (expected backup, schema or restore)" % mode)
 
 
 main(sys.argv)

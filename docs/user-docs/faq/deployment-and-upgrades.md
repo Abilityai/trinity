@@ -120,7 +120,7 @@ Not for that message alone. An update is carried out by the script of the versio
 
 ## The rollback's restore command ended with a `pg_restore` error. Did the restore fail?
 
-On the bundled PostgreSQL the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1. The restore is complete; go on with `--rollback --db-restored`. This is a known issue in v1.1.0. A rollback recreates no agent, so an agent that was restarted after the update keeps the newer image until its next stop and start. See [Upgrading](../guides/deploying/upgrading.md).
+On v1.1.2 and earlier, no, if that is the only error: on the bundled PostgreSQL the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1. The restore is complete; go on with `--rollback --db-restored`. On later releases, yes: a complete restore ends with exit code 0, so fix the cause the lines above name and run the step again. A rollback recreates no agent, so an agent that was restarted after the update keeps the newer image until its next stop and start. See [Upgrading](../guides/deploying/upgrading.md).
 
 ## Why does every request answer "400 Request Header Or Cookie Too Large"?
 
