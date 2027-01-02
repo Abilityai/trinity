@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -361,6 +362,61 @@ def test_dispatch_corrects_the_saved_model_on_the_row(chat_layer, source, runtim
         calls = [c.args for c in seams["db"].set_run_model.call_args_list]
     assert payloads[0]["model"] == (pin if pin == "included-small" else LEVEL)
     assert calls == written
+
+
+def _dispatch_saved_pin(svc, **kwargs):
+    return svc.execute_task(agent_name=WIRE_AGENT, message="weekly recon", triggered_by="schedule",
+                            model=PIN, execution_id=WIRE_EXEC, **kwargs)
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("database is locked")])
+def test_the_correction_runs_off_the_loop_before_the_turn_and_never_fails_it(
+        chat_layer, source, error):  # noqa: F811
+    svc = chat_layer.get_task_execution_service()
+    seams = type(svc).execute_task.__globals__
+    seen = []
+    with _wire(chat_layer) as payloads, \
+         patch.dict(seams, {"_resolve_agent_runtime": lambda name: "opencode"}):
+        def write(*args):
+            seen.append((threading.current_thread() is threading.main_thread(), len(payloads),
+                         seams["db"].update_execution_status.called))
+            if error:
+                raise error
+        seams["db"].set_run_model.side_effect = write
+        result = asyncio.run(_dispatch_saved_pin(svc))
+    assert seen == [(False, 0, False)]      # in a thread; nothing sent, nothing finished
+    assert len(payloads) == 1
+    assert result.status == "success"
+
+
+def test_a_cancel_during_the_correction_releases_the_callers_slot(chat_layer, source):  # noqa: F811
+    svc = chat_layer.get_task_execution_service()
+    seams = type(svc).execute_task.__globals__
+    writing, finish = threading.Event(), threading.Event()
+
+    def write(*args):
+        writing.set()
+        finish.wait(5)
+
+    async def cancel_mid_write():
+        turn = asyncio.create_task(_dispatch_saved_pin(svc, slot_already_held=True))
+        try:
+            while not writing.is_set():
+                assert not turn.done()
+                await asyncio.sleep(0.01)
+            turn.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+        finally:
+            finish.set()
+
+    with _wire(chat_layer) as payloads, \
+         patch.dict(seams, {"_resolve_agent_runtime": lambda name: "opencode"}):
+        seams["db"].set_run_model.side_effect = write
+        asyncio.run(asyncio.wait_for(cancel_mid_write(), 20))
+        released = seams["get_capacity_manager"]().release
+    assert payloads == []
+    released.assert_awaited_once_with(WIRE_AGENT, WIRE_EXEC)
 
 
 def test_the_corrected_model_replaces_the_saved_one(ops):

@@ -247,6 +247,15 @@ def _resolve_agent_runtime(agent_name: str) -> str:
     except Exception:
         return "claude-code"
 
+
+def _record_run_model(agent_name: str, execution_id: str, model: str) -> None:
+    """#5389: an OpenCode row was stamped with the saved model; name the one the
+    turn is sent with. Blocking (a container read and a write); call it in a
+    thread."""
+    if _resolve_agent_runtime(agent_name) == opencode_run_record.RUNTIME:
+        db.set_run_model(execution_id, model)
+
+
 logger = logging.getLogger(__name__)
 
 # #2314: these six pure response-readers and their two constants now live in
@@ -1979,14 +1988,9 @@ class TaskExecutionService:
                 error=model_source_provider.refusal_sentence(error_msg),
                 error_code=TaskExecutionErrorCode.MODEL_SOURCE_REFUSED,
             ), _AttemptState(start_time=_now, turn_started_at=_now))
-        if execution_id and model and requested_model and model != requested_model \
-                and _resolve_agent_runtime(agent_name) == opencode_run_record.RUNTIME:
-            # #5389: the row was stamped with the saved model; the turn is sent
-            # with the agent's own. The terminal write records what it ran on.
-            try:
-                db.set_run_model(execution_id, model)
-            except Exception as e:  # noqa: BLE001 — never fail a turn over the record
-                logger.warning(f"[#5389] model of {execution_id} not recorded: {type(e).__name__}")
+        # #5389: the caller's row names another model than the turn is sent with.
+        saved_model_replaced = bool(
+            execution_id and model and requested_model and model != requested_model)
         if _stamp_default:
             # ent#1202: a row created elsewhere (the scheduler's reminder,
             # schedule and loop rows) was stamped before this resolution, so
@@ -2104,6 +2108,15 @@ class TaskExecutionService:
         # This fixes issue #90 where exceptions during slot acquisition left executions
         # stuck in 'running' status with NULL session_id and duration_ms.
         try:
+            if saved_model_replaced:
+                # #5389: awaited before anything can queue, send or finish the
+                # turn, so the terminal write lands after it. Inside the `try`:
+                # a cancel during the hop still releases a slot the caller holds.
+                try:
+                    await asyncio.to_thread(_record_run_model, agent_name, execution_id, model)
+                except Exception as e:  # noqa: BLE001 — never fail a turn over the record
+                    logger.warning(f"[#5389] model of {execution_id} not recorded: {type(e).__name__}")
+
             # ---- 1b. Skill gate backstop (trinity-enterprise#751) -----------
             # Every producer that reaches the agent through here and was not
             # checked at an admission seam. Before admission, so a gated request
