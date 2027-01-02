@@ -89,6 +89,26 @@ Capacity", `:max="ceiling"`) via `stores/agents.js`
 `ceiling`/`effective_max_parallel_tasks` from the one `GET .../capacity` call,
 so it renders the bound without the admin-only settings GET.
 
+## Fleet-wide ceiling on `execution_timeout_seconds`
+
+The per-agent execution timeout (TIMEOUT-001) follows the same two-tier model.
+An admin sets `max_execution_timeout_seconds` in `system_settings` (default
+7200, the old fixed cap; range 60–604800; no migration) through `GET/PUT
+/api/settings/max-execution-timeout` (admin-only, range-validated,
+audit-logged; the generic `PUT /{key}` refuses the key with 422). `PUT
+/api/agents/{name}/timeout` validates against the live ceiling
+(`settings_service.get_max_execution_timeout()`, read through on every call),
+and the DB layer keeps only the 60 s floor. Lowering the ceiling never rewrites
+a stored per-agent value: `agent_call_limiter.inflight_max_age_seconds()`
+takes the larger of the ceiling and the largest stored timeout, so the
+watchdog cannot orphan a run that is still allowed to be live.
+`session_turn_service.resolve_turn_timeout` clamps to the live ceiling, and
+`dispatch_and_await_terminal` falls back to it when the agent's timeout
+cannot be read.
+
+Not covered yet: the frontend timeout pickers (`utils/executionTimeout.js`,
+`TasksPanel`, `SchedulesPanel`) still offer at most 2 hours.
+
 ## Overflow policies
 
 Three modes selected per call via the `overflow_policy` keyword:
