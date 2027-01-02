@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional, Dict, List
 
@@ -749,6 +749,48 @@ def _after_guarded_prune(setting_key: str) -> None:
         logger.error(
             f"[Cleanup] Could not consume retention ack for {setting_key}: {e}"
         )
+
+
+def delete_health_history(days: int) -> int:
+    """Delete health checks older than `days` for an admin's explicit request (#5430).
+
+    Same #1644 guard and floor as the scheduled sweep, but not `_guard_allows`:
+    `days` is the caller's number, not the window in force, so a refusal here must
+    not raise (nor a pass here end) the sweep's own standing alarm. The caller is
+    told directly instead.
+
+    Raises:
+        HealthHistoryDeleteRefused: the guard refused; nothing was deleted.
+    """
+    from services import retention_guard
+
+    key = "health_check_retention_days"
+    verdict = retention_guard.evaluate(
+        key, days,
+        lambda limit: db.count_health_check_candidates(days, limit),
+        floor=retention_guard.FLOOR_HEALTH_CHECKS,
+    )
+    if verdict.reason == "acknowledged" and days != _read_retention_settings()[2]:
+        # The approval was given while `days` was the window in force, and nothing
+        # clears it when the window moves. The sweep never matches such a leftover;
+        # this caller names its own `days`, so it has to check.
+        verdict = replace(verdict, allowed=False, reason="over_threshold")
+    if not verdict.allowed:
+        raise HealthHistoryDeleteRefused(verdict)
+    deleted = db.cleanup_old_health_records(
+        days=days, chunk_size=RETENTION_CHUNK_SIZE_PER_CYCLE
+    )
+    if verdict.reason == "acknowledged":
+        _after_guarded_prune(key)
+    return deleted
+
+
+class HealthHistoryDeleteRefused(Exception):
+    """The blast-radius guard refused a manual health-history delete (#5430)."""
+
+    def __init__(self, verdict):
+        super().__init__(verdict.reason)
+        self.verdict = verdict
 
 
 def log_effective_retention_windows() -> None:
@@ -1657,9 +1699,12 @@ class CleanupService:
 
         if hc_days > 0:
             try:
+                from services.retention_guard import FLOOR_HEALTH_CHECKS
+
                 if _guard_allows(
                     "health_check_retention_days", "agent_health_checks", hc_days,
                     lambda limit: db.count_health_check_candidates(hc_days, limit),
+                    floor=FLOOR_HEALTH_CHECKS,
                 ):
                     pruned = db.cleanup_old_health_records(
                         days=hc_days,

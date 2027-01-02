@@ -15,7 +15,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, List, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Request
 
 from database import db
 from dependencies import get_current_user, require_admin, AuthorizedAgentByName
@@ -38,6 +38,7 @@ from services.monitoring_service import (
     DEFAULT_CONFIG,
 )
 from services.agent_service import get_accessible_agents
+from services.platform_audit_service import AuditEventType, platform_audit_service
 from utils.helpers import parse_iso_timestamp
 
 
@@ -867,16 +868,57 @@ async def trigger_cleanup(
 
 
 @router.delete("/history")
-async def cleanup_health_history(
+def cleanup_health_history(
+    request: Request,
     days: int = Query(7, ge=1, le=90),
     current_user: User = Depends(require_admin)
 ):
     """
     Delete old health check records.
 
-    Admin only. Deletes records older than specified days.
+    Admin only. Deletes records older than specified days. Behind the same
+    mass-deletion guard as the retention sweep (#5430): a delete it refuses is a
+    409 and removes nothing.
+
+    A plain `def`, so FastAPI runs it in its threadpool: the count and the delete
+    can touch a whole threshold's worth of rows (#4674).
     """
-    deleted = db.cleanup_old_health_records(days)
+    from services.cleanup_service import (
+        HealthHistoryDeleteRefused,
+        delete_health_history,
+    )
+
+    try:
+        deleted = delete_health_history(days)
+    except HealthHistoryDeleteRefused as refused:
+        verdict = refused.verdict
+        if verdict.reason == "over_threshold":
+            detail = (
+                f"Nothing was deleted: more than {verdict.threshold} health checks "
+                f"are older than {days} days, which needs an approval. Set "
+                f"health_check_retention_days to {days}, then approve the deletion "
+                "in Settings → Retention."
+            )
+        else:
+            detail = (
+                "Nothing was deleted: the number of health checks to delete could "
+                f"not be confirmed ({verdict.reason})."
+            )
+        raise HTTPException(status_code=409, detail=detail) from refused
+
+    # This thread has no event loop of its own, so `asyncio.run` drives the async
+    # audit call here; the insert stays off the server's loop too.
+    asyncio.run(platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action="health_history_delete",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        target_type="health_checks",
+        endpoint=request.scope["path"],
+        request_id=getattr(request.state, "request_id", None),
+        details={"days": days, "deleted_records": deleted},
+    ))
     return {
         "status": "success",
         "deleted_records": deleted,

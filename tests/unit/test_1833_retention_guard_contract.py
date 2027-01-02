@@ -526,6 +526,7 @@ class _EndpointDb:
             # Without a row here the reader would fall through to the live
             # install's settings, which is the seam this double exists to close.
             "metrics_retention_days": "365",
+            "health_check_retention_days": "7",  # #5430: the fourth
         }
         self.queue_items = []
 
@@ -548,6 +549,9 @@ class _EndpointDb:
         # trinity-enterprise#478: a real int, never a MagicMock — the guard
         # compares it to its floor and fail-closes on anything it cannot
         # interpret, which would turn every assertion below into a refusal.
+        return 0
+
+    def count_health_check_candidates(self, window, limit=None):
         return 0
 
     def create_operator_queue_item(self, agent_name, item):
