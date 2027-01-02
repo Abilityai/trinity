@@ -322,3 +322,18 @@ def test_a_failed_read_never_recreates_and_writes_nothing(stored, monkeypatch): 
     monkeypatch.setattr(service, "db", SimpleNamespace(get_agent_opencode_provider=_boom))
     assert service.container_env(_AGENT) == {}
     assert service.container_env_matches({"OPENCODE_PROVIDER_AMAZON_BEDROCK_REGION": "x"}, _AGENT) is True
+
+
+def test_find_a_setting_knows_every_listed_provider():
+    """The agent's Settings rail searches a list of words in the frontend, which
+    cannot import this table (#5568): every provider's id and label is there,
+    and no other provider's is."""
+    import re
+
+    from services import agent_opencode_provider_service as service
+
+    source = (Path(__file__).resolve().parents[2] / "src/frontend/src/utils/agentSettings.js").read_text()
+    block = re.search(r"BUILTIN_PROVIDER_NAMES = Object\.freeze\(\[(.*?)\]\)", source, re.DOTALL)
+    assert block, "BUILTIN_PROVIDER_NAMES is gone from agentSettings.js"
+    expected = {pid for pid in service.ACCOUNT_PROVIDERS} | {p.label.lower() for p in service.ACCOUNT_PROVIDERS.values()}
+    assert set(re.findall(r"'([^']+)'", block.group(1))) == expected

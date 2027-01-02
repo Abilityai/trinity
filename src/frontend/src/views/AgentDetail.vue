@@ -423,7 +423,7 @@ import { useAuthStore } from '../stores/auth'
 import { useSessionsStore } from '../stores/sessions'  // SESSION_TAB_2026-04 Phase 3
 import { emotionCacheVersion, emotionAvatarUrl as buildEmotionUrl } from '../utils/avatarEmotion'
 import { buildTabs, TAB_ALIASES } from '../utils/agentTabs'
-import { settingsSections, LEGACY_TAB_SECTIONS } from '../utils/agentSettings'
+import { settingsSections, hasOwnProviderRow, LEGACY_TAB_SECTIONS } from '../utils/agentSettings'
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { isStrict, toggleMessage } from '../utils/toolAccess'
 import NavBar from '../components/NavBar.vue'
@@ -1062,7 +1062,10 @@ const workingTabs = computed(() => visibleTabs.value.filter((t) => t.id !== 'set
 const settingsTab = computed(() => visibleTabs.value.filter((t) => t.id === 'settings'))
 
 // The Settings rail's panes for this viewer (trinity-enterprise#887).
-const visibleSettingsSections = computed(() => settingsSections({ isSystem: !!agent.value?.is_system }))
+const visibleSettingsSections = computed(() => settingsSections({
+  isSystem: !!agent.value?.is_system,
+  ownProvider: hasOwnProviderRow(agent.value),
+}))
 
 // Every id the page can ever render, derived from the builder above rather than
 // restated. This is what a `?tab=` value is resolved against BEFORE the agent
