@@ -7082,6 +7082,17 @@
       "description": "#3408: a failing Gemini headless reader (the inner per-line timeout, or a non-object JSON line) kills its child by pid and observes its exit before it raises, so the waiter's finally releases the entry (no entry, stream_end delivered) instead of retaining a live child. The timeout case holds the child's SIGKILL until the reader is inside wait(), so a missing wait is red deterministically. A child whose exit is never observed stays registered and the reader's own 504 survives. Empty output takes the normal path and never kills. Real execute_headless, real ProcessRegistry, disposable Python children; a guard refuses any signal to the session's own process group (a Gemini child's captured pgid). No model, provider, or live-agent calls."
     },
     {
+      "file": "unit/test_5388_cancelled_chat_turn.py",
+      "feature": "#5388",
+      "added": "2027-01-01",
+      "categories": [
+        "agent-server",
+        "backend",
+        "unit"
+      ],
+      "description": "A chat turn cancelled through the terminate route on a Gemini CLI or Codex agent is stored as cancelled with no reply and answers 409, whichever of the two writers reaches the row first: interrupted while starting, before any text, part way through the answer, after a tool, killed, or still waiting for its turn. An empty turn nobody cancelled keeps the placeholder reply, a turn that failed on its own stays a failure, and a cancelled Gemini task carries no made-up text. Real agent chat router, process registry, runtimes, child processes, backend chat and terminate paths and database; the model CLIs are stand-ins that exit on SIGINT as the pinned binaries do."
+    },
+    {
       "file": "unit/test_ent751_skill_invocation.py",
       "feature": "ent#751",
       "added": "2026-10-02",
