@@ -34,6 +34,7 @@ from services.agent_service import (
     set_autonomy_status_logic,
 )
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils import request_memo
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +474,8 @@ async def get_agent_capacity(
     # and that turn's execution id. A share holder sees only the slots their own
     # turns hold; the counts below (`active_slots`, `available_slots`) are numbers,
     # not text, so they keep describing the whole agent.
-    scope = viewer_row_scope(current_user, agent_name)
+    with request_memo.scope():  # the running turns are read once
+        scope = viewer_row_scope(current_user, agent_name)
 
     def _visible(slot) -> bool:
         if scope is None:

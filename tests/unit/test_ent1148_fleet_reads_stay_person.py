@@ -39,7 +39,7 @@ OWNER_ID, MATE_ID = 1, 9
 USERS = {OWNER_ID: {"id": OWNER_ID, "username": "owner", "role": "user"},
          MATE_ID: {"id": MATE_ID, "username": "mate", "role": "user"}}
 ACCESS = {("owner", CALLER), ("owner", CALLEE), ("mate", CALLER)}
-EXECUTIONS = {"e-mate": SimpleNamespace(agent_name=CALLER, source_user_id=MATE_ID, triggered_by="user",
+EXECUTIONS = {"e-mate": SimpleNamespace(agent_name=CALLER, source_user_id=MATE_ID, triggered_by="chat",
                                         source_agent_name=None)}
 
 

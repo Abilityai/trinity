@@ -567,11 +567,12 @@ def test_a_wake_whose_root_is_pruned_opens_nothing(client, world):
 
 def test_the_reach_names_the_person_only_for_their_own_conversation(world):
     later = _chat_turn(world)
-    room = _row(world.a, "room", source_channel="room", source_user_id=world.mate.id)
     assert dep.acting_turn_reach(_key(world, later), dep.NO_ROWS_USER_ID) == (
-        world.a, later, later, world.mate.id)
+        world.a, later, later, world.mate.id, None)
     db.update_execution_status(later, "success", ExecutionResult(response="done"))
-    assert dep.acting_turn_reach(_key(world, room), dep.NO_ROWS_USER_ID) == (world.a, room, room, None)
+    room = _row(world.a, "room", source_channel="room", source_channel_chat_id="r1", source_user_id=world.mate.id)
+    assert dep.acting_turn_reach(_key(world, room), dep.NO_ROWS_USER_ID) == (
+        world.a, room, room, None, ("r1", world.mate.id, world.mate.username))
 
 
 # ---- Invariant #8: a refused row and an id that never existed are one answer -------------

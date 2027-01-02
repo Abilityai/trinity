@@ -26,6 +26,7 @@ from models import (
 from services.agent_service.helpers import (
     accessible_agent_names, acting_person_agents, narrow_to_agent, viewer_own_rows,
 )
+from utils import request_memo
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
 
@@ -193,12 +194,14 @@ async def list_fleet_executions(
 ):
     """List executions across all accessible agents with optional filters."""
     # trinity-enterprise#1148: in a person's turn, only agents that person may open.
-    agent_names = acting_person_agents(
-        current_user, narrow_to_agent(accessible_agent_names(current_user), agent))
-    # trinity-enterprise#875: on every agent the caller does not own, the list
-    # (and the `search` over message text) is the caller's own executions,
-    # narrowed in the WHERE before the LIMIT/OFFSET.
-    own_uid, own_exempt = viewer_own_rows(current_user)
+    # One memo for both: the running turns are read once.
+    with request_memo.scope():
+        agent_names = acting_person_agents(
+            current_user, narrow_to_agent(accessible_agent_names(current_user), agent))
+        # trinity-enterprise#875: on every agent the caller does not own, the list
+        # (and the `search` over message text) is the caller's own executions,
+        # narrowed in the WHERE before the LIMIT/OFFSET.
+        own_uid, own_exempt = viewer_own_rows(current_user)
     own_rows = {} if own_uid is None else {
         "own_rows_user_id": own_uid, "own_rows_exempt_agents": own_exempt}
     rows = db.get_fleet_executions(

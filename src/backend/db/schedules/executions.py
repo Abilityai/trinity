@@ -361,6 +361,7 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.continues_execution_id,
                 schedule_executions.c.source_mcp_key_id,
                 schedule_executions.c.source_matched_user_id,
+                schedule_executions.c.source_channel_chat_id,
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
@@ -1089,11 +1090,39 @@ class ScheduleExecutionsMixin:
         stmt = select(
             c.id, c.agent_name, c.source_user_id, c.schedule_id, c.triggered_by,
             c.source_channel, c.source_user_email, c.source_agent_name,
-            c.continues_execution_id, c.source_mcp_key_id, c.source_matched_user_id, c.status,
+            c.continues_execution_id, c.source_mcp_key_id, c.source_matched_user_id,
+            c.source_channel_chat_id, c.status,
         ).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()
         return dict(row) if row else None
+
+    def was_started_from_room(self, execution_id: str, *, agent_name: str, room_id: str,
+                              person_id: int, person_email: Optional[str]) -> bool:
+        """Whether `agent_name` started this run in a turn of that person in that
+        room. Decided by the turn the run's link names, never by the run's own
+        channel columns, which a later step can fill. The person is the turn's
+        user id, or for a participant who came in through the Workspace the
+        email it was stamped with."""
+        run, turn = schedule_executions.alias("run"), schedule_executions.alias("turn")
+        theirs = turn.c.source_user_id == person_id
+        email = (person_email or "").strip().lower()
+        if email:
+            theirs = or_(theirs, and_(
+                turn.c.source_user_id.is_(None),
+                func.lower(func.trim(turn.c.source_user_email)) == email))
+        stmt = select(run.c.id).select_from(
+            run.join(turn, turn.c.id == run.c.continues_execution_id)
+        ).where(and_(
+            run.c.id == execution_id,
+            run.c.source_agent_name == agent_name,
+            turn.c.agent_name == agent_name,
+            turn.c.triggered_by == "room",
+            turn.c.source_channel_chat_id == room_id,
+            theirs,
+        ))
+        with get_engine().connect() as conn:
+            return conn.execute(stmt).first() is not None
 
     def get_execution_gate_state(self, execution_id: str) -> Optional[tuple]:
         """`(agent_name, status)` of one execution, or None — the two columns

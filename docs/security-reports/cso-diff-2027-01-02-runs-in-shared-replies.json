@@ -1,0 +1,148 @@
+{
+  "version": "1.2.3",
+  "date": "2027-01-02",
+  "mode": "daily",
+  "scope": "diff",
+  "merge_base": "acc0140d9",
+  "counts_as_full_run": false,
+  "docker_available": null,
+  "docker_note": "not checked: this run did not touch the Docker stack",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "outbound_added": 0,
+    "behaviour_change": "a read of runs with an agent's key returns none of the person's runs while a turn runs whose reply other people may read"
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "owasp_2025": [
+        "A01"
+      ],
+      "asi": [
+        "ASI03"
+      ],
+      "llm": [
+        "LLM02"
+      ],
+      "phase": 9,
+      "file": "src/backend/services/turn_tier_service.py",
+      "resolution": "fixed on the branch",
+      "category": "reply-audience-read-from-the-link-only",
+      "symbol": "only_reader",
+      "title": "A run that is also reported into another conversation counted as read by its person alone",
+      "fix": "the conversation a run is reported to must be the one the first turn is in; a person's own call with such a destination is closed",
+      "tests": [
+        "test_a_turn_others_may_read_reads_none_of_the_persons_runs",
+        "test_a_turn_only_its_person_reads_keeps_their_runs"
+      ]
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "owasp_2025": [
+        "A01"
+      ],
+      "asi": [
+        "ASI03"
+      ],
+      "llm": [
+        "LLM02"
+      ],
+      "phase": 9,
+      "file": "src/backend/services/turn_tier_service.py",
+      "resolution": "fixed on the branch",
+      "category": "room-turn-without-account-not-counted",
+      "symbol": "a_shared_reply_runs_elsewhere",
+      "title": "A room's turn of a writer with no account did not make other turns wait",
+      "fix": "a room's turn counts whoever wrote it",
+      "tests": [
+        "test_a_private_chat_waits_for_the_room_turn_of_a_writer_with_no_account"
+      ]
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "the independent reviewer read the branch before the fix for finding 2",
+    "no secret scanner installed; the diff was searched by pattern",
+    "the rule ran as live rows on a local stack, before and after the change; all passed"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none: no dependency changed"
+  },
+  "filter_stats": {
+    "candidates": 5,
+    "reported": 2,
+    "stated_limits": 3
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 1,
+    "open": 0
+  },
+  "trend": "first run on this branch"
+}

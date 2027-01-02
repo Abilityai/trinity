@@ -257,7 +257,7 @@ def test_a_granted_read_carries_the_same_marker_as_a_refused_one(client, world, 
     granted = get(client, world, run_path(world.b, _started(world, turn), suffix), turn=turn)
     refused = get(client, world, run_path(world.b, "no-such-run", suffix), turn=turn)
     assert (granted.status_code, refused.status_code) == (200, 404)
-    assert granted.headers[HEADER] == refused.headers[HEADER] == "turn_person"
+    assert granted.headers[HEADER] == refused.headers[HEADER] == "shared_reply"
 
 
 @BY_ID
@@ -290,7 +290,7 @@ def test_an_owner_turns_id_opens_nothing_while_a_share_turn_runs(client, world, 
     child = _started(world, owners, person=world.owner.id)
     for agent, run in ((world.b, child), (world.a, owners)):
         resp = get(client, world, run_path(agent, run, suffix), turn=owners)
-        assert (resp.status_code, resp.json(), resp.headers[HEADER]) == (404, NOT_FOUND, "running_turn")
+        assert (resp.status_code, resp.json(), resp.headers[HEADER]) == (404, NOT_FOUND, "shared_reply")
 
 
 @BY_ID
@@ -592,7 +592,7 @@ def test_the_list_stays_narrowed(client, world):
     turn = _row(world.a)
     _started(world, turn, agent=world.a)                 # a task the turn sent itself
     resp = get(client, world, f"/api/agents/{world.a}/executions", turn=turn)
-    assert (resp.status_code, resp.json(), resp.headers[HEADER]) == (200, [], "turn_person")
+    assert (resp.status_code, resp.json(), resp.headers[HEADER]) == (200, [], "shared_reply")
 
 
 def test_terminate_keeps_its_rule(client, world):
@@ -631,13 +631,15 @@ def _key(w, turn):
 
 def test_the_reach_is_the_agent_the_turn_and_its_link(world):
     """#4818 added a fourth field, the person whose own conversation the turn
-    is: None for a visitor's turn and its wake (pinned with its producers in
-    `test_4818_later_turn_reads_result.py`)."""
+    is, and a fifth names the room it is a message in: None for a visitor's turn
+    and its wake (pinned with its producers in
+    `test_4818_later_turn_reads_result.py` and
+    `test_agent_key_reads_in_shared_turns.py`)."""
     turn = _row(world.a, done=True)
     wake = _row(world.a, "caller_wake", continues_execution_id=turn)
     live = _row(world.a)
-    assert tuple(dep.acting_turn_reach(_key(world, live), dep.NO_ROWS_USER_ID)) == (world.a, live, live, None)
-    assert tuple(dep.acting_turn_reach(_key(world, wake), dep.NO_ROWS_USER_ID)) == (world.a, wake, turn, None)
+    assert tuple(dep.acting_turn_reach(_key(world, live), dep.NO_ROWS_USER_ID)) == (world.a, live, live, None, None)
+    assert tuple(dep.acting_turn_reach(_key(world, wake), dep.NO_ROWS_USER_ID)) == (world.a, wake, turn, None, None)
 
 
 def test_the_full_view_asks_nothing(world, monkeypatch):

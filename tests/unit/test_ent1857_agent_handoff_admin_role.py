@@ -269,7 +269,9 @@ def test_a_person_who_comes_through_the_owners_agent_stays_delegated(w):
 def test_the_called_agents_key_reads_only_that_persons_rows(client, w):
     others = _row(w.target.name, "chat", source_user_id=w.other.id)
     db.update_execution_status(others.id, "success")
-    turn = _task(client, w.hub.token, w.target.name, source=w.hub.name)
+    # Sent from that person's own chat with the calling agent: they alone read the answer.
+    asked_in = _row(w.hub.name, "chat", source_user_id=w.hub.owner.id)
+    turn = _task(client, w.hub.token, w.target.name, source=w.hub.name, turn=asked_in.id)
     headers = _headers(w.target.token, turn=turn.id)
     listed = client.get(f"/api/agents/{w.target.name}/executions", headers=headers)
     assert listed.status_code == 200, listed.text

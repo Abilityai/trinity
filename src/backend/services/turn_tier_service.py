@@ -203,7 +203,8 @@ DELEGATED = "delegated"
 # platform reach stays the person's (`held_to_person`).
 SEAT = "seat"
 
-# Every execution-row column `turn_actor` and `persons_conversation_turn` read.
+# Every execution-row column `turn_actor`, `persons_conversation_turn` and
+# `only_reader` read.
 # `db.get_running_turn_attribution` (the ledger path) must select each of them,
 # or a turn rates differently from the ledger than from its own row;
 # `test_ent1148_ledger_columns_guard.py` holds the SELECT to this tuple.
@@ -212,7 +213,11 @@ LEDGER_COLUMNS = (
     "id", "agent_name", "source_user_id", "schedule_id", "triggered_by",
     "source_channel", "source_user_email", "source_agent_name",
     "continues_execution_id", "source_mcp_key_id", "source_matched_user_id",
+    "source_channel_chat_id",
 )
+# What `_rated_rows` leaves out of its memo's key: which run, and which
+# conversation. No rating reads either.
+_NOT_RATED_BY = frozenset({"id", "source_channel_chat_id"})
 
 # Platform turns that continue another turn's work and are rated as it
 # (trinity-enterprise#1225). Each producer's trigger name, spelled here so this
@@ -1361,7 +1366,9 @@ RUNS_AS_MESSAGES = {
 READ_NARROWED_TURN_PERSON = "turn_person"      # the key's own turn is a person's or a visitor's
 READ_NARROWED_RUNNING_TURN = "running_turn"    # a person's or a visitor's turn running on the agent narrows this one
 READ_NARROWED_UNVERIFIED = "unverified"        # the turn or the running turns could not be checked
-READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, READ_NARROWED_UNVERIFIED)
+READ_NARROWED_SHARED_REPLY = "shared_reply"    # a turn runs whose reply others may read (`reply_is_shared`)
+READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, READ_NARROWED_UNVERIFIED,
+                       READ_NARROWED_SHARED_REPLY)
 
 
 def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bool,
@@ -1527,6 +1534,140 @@ def persons_conversation_turn(execution) -> bool:
     if sid is not None and not (isinstance(sid, str) and sid in _NO_SCHEDULE_IDS):
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Who reads a turn's reply
+# ---------------------------------------------------------------------------
+
+ROOM_TRIGGER = "room"
+# A person's own call from outside: their MCP client's, and its fan-out.
+_OWN_CALL_TRIGGERS = frozenset({"mcp", "fan_out"})
+# Work that runs later for the person on the row, and a call's digest. The agent
+# that set it up may be named on the row, but the result does not go back to the
+# turn it was set up in.
+_LATER_WORK_TRIGGERS = frozenset({"loop", "reminder", "voip"})
+# How many times a run may be handed on before its reader counts as unknown.
+_MAX_HANDED_ON_HOPS = 8
+
+
+@request_memo.memoized
+def _linked_turn(db, execution_id: str):
+    """The turn a handed-on run names, or None when it cannot be read."""
+    try:
+        return db.get_turn_attribution(execution_id)
+    except Exception:  # noqa: BLE001 - fail closed: nobody is known to read the reply
+        logger.warning("could not read the turn a run was handed on from", exc_info=True)
+        return None
+
+
+def _reported_to(row) -> Optional[Tuple[str, Optional[str]]]:
+    """The conversation a run's result is posted into: `(channel, its id)`, or
+    None when it is posted nowhere. A sent run copies it from the turn the
+    CALLER names as its parent, which need not be the turn it is linked to."""
+    channel = _field(row, "source_channel")
+    return (channel, _field(row, "source_channel_chat_id")) if channel else None
+
+
+def _answered_turn(db, agent_name: str, execution) -> Optional[Tuple[str, object]]:
+    """`(agent, row)` of the turn a run's reply goes back to, on that turn's OWN
+    agent: for a continuation the turn it continues, for a run an agent sent the
+    turn that agent was in, and so on to a turn nobody handed on. None when the
+    way back cannot be followed (no link, a link to a row that is gone, too many
+    hops), and when a run on the way is reported into another conversation than
+    that turn's. A continuation's own destination is not asked: the platform
+    picks it, for the turn's person or somebody of owner tier."""
+    reported = set()
+    for _ in range(_MAX_HANDED_ON_HOPS + 1):
+        row = rated_turn(db, agent_name, execution)
+        if row is None:
+            return None
+        trigger = (_field(row, "triggered_by") or "").lower()
+        if (trigger in _LATER_WORK_TRIGGERS or _schedule_of(db, agent_name, row)[0]
+                or not (_field(row, "source_agent_name") or _sent_with_an_agents_key(db, row))):
+            return (agent_name, row) if reported <= {_reported_to(row)} else None
+        reported |= {_reported_to(row)} - {None}
+        link = _field(row, "continues_execution_id")
+        execution = _linked_turn(db, link) if isinstance(link, str) and link else None
+        agent_name = _field(execution, "agent_name") if execution else None
+        if not agent_name:
+            return None
+    return None
+
+
+def _schedules_only_reader(db, schedule, person: Optional[int]) -> Optional[int]:
+    """Who alone reads the results of a run of `schedule`: its creator, when the
+    run is theirs (`person`, the user on the row, is them or nobody) and the
+    schedule neither delivers to nor mails anybody else."""
+    creator = _int_or_none(_field(schedule, "owner_id"))
+    if creator is None or person not in (None, creator):
+        return None
+    if _field(schedule, "email_results_user_id") not in (None, creator):
+        return None
+    target = (_field(schedule, "deliver_to_workspace_email") or "").strip().lower()
+    if target and target != ((db.get_user_by_id(creator) or {}).get("email") or "").strip().lower():
+        return None
+    return creator
+
+
+def only_reader(db, agent_name: str, execution) -> Optional[int]:
+    """The account of the ONE person who reads this turn's reply, or None when
+    several people do or it cannot be told.
+
+    `turn_actor` says who a turn is for. This says who sees what it answers: in
+    a room and in a group thread that is everybody there, so what the person ran
+    elsewhere must not be readable from it (`reply_is_shared`).
+
+    An allowlist over the turn the reply goes back to (`_answered_turn`): the
+    person's own conversation with the agent, a door that matched their account
+    (a one-to-one chat; a group thread never matches), their own call from
+    outside, their schedule while nobody else gets its results, and what runs
+    later for them. Everything else answers None: a room, a voice call (its row
+    does not say who is on the line), an approved action, work with no link to
+    the turn that sent it, a call of theirs that is reported into a channel or
+    a chat as well, and a trigger added later."""
+    answered = _answered_turn(db, agent_name, execution)
+    if answered is None:
+        return None
+    agent_name, row = answered
+    has_schedule, schedule = _schedule_of(db, agent_name, row)
+    person = _int_or_none(_rating_person(row))
+    if has_schedule:
+        return _schedules_only_reader(db, schedule, person) if schedule is not None else None
+    trigger = (_field(row, "triggered_by") or "").lower()
+    if person is not None:
+        own = PERSON_CONVERSATION_TRIGGERS | _OWN_CALL_TRIGGERS | _LATER_WORK_TRIGGERS
+        return person if trigger in own and _reported_to(row) is None else None
+    if trigger == "public" and _field(row, "source_channel") == PORTAL_SOURCE_CHANNEL:
+        return _workspace_person(db, row)[1]
+    return _door_person(db, row)[1]
+
+
+def reply_is_shared(db, agent_name: str, execution) -> bool:
+    """May anybody but the turn's own person read its reply? True unless the
+    platform can tell that they alone do (`only_reader`); so always for a turn
+    with no person."""
+    person = turn_person(db, agent_name, execution)
+    return person is None or only_reader(db, agent_name, execution) != person
+
+
+def room_turn(db, agent_name: str, execution):
+    """The message in a room a turn is rated as (the turn itself, or the one a
+    continuation stands as), or None for any other turn and for a room without
+    an id."""
+    row = rated_turn(db, agent_name, execution)
+    if row is None or (_field(row, "triggered_by") or "").lower() != ROOM_TRIGGER:
+        return None
+    return row if _field(row, "source_channel_chat_id") else None
+
+
+def _reply_place(db, agent_name: str, execution) -> Optional[Tuple[str, str]]:
+    """Where a turn's reply goes: a room, or the one turn it goes back to."""
+    answered = _answered_turn(db, agent_name, execution)
+    if answered is None:
+        return None
+    room = room_turn(db, *answered)
+    return (ROOM_TRIGGER, _field(room, "source_channel_chat_id")) if room else ("turn", _field(answered[1], "id"))
 
 
 # The triggers of a schedule's run whose text can be the schedule's own. A webhook
@@ -1811,7 +1952,7 @@ def _rated_rows(db, agent_name: str, rows):
     row, and a busy callee's rows mostly share one person and caller."""
     memo = {}
     for row in rows:
-        key = tuple(_field(row, c) for c in LEDGER_COLUMNS if c != "id")
+        key = tuple(_field(row, c) for c in LEDGER_COLUMNS if c not in _NOT_RATED_BY)
         try:
             hit = memo.get(key)
         except TypeError:  # an unhashable stand-in value: rate it alone
@@ -1862,6 +2003,37 @@ def only_their_own_conversation_runs(db, agent_name: str) -> bool:
     wrote, and every participant reads its reply. False with none running."""
     rows = [row for row, actor in _running_turns(db, agent_name) if reads_as_person(actor[0], actor[1])]
     return bool(rows) and all(persons_conversation_turn(rated_turn(db, agent_name, row)) for row in rows)
+
+
+def _running_shared_replies(db, agent_name: str):
+    """The rows of the RUNNING turns on `agent_name` whose reads are a person's
+    and whose reply others may read (`reply_is_shared`)."""
+    return (row for row, actor in _running_turns(db, agent_name)
+            if reads_as_person(actor[0], actor[1]) and reply_is_shared(db, agent_name, row))
+
+
+@request_memo.memoized
+def a_shared_reply_runs(db, agent_name: str) -> bool:
+    """Is a turn RUNNING on `agent_name` whose reply people other than its own
+    person may read? From the ledger, like `running_reads_people`: which of the
+    running turns sent a request cannot be told."""
+    return any(True for _ in _running_shared_replies(db, agent_name))
+
+
+def a_shared_reply_runs_elsewhere(db, agent_name: str, execution) -> bool:
+    """`a_shared_reply_runs` for the turns that are for a person, and those that
+    answer in a room whoever wrote there, when they answer somewhere else than
+    `execution` does: another room, or another turn. Any other turn with no
+    person is a visitor's, which `acting_turn_reach` has its own rule for."""
+    here = _reply_place(db, agent_name, execution)
+    for row in _running_shared_replies(db, agent_name):
+        if _field(row, "id") == _field(execution, "id"):
+            continue
+        place = _reply_place(db, agent_name, row)
+        counts = turn_person(db, agent_name, row) is not None or (place or ("",))[0] == ROOM_TRIGGER
+        if counts and (here is None or place != here):
+            return True
+    return False
 
 
 def running_people(db, agent_name: str, held) -> set:

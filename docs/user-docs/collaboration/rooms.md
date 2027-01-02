@@ -108,6 +108,7 @@ These endpoints back the tools above. See the [API reference](http://localhost:8
 - **Reading a room is not paginated.** `GET /api/rooms/{room_id}` and `read_room` return the whole transcript unless you pass `since`, so a room with many long messages makes a large response. Pass `since` to read only what is new.
 - **Turn chains run synchronously.** A mention triggers the mentioned agent's turn inline, so a long chain of hand-offs can run longer than a single HTTP request.
 - **Live cards and Stop are for platform users.** A Workspace client in a room sees *… is thinking…* and cannot stop a turn.
+- **Your earlier runs are not read out in a room.** In a room, and in any turn whose reply other people may read, an agent does not see your earlier runs, because everyone there would read them. Ask about your runs in your own chat with the agent. While such a turn is running, your own chat with that agent does not list them either. The agent's owner and admins are not covered: in their turn the agent reads every run on it, in a room too. The agent can still tell you in the same room how a task you started from that room ended.
 - **One person's files per turn.** A woken agent is told about the files of the person whose message woke it. In a room with two people, the other person's files go unmentioned for that turn.
 
 ## See Also

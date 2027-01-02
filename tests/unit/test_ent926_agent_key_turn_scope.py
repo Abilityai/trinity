@@ -48,12 +48,12 @@ def _key(run, agent=AGENT, scope="agent"):
 
 
 EXECUTIONS = {
-    "e-mate": SimpleNamespace(agent_name=AGENT, source_user_id=MATE_ID, triggered_by="user"),
-    "e-owner": SimpleNamespace(agent_name=AGENT, source_user_id=OWNER_ID, triggered_by="user"),
+    "e-mate": SimpleNamespace(agent_name=AGENT, source_user_id=MATE_ID, triggered_by="chat"),
+    "e-owner": SimpleNamespace(agent_name=AGENT, source_user_id=OWNER_ID, triggered_by="chat"),
     "e-sched": SimpleNamespace(agent_name=AGENT, source_user_id=None, triggered_by="schedule"),
     "e-public": SimpleNamespace(agent_name=AGENT, source_user_id=None, triggered_by="public"),
-    "e-other": SimpleNamespace(agent_name="agent-b", source_user_id=MATE_ID, triggered_by="user"),
-    "e-mate-other": SimpleNamespace(agent_name=AGENT, source_user_id=MATE2_ID, triggered_by="user"),
+    "e-other": SimpleNamespace(agent_name="agent-b", source_user_id=MATE_ID, triggered_by="chat"),
+    "e-mate-other": SimpleNamespace(agent_name=AGENT, source_user_id=MATE2_ID, triggered_by="chat"),
     # Runs of real schedules: no user on the row; the creator is the person.
     "e-mate-cron": SimpleNamespace(agent_name=AGENT, source_user_id=None, triggered_by="schedule",
                                    schedule_id="s-mate"),
