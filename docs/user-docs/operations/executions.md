@@ -40,7 +40,7 @@ Channel and voice triggers (`telegram`, `slack`, `whatsapp`, `voip`, `voice`, `p
 
 **Live Streaming** -- Running executions stream logs in real time via Server-Sent Events (SSE) to the Execution Detail page.
 
-**Turn integrity** -- A turn that ends while a background command it started is still running has that command killed a few seconds later, so its announced result may describe work that never happened. Such a run is not recorded as a clean success: the stored response opens with a visible notice (*⚠️ Background work lost: N background task(s) … were still running when this turn ended and were killed at CLI exit*), and the row carries a structured `turn_integrity` record on the API. An empty record means "no evidence", never "verified healthy".
+**Turn integrity** -- An execution waits for a background command the agent started. One that is still running when the execution ends is killed, so the announced result may describe work that never happened. Such a run is not recorded as a clean success: the stored response opens with a visible notice (*⚠️ Background work lost: N background task(s) … were still running when this turn ended and were killed at CLI exit*), and the row carries a structured `turn_integrity` record on the API. An empty record means "no evidence", never "verified healthy".
 
 A chat turn the runtime itself reports as an error is recorded as `failed`, with the runtime's error as the cause — even when the turn had already printed some text (an `API Error: …` line, say). The one exception: when the agent's own transcript proves the turn finished, the finished answer is kept and opens with a recovery notice.
 

@@ -162,24 +162,18 @@ def _resolve_stall_limit_s() -> float:
     return val
 
 
-# #2127: background-task types `claude --print` does NOT wait for. Everything
-# else in the ledger gates the early-finalize.
+# #2127: the background-task types seen in the ledger so far. Every type holds
+# the finalize, a new one included: one wrongly held costs a bounded wait, and
+# one wrongly ignored discards the answer (#2127). A name that is not here is
+# logged once, so the vocabulary is learned from production.
 #
-# A DENYLIST, not an allowlist, and the direction is load-bearing. The CLI waits
-# for background subagents and workflows because "their result is part of the
-# final output", but grants a background *shell* only a ~5s grace before killing
-# it (measured: 5.09s). So a shell must never hold the finalize — that is #970's
-# original problem domain (a lingering child holding the pipe), and gating on it
-# would re-open the bug this gate preserves the fix for.
-#
-# Failure directions decide the shape: an allowlist that has not heard of a new
-# waited type (a workflow) leaves #2127 in place for it, silently, which is the
-# exact class being fixed. A denylist that has not heard of a new NON-waited type
-# costs a bounded extra wait, floored by `effective_timeout`. Unknown types are
-# counted and logged once so the vocabulary can be learned from production
-# instead of guessed (learnings.md 2026-07-16: a guard inherits the blind spot of
-# the one call form it was written against).
-_NON_WAITED_BG_TASK_TYPES = frozenset({"local_bash", "local_shell"})
+# `local_bash`, a background command, used to be left out: Claude Code before
+# 2.1.292 killed it ~5s after the result. It now waits for the command, stops it
+# at the command's own time limit (10 min unless the model passes `timeout`,
+# 2 h at most) and gives the model another turn, so ending the run at the idle
+# ceiling lost both the command and the answer (#5547). An older CLI needs no
+# exception: it empties the ledger when it kills the command, then exits.
+_KNOWN_BG_TASK_TYPES = frozenset({"local_agent", "local_bash"})
 
 # #2127: how long the stream must be SILENT before an early finalize is allowed.
 #
@@ -265,14 +259,11 @@ def _count_waited_bg_tasks(msg: Dict) -> int:
         if not isinstance(task, dict):
             continue
         task_type = task.get("task_type")
-        if task_type in _NON_WAITED_BG_TASK_TYPES:
-            continue
-        if task_type not in ("local_agent",) and task_type not in _seen_unknown_bg_task_types:
+        if task_type not in _KNOWN_BG_TASK_TYPES and task_type not in _seen_unknown_bg_task_types:
             _seen_unknown_bg_task_types.add(task_type)
             logger.info(
                 "[Headless Task] Unrecognised background task_type=%r — counting it "
-                "as waited-for (#2127 denylist). If `claude --print` does not "
-                "actually wait for it, add it to _NON_WAITED_BG_TASK_TYPES.",
+                "as waited-for (#2127).",
                 task_type,
             )
         waited += 1
@@ -415,17 +406,17 @@ _RECOVERY_NOTICE = (
 
 # #2127: the operator-visible half. The gate keeps Trinity from killing a turn
 # mid-wait, but the CLI can still stop waiting on its own (its background-wait
-# ceiling, or an external kill) and finalize with the fan-out unfinished. That
+# ceiling, or an external kill) and finalize with that work unfinished. That
 # run is recorded SUCCESS with a real cost, and its stored response is whatever
 # the model last said — typically "I'll wait for the notification", which reads
 # exactly like a completed answer. Say so in the response itself: a metadata flag
 # alone is invisible until something consumes it, and `recovered_terminal` (#1870)
 # is the standing proof of that (still unconsumed, ent#333).
 _BG_PENDING_NOTICE = (
-    "> ⚠️ Incomplete fan-out: this turn ended while background subagent work was "
+    "> ⚠️ Incomplete: this turn ended while background work it had started was "
     "still in flight, so the answer below may be an interim status rather than "
     "the finished result. Re-run the task, or raise the agent's execution "
-    "timeout if the fan-out needs longer. (#2127)"
+    "timeout if that work needs longer. (#2127)"
 )
 
 
@@ -999,8 +990,10 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
             # at the first end_turn, i.e. strictly after process start, so this
             # ceiling can never fire before Trinity's own deadline: it removes
             # the CLI as a competing time bound and leaves `effective_timeout`
-            # the single authority. Not set to 0 (wait forever) deliberately —
-            # that would delete the CLI's runaway guard entirely.
+            # the single authority. (It does not cover background commands: the
+            # CLI waits for one until that command's own limit, #5547.) Not set
+            # to 0 (wait forever) deliberately — that would delete the CLI's
+            # runaway guard entirely.
             "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": str(int(ctx.effective_timeout * 1000)),
         }, drop=auth_drop),
     )
@@ -1286,12 +1279,12 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
                 break
             except subprocess.TimeoutExpired:
                 # #2127: `result_seen` alone is NOT proof the run is over. When a
-                # turn fans out to background subagents, the CLI emits a result
-                # per segment and deliberately keeps running to await their
-                # completion — "their result is part of the final output". Killing
-                # here recorded that turn as SUCCESS with the model's "I'll wait
-                # for the notification" placeholder as its response, and the
-                # actual work discarded. Hold the finalize while the CLI's own
+                # turn fans out to background subagents or leaves a command
+                # running, the CLI emits a result per segment and deliberately
+                # keeps running to await their completion — "their result is part
+                # of the final output". Killing here recorded that turn as
+                # SUCCESS with the model's "I'll wait for the notification"
+                # placeholder as its response, and the actual work discarded. Hold the finalize while the CLI's own
                 # ledger says work it waits for is still in flight; the
                 # `effective_timeout` budget below stays the unconditional
                 # backstop, so this can defer the kill but never remove it.
@@ -1761,7 +1754,7 @@ def _finalize_headless_result(
         ctx.metadata.background_tasks_pending_at_exit = ctx.waited_bg_tasks
         logger.warning(
             "event=headless_background_tasks_pending_at_exit task=%s pending=%d "
-            "— turn finalized with background subagent work unfinished; the "
+            "— turn finalized with background work unfinished; the "
             "stored response may be an interim status (#2127)",
             ctx.task_session_id, ctx.waited_bg_tasks,
         )

@@ -245,6 +245,105 @@ class TestCollectKilledBgTasks:
 
 
 # ---------------------------------------------------------------------------
+# A stop the model knew about is not lost work (#5547). Claude Code reports
+# TaskStop, a command's own time limit, a finished subagent's leftovers and a
+# kill at exit with the same two events; only the last two are work the answer
+# may be wrong about. Shapes transcribed from runs of Claude Code 2.1.355.
+# ---------------------------------------------------------------------------
+
+
+def _ledger(*tasks):
+    return {"type": "system", "subtype": "background_tasks_changed",
+            "tasks": [{"task_type": "local_bash", **t} for t in tasks]}
+
+
+def _stop(task_id):
+    return [
+        {"type": "system", "subtype": "task_updated", "task_id": task_id,
+         "patch": {"status": "killed", "end_time": 1798722585646}},
+        {"type": "system", "subtype": "task_notification", "task_id": task_id,
+         "status": "stopped"},
+        _ledger(),
+    ]
+
+
+def _answer(text):
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
+        {"type": "result", "subtype": "success", "result": text},
+    ]
+
+
+def _task_stop(task_id, *between, is_error=False):
+    """The call, what the CLI reports while it runs, and its result."""
+    return [
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "TaskStop",
+             "input": {"task_id": task_id}}]}},
+        *between,
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": is_error}]}},
+    ]
+
+
+class TestStopsTheModelKnewAbout:
+    pytestmark = pytest.mark.unit
+
+    def test_a_server_the_agent_stopped_itself_is_not_lost_work(self):
+        log = [_ledger({"task_id": "srv"}), *_task_stop("srv", *_stop("srv")),
+               *_answer("Checked the page, server stopped.")]
+        assert derive_turn_integrity(log, {}) == (None, None)
+
+    def test_a_command_stopped_at_its_limit_and_then_answered_is_not_lost_work(self):
+        """The CLI stops the command, tells the model and gives it a turn."""
+        log = [_ledger({"task_id": "srv"}), *_answer("Started it."), *_stop("srv"),
+               {"type": "system", "subtype": "init"}, *_answer("It hit its limit.")]
+        assert derive_turn_integrity(log, {}) == (None, None)
+
+    def test_a_kill_after_the_last_answer_is_still_lost_work(self):
+        log = [_ledger({"task_id": "one"}, {"task_id": "two"}), *_answer("Started both."),
+               *_stop("one"), *_answer("One is done."), *_stop("two")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["two"]
+
+    def test_stopping_one_command_does_not_hide_the_loss_of_another(self):
+        log = [_ledger({"task_id": "srv"}, {"task_id": "build"}),
+               *_task_stop("srv", *_stop("srv")), *_answer("Building."), *_stop("build")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["build"]
+
+    def test_a_failed_stop_does_not_hide_the_kill_at_exit(self):
+        log = [_ledger({"task_id": "srv"}), *_task_stop("srv", is_error=True),
+               *_answer("Stopped the server."), *_stop("srv")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["srv"]
+
+    @pytest.mark.parametrize("before", [[], _answer("Asking a helper.")],
+                             ids=["first-turn", "later-turn"])
+    def test_a_command_a_subagent_left_behind_is_still_lost_work(self, before):
+        """It dies when the subagent ends and nobody is told, so an answer that
+        follows is no evidence that the model knew."""
+        log = [*before, _ledger({"task_id": "kid", "parent_task_id": "a5a1"}),
+               *_stop("kid"), *_answer("The helper is done.")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["kid"]
+
+    def test_an_older_cli_that_does_not_name_the_parent_keeps_the_flag(self):
+        """Claude Code 2.1.235: the subagent's leftover has no parent id, so a
+        stop during the first answer cannot be told from the agent's own."""
+        log = [_ledger({"task_id": "kid"}), *_stop("kid"), *_answer("The helper is done.")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["kid"]
+
+    def test_malformed_tool_blocks_do_not_break_the_scan(self):
+        log = [{"type": "assistant", "message": None},
+               {"type": "assistant", "message": {"content": "text"}},
+               {"type": "assistant", "message": {"content": [
+                   None, {"type": "tool_use", "name": "TaskStop", "input": ["x"]},
+                   {"type": "tool_use", "name": "TaskStop", "input": {"task_id": ["x"]}}]}},
+               {"type": "user", "message": {"content": [
+                   3, {"type": "tool_result", "tool_use_id": ["x"]}]}},
+               *_stop("x")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["x"]
+
+
+
+# ---------------------------------------------------------------------------
 # killed_notice — the visible warning
 # ---------------------------------------------------------------------------
 

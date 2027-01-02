@@ -1,7 +1,8 @@
 """Turn-integrity derivation from an execution's transcript (#2467).
 
-When a ``claude --print`` turn ends with a background shell still in flight,
-the CLI exits, kills the task ~5s later, and reports the kill in its own
+When a ``claude --print`` run ends with a background command still in flight
+(Claude Code before 2.1.292 kills it ~5s after the result; a newer one waits
+for it until the run itself is ended), the CLI reports the kill in its own
 stdout stream (``task_updated {"status": "killed"}`` +
 ``task_notification {"status": "stopped"}``). Those events reach the backend
 verbatim inside the execution's ``execution_log`` (the agent server forwards
@@ -19,8 +20,13 @@ and no cold recreate, and the agent-side stream handling stays byte-identical
 Why the KILL EVENTS and never the ledger: the CLI emits
 ``background_tasks_changed tasks: []`` BEFORE exiting, so any counter keyed on
 ledger snapshots reads 0 at finalize no matter which task types it counts
-(proven by the negative-control fixture in the test file above — widening
-``_NON_WAITED_BG_TASK_TYPES`` does not and cannot surface this).
+(proven by the negative-control fixture in the test file above).
+
+The CLI sends the same two events when it stops a command and the model knows
+(#5547): the model called ``TaskStop``, or the command reached its own time
+limit and the model was given another turn. Neither is lost work, so neither is
+flagged. A command that dies with the subagent that started it is: nobody is
+told.
 
 Privacy rule (#2127): only structural fields are ever persisted — task id,
 task type, promotion origin, final status, end time. NEVER ``description`` /
@@ -55,7 +61,7 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 # task_updated ``patch.status`` vocabulary measured on Claude Code 2.1.235.
 # Unknown values are logged once per process so the vocabulary is learned from
-# production instead of guessed (the ``_NON_WAITED_BG_TASK_TYPES`` convention)
+# production instead of guessed
 # — and NOT flagged: a status we cannot interpret is not evidence of a kill.
 _KNOWN_TASK_STATUSES = frozenset({"killed", "completed"})
 _warned_statuses: set = set()
@@ -115,6 +121,15 @@ def with_restricted_turn(
     return json.dumps(merged)
 
 
+def _tool_blocks(entry: Dict[str, Any], block_type: str) -> List[Dict[str, Any]]:
+    """The content blocks of one kind in an ``assistant`` / ``user`` entry."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == block_type]
+
+
 def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
     """Scan a transcript for background tasks killed at CLI exit.
 
@@ -134,6 +149,12 @@ def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
     ``background_tasks_changed`` snapshot; a kill for a task never seen in one
     (a dropped/unparseable snapshot line) is still flagged, with type
     ``unknown`` — a false negative is the bug itself, a missing type is not.
+
+    A stop the model knew about is left out (#5547): a ``TaskStop`` call for the
+    task that succeeded, or a stop of one of the main conversation's own tasks
+    that the CLI announced while the model was idle and that a further answer
+    followed. A stop during the first answer stays flagged: an older CLI does
+    not say which tasks a subagent started, and there it may be one of those.
     """
     if not isinstance(execution_log, list):
         return []
@@ -141,9 +162,39 @@ def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
     first_seen: Dict[str, Any] = {}
     promoted: set = set()
     killed: Dict[str, Dict[str, Any]] = {}  # insertion order = stream order
+    own_tasks: set[str] = set()  # in the ledger, and not started by a subagent
+    stop_calls: Dict[str, str] = {}  # TaskStop tool_use id -> task id
+    announced: set[str] = set()  # stopped after an answer, the next one still to come
+    known: set[str] = set()  # stopped with the model's knowledge
+    answered = False
 
     for entry in execution_log:
-        if not isinstance(entry, dict) or entry.get("type") != "system":
+        if not isinstance(entry, dict):
+            continue
+        entry_type = entry.get("type")
+        if entry_type == "assistant":
+            for block in _tool_blocks(entry, "tool_use"):
+                args = block.get("input")
+                task_id = args.get("task_id") if isinstance(args, dict) else None
+                if (
+                    block.get("name") == "TaskStop"
+                    and isinstance(block.get("id"), str)
+                    and isinstance(task_id, str)
+                ):
+                    stop_calls[block["id"]] = task_id
+            continue
+        if entry_type == "user":
+            for block in _tool_blocks(entry, "tool_result"):
+                call_id = block.get("tool_use_id")
+                if isinstance(call_id, str) and call_id in stop_calls and not block.get("is_error"):
+                    known.add(stop_calls[call_id])
+            continue
+        if entry_type == "result":
+            answered = True
+            known |= announced
+            announced.clear()
+            continue
+        if entry_type != "system":
             continue
         subtype = entry.get("subtype")
 
@@ -153,6 +204,8 @@ def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
                 for task in tasks:
                     if isinstance(task, dict) and isinstance(task.get("task_id"), str):
                         first_seen.setdefault(task["task_id"], task.get("task_type"))
+                        if not task.get("parent_task_id"):
+                            own_tasks.add(task["task_id"])
 
         elif subtype == "task_updated":
             task_id = entry.get("task_id")
@@ -181,9 +234,13 @@ def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
             task_id = entry.get("task_id")
             if isinstance(task_id, str) and entry.get("status") == "stopped":
                 killed.setdefault(task_id, {}).setdefault("final_status", "stopped")
+                if answered and task_id in own_tasks:
+                    announced.add(task_id)
 
     entries: List[Dict[str, Any]] = []
     for task_id, record in killed.items():
+        if task_id in known:
+            continue
         entries.append(
             {
                 "task_id": _safe_token(task_id, "invalid"),

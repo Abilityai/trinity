@@ -3,16 +3,20 @@
 `ScheduleWakeup` (#2454) was one member of a family. Every tool the CLI offers
 on Trinity's headless path was read out of live runs by its OWN description and
 judged on one question: does it promise a future event, a peer session, or work
-that outlives the turn? A Trinity execution is one `claude --print` process
-that exits when the model stops writing, so each of those promises is false
-here — and a tool result asserting a false fact is worse than a missing tool,
-because the model plans around it and then reports success (#2467 is the
-measured incident shape).
+that outlives the turn? A Trinity execution is one `claude --print` process.
+When the audit began it exited as soon as the model stopped writing, so each of
+those promises was false here — and a tool result asserting a false fact is
+worse than a missing tool, because the model plans around it and then reports
+success (#2467 is the measured incident shape). Claude Code has since learned to
+wait for some of that work; the reasons beside the list say which tools now
+work, and why they stay denied (#5547).
 
 Audit lineage: first run on claude 2.1.220 (closed reference PR #2472),
-re-measured in full on **2.1.235** — the version the fleet image ships — which
-changed one membership (`ListAgents` added) and rewrote two rationales
-(`SendMessage`, `Monitor`). `AUDIT_CLI_VERSION` records this as data.
+re-measured in full on 2.1.235, which changed one membership (`ListAgents`
+added) and rewrote two rationales (`SendMessage`, `Monitor`), and again on
+**2.1.355**: no new name, three names the image no longer offers, and the three
+MCP resource readers classified. `AUDIT_CLI_VERSION` records the version as
+data, and must equal the version the image pins.
 
 What is pinned here is the DISCIPLINE plus the measured snapshot:
 
@@ -24,16 +28,16 @@ What is pinned here is the DISCIPLINE plus the measured snapshot:
   * the tools deliberately KEPT are data (`PLATFORM_KEPT_TOOLS`), because
     over-denying is the way this change breaks an agent and it breaks it
     silently at spawn — and DENIED ∪ KEPT must exactly cover the init list
-    measured on `AUDIT_CLI_VERSION`;
+    measured on `AUDIT_CLI_VERSION`, plus the names recorded as conditional;
   * prompt text and deny list share one vocabulary in BOTH directions (the
     forward direction lives in test_2454_loop_routing; the reverse — every
     name the prompt claims is removed must actually be denied — lives here);
   * the counterweight section exists and says what it must, since the one
     promise Trinity cannot delete is `Bash`'s own "You will be notified when
     it completes" — no tool description can correct a DIFFERENT tool's
-    description. It stays truthful where the blunt claim would be false:
-    subagents (`local_agent`) ARE waited for, and resumable surfaces do get
-    later turns.
+    description. On Claude Code that promise now holds within limits, and the
+    section states them; every other runtime keeps the text that says it does
+    not hold (#5547).
 """
 from __future__ import annotations
 
@@ -54,6 +58,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _RUNTIME_CONFIG = (
     _REPO / "docker" / "base-image" / "agent_server" / "services" / "_runtime_config.py"
 )
+_DOCKERFILE = _REPO / "docker" / "base-image" / "Dockerfile"
 SECTION_HEADING = "Nothing survives the end of your turn"
 RUNTIMES = ("claude-code", "codex", "gemini", "")
 
@@ -111,18 +116,20 @@ def test_every_denied_tool_has_a_recorded_reason(rc, source):
 
 def test_the_audit_quotes_the_tools_own_words(source):
     """A reason that paraphrases can be wrong; the CLI's own description
-    cannot. These fragments are verbatim from live headless runs on 2.1.235
-    (each cross-checked against the 2.1.220 capture where it existed)."""
+    cannot. These fragments are verbatim from the descriptions 2.1.355 sends
+    with a turn, except the two marked as from 2.1.235."""
     prose = _comment_prose(source)
     for quoted in (
-        "<task-notification>",                        # Workflow, TaskOutput
+        "<task-notification>",                        # Workflow
         "notifications arrive in the chat",           # Monitor
+        "Every monitor expires after `timeout_ms`",   # Monitor (2.1.355: no persistent mode)
         "enqueued at a future time",                  # CronCreate
         "another agent",                              # SendMessage
-        "desktop notification",                       # PushNotification
+        "desktop notification",                       # PushNotification (2.1.235: not offered now)
+        "Background tasks return their output file path",  # TaskOutput (2.1.235: removed since)
         "remote-trigger API",                         # RemoteTrigger
-        "you are re-invoked",                         # ScheduleWakeup (2.1.235)
-        "other local Claude sessions on this machine",  # ListAgents (2.1.235)
+        "you are re-invoked",                         # ScheduleWakeup
+        "other local Claude sessions on this machine",  # ListAgents
         "use Monitor with an until-loop",             # Bash routes polling to a denied tool
         "nothing is written to disk",                 # CronCreate's own store admission
     ):
@@ -143,31 +150,54 @@ def test_the_kept_tools_are_named_too(rc, source):
         assert kept in rc.PLATFORM_KEPT_TOOLS
 
 
+def test_the_audit_ran_on_the_cli_the_image_pins(rc):
+    """The record still said 2.1.235 while the image shipped 2.1.355: nothing
+    failed when the pin moved."""
+    pinned = re.search(r"^ARG CLAUDE_CODE_VERSION=(\S+)$", _DOCKERFILE.read_text(), re.M).group(1)
+    assert rc.AUDIT_CLI_VERSION == pinned, (
+        f"The image pins Claude Code {pinned}, but the headless tool audit was run on "
+        f"{rc.AUDIT_CLI_VERSION}. Run scripts/dev/audit_headless_tools.py against an agent on "
+        "the new image, once with --no-deny, re-read the descriptions of the denied tools, then "
+        "move AUDIT_CLI_VERSION and OFFERED_ON_AUDITED_CLI together"
+    )
+
+
+# The init list of a turn in the image as built, without the deny list, on a
+# subscription sign-in and Claude Haiku 4.5: the widest list measured.
+OFFERED_ON_AUDITED_CLI = {
+    "Bash", "CronCreate", "CronDelete", "CronList", "Edit", "EnterWorktree",
+    "ExitWorktree", "ListAgents", "Monitor", "NotebookEdit", "Read",
+    "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage",
+    "Skill", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskStop",
+    "TaskUpdate", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write",
+}
+# Added to that list when an MCP server of the agent exposes resources.
+OFFERED_WITH_MCP_RESOURCES = {
+    "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool",
+}
+# Decided on 2.1.235 and not offered by this image: the reasons are beside the
+# tuples. The decisions stay, so a name that comes back is already decided.
+NOT_OFFERED_ON_AUDITED_CLI = {"DesignSync", "PushNotification", "TaskOutput"}
+
+
 def test_denied_and_kept_are_disjoint_and_cover_the_measured_offering(rc):
-    """DENIED ∪ KEPT must exactly cover the init tool list measured on
-    AUDIT_CLI_VERSION — that exhaustiveness is what makes the audit an audit
-    and not a sampling. On a CLI bump: re-run
-    scripts/dev/audit_headless_tools.py, re-decide any new names, update the
-    snapshot below AND AUDIT_CLI_VERSION together."""
+    """DENIED ∪ KEPT must exactly cover what was measured on AUDIT_CLI_VERSION —
+    that exhaustiveness is what makes the audit an audit and not a sampling. On
+    a CLI bump: re-run scripts/dev/audit_headless_tools.py, re-decide any new
+    names, update the snapshot above AND AUDIT_CLI_VERSION together."""
     denied, kept = set(rc.PLATFORM_DENIED_TOOLS), set(rc.PLATFORM_KEPT_TOOLS)
     assert not (denied & kept), f"a tool cannot be both denied and kept: {denied & kept}"
-    assert rc.AUDIT_CLI_VERSION == "2.1.235", (
+    assert rc.AUDIT_CLI_VERSION == "2.1.355", (
         "AUDIT_CLI_VERSION moved — re-measure the init list on the new CLI and "
         "update OFFERED_ON_AUDITED_CLI in this test in the same change"
     )
-    OFFERED_ON_AUDITED_CLI = {
-        "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit",
-        "EnterWorktree", "ExitWorktree", "ListAgents", "Monitor",
-        "NotebookEdit", "PushNotification", "Read", "RemoteTrigger",
-        "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "Task",
-        "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop",
-        "TaskUpdate", "ToolSearch", "WebFetch", "WebSearch", "Workflow",
-        "Write",
-    }
-    assert denied | kept == OFFERED_ON_AUDITED_CLI, (
+    measured = OFFERED_ON_AUDITED_CLI | OFFERED_WITH_MCP_RESOURCES
+    assert not (measured & NOT_OFFERED_ON_AUDITED_CLI)
+    recorded = measured | NOT_OFFERED_ON_AUDITED_CLI
+    assert denied | kept == recorded, (
         f"audit does not exactly cover the measured offering — "
-        f"unaudited: {sorted(OFFERED_ON_AUDITED_CLI - denied - kept)}, "
-        f"phantom: {sorted((denied | kept) - OFFERED_ON_AUDITED_CLI)}"
+        f"unaudited: {sorted(recorded - denied - kept)}, "
+        f"phantom: {sorted((denied | kept) - recorded)}"
     )
 
 
@@ -300,15 +330,58 @@ def test_it_says_the_work_is_killed_not_merely_unwatched():
 
 
 def test_it_stays_truthful_about_subagents_and_waiting():
-    """Two claims the blunt version would get WRONG, both measured: subagent
-    (`local_agent`) tasks ARE waited for by `claude --print` (see
-    _NON_WAITED_BG_TASK_TYPES in headless_executor.py), so the kill-claim must
-    stay scoped to commands; and Bash both blocks long leading sleeps AND
+    """Subagents are waited for, and Bash both blocks long leading sleeps AND
     routes polling to the denied Monitor tool, so the section must name a wait
     idiom that actually works here."""
     section = _section_text()
-    assert "Subagents" in section, "the truthful subagents-are-waited clause is gone"
+    assert "subagents" in section.lower(), "the truthful subagents-are-waited clause is gone"
     assert "until" in section and "timeout" in section, (
         "the sanctioned foreground wait idiom is gone — with long sleeps "
         "blocked and Monitor denied, the prompt must say what DOES work"
     )
+
+
+# ---------------------------------------------------------------------------
+# Claude Code waits for a background command, the other runtimes do not (#5547)
+# ---------------------------------------------------------------------------
+
+# Sentences that are true only where the process exits as the model stops.
+_EXITS_AT_ONCE = (
+    "it exits when you stop writing",
+    "No completion notification will ever reach you",
+    "That sentence is false here",
+    "a *command* you background is not waited for",
+    "None of them can deliver here",
+    "and then nothing ever fires",
+)
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "claude", "Claude-Code", ""])
+def test_claude_is_not_told_that_a_background_command_always_dies(runtime):
+    prompt = platform_prompt_service.get_platform_system_prompt(runtime)
+    assert [text for text in _EXITS_AT_ONCE if text in prompt] == []
+
+
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "opencode", "a-new-runtime"])
+def test_other_runtimes_keep_the_text_that_is_true_for_them(runtime):
+    prompt = platform_prompt_service.get_platform_system_prompt(runtime)
+    assert [text for text in _EXITS_AT_ONCE if text not in prompt] == []
+    assert "run_in_background" not in prompt and "TaskStop" not in prompt
+
+
+@pytest.mark.parametrize("fact", [
+    "you get another turn",               # what the CLI does when the command ends
+    "stopped after 10 minutes",           # the CLI's limit on it ...
+    "2 hours at most",                    # ... and how far `timeout` moves it
+    "your execution timeout comes first",  # what Trinity does
+    "`TaskStop`",                         # a server that never ends
+    "`nohup`",                            # what is not waited for
+    "older agent image",                  # the backend can be newer than the image
+])
+def test_the_limits_of_the_wait_are_stated(fact):
+    assert fact in _section_text()
+
+
+def test_no_marker_is_left_in_the_prompt():
+    for marker, *_ in platform_prompt_service._BACKGROUND_WORK_TEXTS:
+        assert marker not in PLATFORM_INSTRUCTIONS

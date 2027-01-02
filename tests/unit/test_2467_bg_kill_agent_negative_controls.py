@@ -1,9 +1,9 @@
 """#2467 agent-side NEGATIVE CONTROLS — the agent stays byte-identical.
 
 Deterministic replay of the killed-background-task failure shape: a
-`local_bash` background task is in flight when `claude --print` exits; the CLI
-kills it ~5s later and reports the kill in its own stdout stream
-(`task_updated {"status":"killed"}` + `task_notification {"status":"stopped"}`).
+`local_bash` background task is in flight when `claude --print` exits (Claude
+Code before 2.1.292); the CLI kills it ~5s later and reports the kill in its
+own stdout stream (`task_updated {"status":"killed"}` + `task_notification {"status":"stopped"}`).
 
 The #2467 fix is BACKEND-side by design (`services/execution_integrity.py`
 derives the structured record + notice from `execution_log` at terminal write
@@ -12,13 +12,13 @@ rebuild). These tests therefore stay green as PERMANENT negative controls
 pinning the agent-side contract the backend derivation depends on:
 
 1. the agent's finalize/metadata/notice behaviour is UNCHANGED — the #2127
-   marker stays scoped to waited types, no new agent-side field, no agent-side
-   notice for a killed shell;
+   marker stays off once the ledger is empty, no new agent-side field, no
+   agent-side notice for a killed shell;
 2. the kill lifecycle events ARE present, sanitized, in `ctx.raw_messages` —
    the exact list the agent returns as `execution_log`, i.e. the backend
    scan's input;
-3. the ledger-widening "fix" is inert (the CLI drains the ledger BEFORE
-   exiting), which is why the backend keys on the kill events instead.
+3. counting commands in the ledger does not reveal the kill (the CLI drains the
+   ledger BEFORE exiting), which is why the backend keys on the kill events.
 
 Backend-side coverage: tests/unit/test_2467_turn_integrity.py (which
 duplicates these stream shapes rather than importing them — sibling test
@@ -201,7 +201,7 @@ class TestAgentSideStaysByteIdentical:
         # 2. Clean success — nothing downstream will classify this as a failure.
         assert ctx.return_code == 0
         assert metadata.error_type is None
-        # 3. The #2192/#2127 marker did NOT fire (scoped to waited types).
+        # 3. The #2192/#2127 marker did NOT fire (the ledger is empty by then).
         assert metadata.background_tasks_pending_at_exit == 0
         assert he._BG_PENDING_NOTICE not in response
         # 4. The truth IS in the transcript (what the backend stores as
@@ -234,13 +234,13 @@ class TestAgentSideStaysByteIdentical:
             dump_a.pop(volatile, None), dump_b.pop(volatile, None)
         assert dump_a == dump_b
 
-    def test_naive_fix_widening_the_denylist_still_misses_the_kill(
-            self, quiet_runtime, monkeypatch):
-        """The handoff's proposed fix ('count non-waited types too') would NOT
-        work: the CLI empties the ledger (background_tasks_changed []) BEFORE
-        exiting, so even with local_bash counted as waited, finalize reads 0.
-        The fix must key on the kill lifecycle events, not the ledger."""
-        monkeypatch.setattr(he, "_NON_WAITED_BG_TASK_TYPES", frozenset())
+    def test_counting_commands_in_the_ledger_does_not_reveal_the_kill(
+            self, quiet_runtime):
+        """The ledger counts `local_bash` (#5547), and still cannot show this
+        kill: the CLI empties it (background_tasks_changed []) BEFORE exiting,
+        so finalize reads 0. The record must key on the kill lifecycle events."""
+        assert he._count_waited_bg_tasks(
+            {"tasks": [{"task_id": "bg1", "task_type": "local_bash"}]}) == 1
         ctx = _run(_incident_stream(promoted_by_timeout=True))
         _resp, _raw, metadata, _sid = he._finalize_headless_result(ctx)
 

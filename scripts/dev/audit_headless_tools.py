@@ -22,7 +22,16 @@ What it does:
   4. Diffs offered built-ins against the audit and prints a verdict.
 
 Cost: one tiny model call (haiku by default, ~$0.01). Needs the agent container
-running with working Claude credentials.
+running and a Claude sign-in. The CLI prints the tool list before the model
+answers, so a stand-in API and a made-up credential value give the list too.
+
+The list depends on more than the CLI version (2.1.355): the task-list tools are
+offered on older models only (Haiku 4.5, the default here, has them), RemoteTrigger
+on a subscription sign-in only, and an agent whose MCP server exposes resources
+gets three resource tools. So "audited but not offered" can mean the model or the
+sign-in; probe a subscription agent with the default model for the widest list.
+The list also says nothing about whether a tool's promise is true here: re-read
+the denied tools' descriptions and re-run what they promise.
 
 Usage:
     python3 scripts/dev/audit_headless_tools.py [agent-name] [--model MODEL] [--no-deny] [--json]
