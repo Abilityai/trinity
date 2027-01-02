@@ -20,7 +20,6 @@ from dependencies import principal_reach
 from db.agents import SYSTEM_AGENT_NAME
 from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
-    docker_client,
     list_all_agents,
     list_all_agents_fast,
     get_agent_container,

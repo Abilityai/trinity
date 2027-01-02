@@ -403,6 +403,8 @@ def test_a_running_script_is_not_read_as_parked(monkeypatch, tmp_path):
     def exec_blocking(container, argv, env, cap, *_rest):
         seen.append(entry.phase)
         return svc.RunOutput(0, "", "", False, False, False)
+    # #4406: the run reads the client once and refuses without one.
+    monkeypatch.setattr(svc.docker_service, "get_docker_client", lambda: MagicMock())
     monkeypatch.setattr(svc, "_exec_blocking", exec_blocking)
     monkeypatch.setattr(svc, "_record_commit", AsyncMock(return_value={}))
     monkeypatch.setattr(svc, "audit_started", AsyncMock())
@@ -417,6 +419,48 @@ def test_a_running_script_is_not_read_as_parked(monkeypatch, tmp_path):
                           argv=("/x/run.sh",), names=("nightly",))
     _await(svc.run(AGENT, call, execution_id=EID))
     assert seen == ["calling"]
+
+
+def test_4406_no_exec_when_the_secret_lookup_saw_no_docker_client(monkeypatch):
+    """#4406: the secret lookup and the exec use one client read. Were each
+    to read get_docker_client() on its own, a reconnect between them would
+    give the lookup None (no secrets, nothing redacted) and the exec a live
+    client: the script would run with its output unredacted."""
+    from services import agent_call_limiter, docker_service
+    from services import capacity_manager, task_execution_service
+    from services import script_playbook_service as svc
+    from database import db
+    client = SimpleNamespace(api=MagicMock(), containers=MagicMock())
+    reads = iter([None])
+    monkeypatch.setattr(docker_service, "get_docker_client", lambda: next(reads, client))
+    execs = []
+
+    @contextlib.asynccontextmanager
+    async def track(eid, agent, http_timeout=None):
+        yield SimpleNamespace(phase="parked")
+    monkeypatch.setattr(agent_call_limiter, "track_inflight_dispatch", track)
+
+    def exec_blocking(container, argv, env, cap, secret_values=(), *_rest):
+        execs.append(list(secret_values))
+        return svc.RunOutput(0, "", "", False, False, False)
+    monkeypatch.setattr(svc, "_exec_blocking", exec_blocking)
+    monkeypatch.setattr(svc, "_record_commit", AsyncMock(return_value={}))
+    monkeypatch.setattr(svc, "audit_started", AsyncMock())
+    monkeypatch.setattr(svc, "audit_finished", AsyncMock())
+    monkeypatch.setattr(svc, "audit_refused", AsyncMock())
+    monkeypatch.setattr(db, "set_execution_script_run", lambda *a, **k: True)
+    monkeypatch.setattr(db, "mark_execution_dispatched", lambda *a, **k: True)
+    monkeypatch.setattr(capacity_manager, "get_capacity_manager",
+                        lambda: MagicMock(acquire=AsyncMock(), release=AsyncMock()))
+    applied = AsyncMock(return_value=_ok())
+    monkeypatch.setattr(task_execution_service, "get_task_execution_service",
+                        lambda: MagicMock(apply_result=applied))
+    call = svc.ScriptCall(name="nightly", script="run.sh", path="/x/run.sh",
+                          argv=("/x/run.sh",), names=("nightly",))
+    _await(svc.run(AGENT, call, execution_id=EID))
+    assert execs == []
+    envelope = applied.await_args.args[1]
+    assert envelope.error.startswith("script_run_unavailable")
 
 
 # ---------------------------------------------------------------------------
@@ -516,6 +560,8 @@ class TestOneTerminal:
             svc._cancelled.discard(real.eid)
             return svc.RunOutput(143, "", "Terminated", False, False, False)
         monkeypatch.setattr(svc, "_exec_blocking", exec_blocking)
+        # #4406: the run reads the client once and refuses without one.
+        monkeypatch.setattr(svc.docker_service, "get_docker_client", lambda: MagicMock())
         monkeypatch.setattr(svc, "_record_commit", AsyncMock(return_value={}))
         monkeypatch.setattr(svc, "audit_started", AsyncMock())
         monkeypatch.setattr(capacity_manager, "get_capacity_manager",

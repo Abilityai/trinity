@@ -56,7 +56,7 @@ def install(monkeypatch):
     permissions = []
 
     for mod in (sss, cas):
-        monkeypatch.setattr(mod, "docker_client", object())
+        monkeypatch.setattr(mod.docker_service, "get_docker_client", lambda: object())
         monkeypatch.setattr(mod, "get_breaker_redis", lambda: None)
     monkeypatch.setattr(sss.db, "get_setting_value", settings.get)
     monkeypatch.setattr(sss.db, "set_setting", settings.set)
@@ -402,7 +402,7 @@ class TestMemoryCeiling:
             config.resources = {"cpu": "2", "memory": "4g"}
             return types.SimpleNamespace(template_data={}, github_template_path=None)
 
-        async def no_leftover(config, adopt):
+        async def no_leftover(config, adopt, docker_available=None):
             return None
 
         monkeypatch.setattr(crud, "_stage_config_files", stage)

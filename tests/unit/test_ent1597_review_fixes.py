@@ -365,7 +365,7 @@ def test_docker_unavailable_abandons_a_prepared_source_once(monkeypatch):
     msp.register_provider(p)
     monkeypatch.setattr(mod, "_build_env_vars", lambda *a, **k: ({}, None))
     monkeypatch.setattr(mod, "_reserve_ephemeral_slot", lambda *a, **k: (False, None))
-    monkeypatch.setattr(mod, "docker_client", None)
+    monkeypatch.setattr(mod.docker_service, "get_docker_client", lambda: None)
     from models import AgentConfig
 
     config = AgentConfig(name="scout", runtime="claude-code", model_source="managed")

@@ -206,7 +206,7 @@ def check_docker() -> str:
     try:
         from services import docker_service
 
-        client = docker_service.docker_client
+        client = docker_service.get_docker_client()
         if client is None:
             return UNAVAILABLE
         client.ping()

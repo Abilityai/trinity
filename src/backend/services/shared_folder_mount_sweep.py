@@ -138,10 +138,11 @@ def _running_agent_summaries() -> Optional[List[dict]]:
     """The Docker list summary of every running agent container, in one round
     trip (``sparse``: no inspect per container). None when Docker could not be
     asked. Blocking: `_shared_in_mounters` runs it on the Docker executor."""
-    from services.docker_service import docker_client
-    if not docker_client:
+    from services.docker_service import get_docker_client
+    client = get_docker_client()
+    if not client:
         return None
-    containers = docker_client.containers.list(
+    containers = client.containers.list(
         filters={"label": "trinity.platform=agent", "status": "running"}, sparse=True)
     return [c.attrs or {} for c in containers]
 
