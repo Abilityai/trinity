@@ -59,6 +59,12 @@ logger = logging.getLogger(__name__)
 AGENT_READINESS_TIMEOUT_S = int(os.getenv("AGENT_READINESS_TIMEOUT_S", "60"))
 AGENT_READINESS_POLL_INTERVAL_S = float(os.getenv("AGENT_READINESS_POLL_INTERVAL_S", "1.0"))
 
+# #5581: variables that state a fact about the base image (its version, and the
+# Python its own base image was built with). Nobody sets them for an agent, so a
+# recreate never passes the old container's on: Docker fills them from the new
+# image. An image default someone may override (TZ, PATH, PYTHONPATH) is not one.
+IMAGE_OWNED_ENV = ("TRINITY_BASE_VERSION", "PYTHON_VERSION", "PYTHON_SHA256", "GPG_KEY")
+
 
 async def wait_for_agent_ready(
     agent_name: str,
@@ -1296,6 +1302,11 @@ async def recreate_container_with_updated_config(
     # carried on the existing container wins; old-image containers (no TMPDIR)
     # pick up the default on this recreate.
     env_vars.setdefault('TMPDIR', AGENT_DEFAULT_TMPDIR)
+
+    # #5581: by name, not by comparing with the old image: a container recreated
+    # before this rule already differs from the image it runs.
+    for name in IMAGE_OWNED_ENV:
+        env_vars.pop(name, None)
 
     # Update auth env vars based on current setting (SUB-002).
     # Claude Code prioritizes ANTHROPIC_API_KEY over CLAUDE_CODE_OAUTH_TOKEN,
