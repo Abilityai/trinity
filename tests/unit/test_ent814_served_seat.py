@@ -15,6 +15,7 @@ seat is resolved per run, from the served person's own assignment row:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -268,9 +269,12 @@ def test_a_person_without_a_seat_gets_the_primarys_and_no_record_at_all_keeps_th
 # the decision slug did not, so a dotted seat refused every decision with 422.
 
 def _validation_payload(**over):
+    # #5561: `validate_record` refuses a review date that is not after today, so
+    # a fixed literal turns this test red the day it arrives — compute it.
+    review_by = (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat()
     body = dict(outcome="approved", decided="Renew the Acme contract",
                 alternatives=["let it lapse"], criterion="margin above 20%",
-                reversal="margin drops", review_by="2027-01-01")
+                reversal="margin drops", review_by=review_by)
     body.update(over)
     return body
 
