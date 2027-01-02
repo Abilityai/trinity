@@ -28,7 +28,7 @@
           <BaseButton v-if="canEdit && editing !== 'label'" variant="secondary" size="sm" @click="startEdit('label')">Edit</BaseButton>
         </template>
         <template v-if="editing === 'label'" #editor>
-          <form class="flex flex-col gap-2 sm:flex-row sm:items-start" @submit.prevent="saveLabel">
+          <form ref="editForm" class="flex flex-col gap-2 sm:flex-row sm:items-start" @submit.prevent="saveLabel">
             <BaseInput
               v-model="draft.label"
               class="sm:flex-1"
@@ -57,7 +57,7 @@
           <BaseButton v-if="canEdit && editing !== 'slug'" variant="secondary" size="sm" @click="startEdit('slug')">Rename…</BaseButton>
         </template>
         <template v-if="editing === 'slug'" #editor>
-          <form class="space-y-2" @submit.prevent="saveSlug">
+          <form ref="editForm" class="space-y-2" @submit.prevent="saveSlug">
             <BaseInput
               v-model="draft.slug"
               aria-label="New agent id"
@@ -111,7 +111,7 @@
 
     <!-- Model and funding -->
     <SettingsSection title="Model and funding">
-      <SettingRow label="Runtime" hint="Claude Code, Gemini CLI or Codex — chosen when the agent was created.">
+      <SettingRow label="Runtime" :hint="runtimeHint" testid="general-runtime">
         <template #value><RuntimeBadge :runtime="agent.runtime" /></template>
       </SettingRow>
 
@@ -129,7 +129,7 @@
           <BaseButton v-if="agent.status === 'running' && model.state === 'failed'" variant="ghost" size="sm" @click="loadModel">Try again</BaseButton>
         </template>
         <template v-if="editing === 'model'" #editor>
-          <form class="space-y-2" @submit.prevent="saveModel">
+          <form ref="editForm" class="space-y-2" @submit.prevent="saveModel">
             <ModelSelector v-model="draft.model" />
             <InlineError :message="model.saveError" @dismiss="model.saveError = ''" />
             <div class="flex gap-2">
@@ -140,7 +140,7 @@
         </template>
       </SettingRow>
 
-      <OwnProviderRow v-if="agent.runtime === 'opencode' && canEdit" :agent-name="agent.name" :notify="notify" />
+      <OwnProviderRow v-if="hasOwnProviderRow(agent)" :agent-name="agent.name" :notify="notify" />
 
       <SettingRow label="Funding" hint="A subscription, or the platform API key. The cost figures on Overview follow this choice." testid="general-funding">
         <template #value>
@@ -181,7 +181,7 @@
           <BaseButton v-if="timeout.state === 'failed'" variant="ghost" size="sm" @click="loadTimeout">Try again</BaseButton>
         </template>
         <template v-if="editing === 'timeout'" #editor>
-          <form class="space-y-2" novalidate @submit.prevent="saveTimeout">
+          <form ref="editForm" class="space-y-2" novalidate @submit.prevent="saveTimeout">
             <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
               <BaseInput
                 v-model="draft.timeout"
@@ -222,7 +222,7 @@
           <BaseButton v-if="capacity.state === 'failed'" variant="ghost" size="sm" @click="loadCapacity">Try again</BaseButton>
         </template>
         <template v-if="editing === 'capacity'" #editor>
-          <form class="space-y-2" novalidate @submit.prevent="saveCapacity">
+          <form ref="editForm" class="space-y-2" novalidate @submit.prevent="saveCapacity">
             <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
               <BaseInput
                 v-model="draft.capacity"
@@ -256,7 +256,7 @@
           <BaseButton v-if="canEdit && !resourceLimits.error && editing !== 'resources'" variant="secondary" size="sm" @click="startEdit('resources')">Edit</BaseButton>
         </template>
         <template v-if="editing === 'resources'" #editor>
-          <form class="space-y-2" @submit.prevent="saveResources">
+          <form ref="editForm" class="space-y-2" @submit.prevent="saveResources">
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <BaseSelect v-model="draft.memory" label="Memory">
                 <option value="">Inherit default ({{ (resourceLimits.current_memory || '4g').toUpperCase() }})</option>
@@ -346,6 +346,7 @@
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentDisplayName } from '../../utils/agentName'
+import { hasOwnProviderRow } from '../../utils/agentSettings'
 import {
   TIMEOUT_MIN_MINUTES, TIMEOUT_MAX_MINUTES, TIMEOUT_DEFAULT_MINUTES,
   validateTimeoutMinutes, minutesToSeconds, secondsToMinutes, describeTimeoutError,
@@ -396,6 +397,10 @@ const toast = (msg, type = 'success') => props.notify && props.notify(msg, type)
 // Settings is owner-only, so `can_share` is true here; the system agent is the
 // one owner-visible agent whose identity and limits are not the owner's to edit.
 const canEdit = computed(() => !!props.agent.can_share && !props.agent.is_system)
+// An instance may not offer OpenCode, so only an agent that runs on it names it.
+const runtimeHint = computed(() => `${props.agent.runtime === 'opencode'
+  ? 'Claude Code, Gemini CLI, Codex or OpenCode'
+  : 'Claude Code, Gemini CLI or Codex'} — chosen when the agent was created.`)
 // `hasGitSync` is page-level and permissive; the reset needs a repository
 // actually bound, which only the git config answers.
 const gitEnabled = ref(false)
@@ -413,6 +418,8 @@ const displayName = computed(() => agentDisplayName(props.agent))
 
 // ---- one inline editor open at a time ------------------------------------
 const editing = ref(null)
+// The open row's form: every row's form carries this ref, and one is open at a time.
+const editForm = ref(null)
 const draft = reactive({ label: '', slug: '', model: '', timeout: '', capacity: '', memory: '', cpu: '' })
 const slugError = ref('')
 
@@ -427,10 +434,8 @@ function startEdit(which) {
   // The draft holds the OVERRIDE, not the effective value: an empty choice is
   // "inherit the platform default", which clears the per-agent row.
   if (which === 'resources') { draft.memory = props.resourceLimits.memory || ''; draft.cpu = props.resourceLimits.cpu ? String(props.resourceLimits.cpu) : '' }
-  nextTick(() => {
-    const el = document.querySelector('[data-settings-pane] form input, [data-settings-pane] form select')
-    el?.focus()
-  })
+  // Looked up in this row's form: the provider row's can be open above it.
+  nextTick(() => editForm.value?.querySelector('input, select')?.focus())
 }
 function cancelEdit() { editing.value = null }
 

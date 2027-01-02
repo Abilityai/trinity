@@ -21,7 +21,7 @@ As an agent owner I open one place to change what an agent is, what it may do, w
 | Piece | Role |
 |---|---|
 | `utils/agentTabs.js` | `buildTabs` drops Info/Credentials/Folders/Access; Settings is last; `TAB_ALIASES` maps the old ids to `settings` |
-| `utils/agentSettings.js` | `SETTINGS_SECTIONS` (rail order, question, search keywords), `settingsSections({isSystem})`, `resolveSettingsSection(query)`, `LEGACY_TAB_SECTIONS`, `filterSections` |
+| `utils/agentSettings.js` | `SETTINGS_SECTIONS` (rail order, question, search keywords), `settingsSections({isSystem, ownProvider})`, `resolveSettingsSection(query)`, `LEGACY_TAB_SECTIONS`, `filterSections` |
 | `views/AgentDetail.vue` | Renders two `OverflowTabs` (working strip + pinned Settings), slots the panes into `AgentSettingsHome`, owns the restart flow (`restartForPendingChanges`), reports memory/CPU and funding restarts |
 | `components/agent-settings/AgentSettingsHome.vue` | Rail + "Find a setting" + phone-width select; `router.push` on pane change (Back steps panes) |
 | `components/agent-settings/SettingsRestartBanner.vue` | The one restart banner; reads `stores/agentRestart.js`; same footprint when nothing waits |

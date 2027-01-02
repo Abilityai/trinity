@@ -18,6 +18,7 @@ on:
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - 'tests/unit/test_ent1387_opencode_start_check.py'
       - 'tests/unit/test_ent1389_opencode_plugins.py'
+      - 'tests/unit/test_ent1914_opencode_real_binary.py'
       - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
       - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
       - 'tests/unit/_ent1382_bridge_harness.py'
@@ -30,6 +31,7 @@ on:
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - 'tests/unit/test_ent1387_opencode_start_check.py'
       - 'tests/unit/test_ent1389_opencode_plugins.py'
+      - 'tests/unit/test_ent1914_opencode_real_binary.py'
       - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
       - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
       - 'tests/unit/_ent1382_bridge_harness.py'
@@ -125,7 +127,7 @@ jobs:
         run: |
           python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
             tests/unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
-            tests/unit/test_ent1389_opencode_plugins.py \
+            tests/unit/test_ent1389_opencode_plugins.py tests/unit/test_ent1914_opencode_real_binary.py \
             tests/unit/test_ent1382_opencode_guard_liveness.py tests/unit/test_ent1382_opencode_unhooked_paths.py \
             -k "real_binary or ent1387" \
             -rs --timeout=300 --junitxml=junit-opencode.xml

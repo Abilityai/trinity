@@ -9,7 +9,9 @@
  *   - the execution-timeout row (ent#353) refuses out-of-range input with a
  *     named error, saves minutes as seconds, and turns #929's
  *     `agent_timeout_below_active_schedules` refusal into a sentence plus a
- *     way to the Schedules tab.
+ *     way to the Schedules tab;
+ *   - a row's Edit puts the keyboard in that row's own field, whatever other
+ *     form is open on the pane (#5577).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -27,6 +29,7 @@ const store = vi.hoisted(() => ({
   setAgentModel: vi.fn(),
   resetToMainPreserveState: vi.fn(),
   getGitConfig: vi.fn(),
+  getOpenCodeProvider: vi.fn(),
 }))
 vi.mock('../../src/stores/agents', () => ({ useAgentsStore: () => store }))
 
@@ -49,6 +52,7 @@ beforeEach(() => {
   store.getAgentCapacity.mockResolvedValue({ max_parallel_tasks: 3, effective_max_parallel_tasks: 3, ceiling: 10, active_slots: 0 })
   store.getAgentModel.mockResolvedValue({ model: 'sonnet' })
   store.getGitConfig.mockResolvedValue({ git_enabled: false })
+  store.getOpenCodeProvider.mockResolvedValue({ provider: null })
 })
 afterEach(() => wrapper?.unmount())
 
@@ -165,6 +169,110 @@ describe('General › Memory and CPU', () => {
     })
     await flushPromises()
     expect(wrapper.get('[data-testid="general-capacity"]').text()).toMatch(/12 .*above the fleet ceiling/i)
+  })
+})
+
+describe('General › Runtime', () => {
+  const hintFor = async (runtime) => {
+    wrapper = mount(GeneralPane, {
+      props: { agent: { name: 'atlas', status: 'running', can_share: true, is_system: false, runtime }, resourceLimits: {} },
+      global: { plugins: [pinia], stubs: { InfoPanel: true, ModelSelector: true, TagsEditor: true, OwnProviderRow: true } },
+    })
+    await flushPromises()
+    return wrapper.get('[data-testid="general-runtime"] p').text()
+  }
+
+  it('names OpenCode on an agent that runs on it (#5568)', async () => {
+    expect(await hintFor('opencode')).toBe('Claude Code, Gemini CLI, Codex or OpenCode — chosen when the agent was created.')
+  })
+
+  it('does not name it elsewhere: an instance may not offer it', async () => {
+    expect(await hintFor('claude-code')).toBe('Claude Code, Gemini CLI or Codex — chosen when the agent was created.')
+  })
+})
+
+describe('General › Your own model provider', () => {
+  const agent = { name: 'atlas', status: 'running', can_share: true, is_system: false, runtime: 'opencode' }
+
+  it.each([
+    ['an OpenCode agent', {}, true],
+    ['another runtime', { runtime: 'claude-code' }, false],
+    ['the system agent', { is_system: true }, false],
+  ])('%s: the row is there when the search promises it', async (_who, over, shown) => {
+    wrapper = mount(GeneralPane, {
+      props: { agent: { ...agent, ...over }, resourceLimits: {} },
+      global: { plugins: [pinia], stubs: { InfoPanel: true, ModelSelector: true, TagsEditor: true, OwnProviderRow: true } },
+    })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'OwnProviderRow' }).exists()).toBe(shown)
+  })
+})
+
+// Mounted inside the Settings home, as on the page: the provider row opens its
+// form independently of the others, so two forms can be open at once.
+describe('General › where Edit puts the keyboard (#5577)', () => {
+  const agent = { name: 'atlas', status: 'running', can_share: true, is_system: false, runtime: 'opencode' }
+  const PROVIDER = 'general-own-provider'
+  const FIRST_FIELD = {
+    'general-display-name': '[aria-label="Display name"]',
+    'general-agent-id': '[aria-label="New agent id"]',
+    'general-model': 'input',
+    [PROVIDER]: '[data-testid="own-provider-id"]',
+    'general-timeout': '[data-testid="general-timeout-input"]',
+    'general-capacity': '[aria-label="Parallel capacity"]',
+    'general-resources': 'select',
+  }
+  const others = Object.keys(FIRST_FIELD).filter((row) => row !== PROVIDER)
+  const opener = (row) => row.findAll('button').find((b) => /^(Edit|Set|Change|Rename…)$/.test(b.text()))
+
+  beforeEach(async () => {
+    const router = await makeRouter('/agents/atlas?tab=settings')
+    wrapper = mount(AgentSettingsHome, {
+      props: { agentName: 'atlas', agentStatus: 'running', sections: settingsSections() },
+      slots: { default: () => h(GeneralPane, { agent, resourceLimits: {} }) },
+      global: { plugins: [pinia, router], stubs: { InfoPanel: true, CompatibilityPanel: true } },
+      attachTo: document.body,
+    })
+    await flushPromises()
+  })
+
+  async function press(testid) {
+    await opener(wrapper.get(`[data-testid="${testid}"]`)).trigger('click')
+    await flushPromises()
+  }
+  function expectFocusIn(testid) {
+    const focused = document.activeElement
+    expect(focused.closest('[data-testid^="general-"]:has(form)')?.dataset.testid).toBe(testid)
+    expect(focused).toBe(wrapper.get(`[data-testid="${testid}"] form`).find(FIRST_FIELD[testid]).element)
+  }
+
+  it('the cases below are every row that opens a form', () => {
+    const rows = wrapper.findAllComponents({ name: 'SettingRow' }).filter(opener)
+    expect(rows.map((row) => row.props('testid'))).toEqual(Object.keys(FIRST_FIELD))
+  })
+
+  it.each(others)('%s, with the provider form open', async (row) => {
+    await press(PROVIDER)
+    await press(row)
+    expect(wrapper.findAll('form')).toHaveLength(2)
+    expectFocusIn(row)
+  })
+
+  it.each(others)('the provider row, with the form of %s open', async (row) => {
+    await press(row)
+    await press(PROVIDER)
+    expect(wrapper.findAll('form')).toHaveLength(2)
+    expectFocusIn(PROVIDER)
+  })
+
+  it.each([
+    ['down', 'general-display-name', 'general-timeout'],
+    ['up', 'general-timeout', 'general-display-name'],
+  ])('from one row %s to another, which closes the first', async (_way, from, to) => {
+    await press(from)
+    await press(to)
+    expect(wrapper.findAll('form')).toHaveLength(1)
+    expectFocusIn(to)
   })
 })
 

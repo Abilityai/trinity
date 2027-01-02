@@ -87,6 +87,12 @@ fall through to some other provider's credentials. An optional
 ``OPENCODE_PROVIDER_OPENROUTER_*`` block pins a proxy base URL or declares
 models.
 
+**A built-in provider's account is configuration too** (trinity-enterprise#1914).
+On a turn that uses a provider of :data:`BUILTIN_ACCOUNTS`, its account,
+project, region or instance comes from the owner's setting
+(``OPENCODE_PROVIDER_<ID>_<FIELD>`` in the container env) or the container's own
+variables, not from ``.env``.
+
 A driver other than the pre-seeded one is refused by name at config time: the
 image ships exactly one, and OpenCode would otherwise fetch the package from
 the npm registry in the middle of a turn.
@@ -184,6 +190,216 @@ def owner_provider_step(provider_id: str) -> str:
     return step
 
 
+# ---------------------------------------------------------------------------
+# The account of a built-in provider (trinity-enterprise#1914)
+# ---------------------------------------------------------------------------
+
+class AccountValue(NamedTuple):
+    """One value that picks a built-in provider's account, project, region or
+    instance."""
+
+    #: What a refusal calls it.
+    label: str
+    #: Every variable OpenCode reads for it. The order it takes them in differs
+    #: per provider, so they are always held, set and left out together.
+    names: Tuple[str, ...]
+    #: The owner's own field, ``OPENCODE_PROVIDER_<ID>_<FIELD>`` in the
+    #: container env (:func:`owner_account_env_name`). None: the owner's setting
+    #: has no field for it.
+    owner_field: Optional[str] = None
+    #: Variables OpenCode reads in its place: held with it, never set.
+    instead: Tuple[str, ...] = ()
+
+
+class BuiltinAccount(NamedTuple):
+    values: Tuple[AccountValue, ...]
+    #: The provider's own key variables, first match, for a provider that has
+    #: more than one driver: the key every one of them is called with.
+    keys: Tuple[str, ...] = ()
+    #: Another provider's keys, left out of a turn on this one.
+    drop: Tuple[str, ...] = ()
+    #: A key OpenCode calls some of the provider's models with at an address
+    #: that names no account, whatever the values say: held like them, and left
+    #: out once the owner gave one.
+    placeless_keys: Tuple[str, ...] = ()
+
+
+_VERTEX_VALUES = (
+    AccountValue("project",
+                 ("GOOGLE_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"),
+                 "PROJECT", instead=("GOOGLE_VERTEX_ENDPOINT",)),
+    AccountValue("location",
+                 ("GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"), "LOCATION"),
+)
+
+#: Provider id -> what picks its account. Read from OpenCode 1.18.32: its
+#: per-provider loaders, the ``${NAME}`` addresses of its built-in model catalog
+#: and the SDKs it bundles. On a turn that uses the provider these come from the
+#: owner's setting or the container, never from the agent's files
+#: (:func:`apply_provider_account`). The one place to change that: a provider,
+#: a name or an owner field is one line here, and one in the backend's
+#: ``agent_opencode_provider_service.ACCOUNT_PROVIDERS`` when the owner can set
+#: it (a test compares the two).
+BUILTIN_ACCOUNTS: Mapping[str, BuiltinAccount] = {
+    "azure": BuiltinAccount(
+        (AccountValue("resource name", ("AZURE_RESOURCE_NAME",), "RESOURCE"),),
+        keys=("AZURE_API_KEY",), drop=("ANTHROPIC_API_KEY",)),
+    "azure-cognitive-services": BuiltinAccount(
+        (AccountValue("resource name", ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",), "RESOURCE"),),
+        keys=("AZURE_COGNITIVE_SERVICES_API_KEY", "AZURE_API_KEY"), drop=("ANTHROPIC_API_KEY",)),
+    "amazon-bedrock": BuiltinAccount((AccountValue("region", ("AWS_REGION",), "REGION"),)),
+    "google-vertex": BuiltinAccount(_VERTEX_VALUES, placeless_keys=("GOOGLE_VERTEX_API_KEY",)),
+    "google-vertex-anthropic": BuiltinAccount(_VERTEX_VALUES),
+    "snowflake-cortex": BuiltinAccount((AccountValue("account", ("SNOWFLAKE_ACCOUNT",), "ACCOUNT"),)),
+    "cloudflare-ai-gateway": BuiltinAccount((
+        AccountValue("account", ("CLOUDFLARE_ACCOUNT_ID",), "ACCOUNT"),
+        AccountValue("gateway", ("CLOUDFLARE_GATEWAY_ID",), "GATEWAY"))),
+    "gitlab": BuiltinAccount((
+        AccountValue("instance address", ("GITLAB_INSTANCE_URL",), "INSTANCE_URL"),
+        AccountValue("AI gateway address", ("GITLAB_AI_GATEWAY_URL",), "AI_GATEWAY_URL"))),
+    # The owner's setting has no field for these; it can take the endpoint's
+    # full address instead.
+    "cloudflare-workers-ai": BuiltinAccount((AccountValue("account", ("CLOUDFLARE_ACCOUNT_ID",)),)),
+    "infomaniak": BuiltinAccount((AccountValue("product", ("INFOMANIAK_PRODUCT_ID",)),)),
+    "sap-ai-core": BuiltinAccount((
+        AccountValue("deployment", ("AICORE_DEPLOYMENT_ID",)),
+        AccountValue("resource group", ("AICORE_RESOURCE_GROUP",)))),
+    "watsonx": BuiltinAccount((AccountValue("project", ("WATSONX_AI_PROJECT_ID",)),)),
+    "salad-cloud": BuiltinAccount((AccountValue("address", ("SALAD_CLOUD_BASE_URL",)),)),
+}
+
+
+def owner_account_env_name(provider_id: str, field: str) -> str:
+    """``("amazon-bedrock", "REGION")`` -> ``OPENCODE_PROVIDER_AMAZON_BEDROCK_REGION``,
+    as the backend writes it. `.env` cannot set it (`execution_env.RUNTIME_ENV_ALLOW`)."""
+    return f"{ENV_PROVIDER_PREFIX}{provider_id.upper().replace('-', '_')}_{field}"
+
+
+def account_env_names(provider_id: Optional[str]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """``(held, dropped)`` for `execution_env.hold_env_names` on a turn that
+    uses ``provider_id``; both empty for a provider not in the table."""
+    account = BUILTIN_ACCOUNTS.get(provider_id or "")
+    if account is None:
+        return (), ()
+    names = [name for value in account.values for name in (*value.names, *value.instead)]
+    return (*names, *account.placeless_keys), account.drop
+
+
+def address_form_lines(env: Mapping[str, str]) -> Tuple[str, ...]:
+    """The names in ``env`` that declare an endpoint (its key, its models) under
+    the id of a provider whose account the owner set. They are the setting's
+    other form: the key was for the address it was entered with, so it is not
+    sent to the account, and with that address gone the declaration would
+    refuse every turn."""
+    owned = {
+        provider_id.replace("-", "_") for provider_id, account in BUILTIN_ACCOUNTS.items()
+        if any(value.owner_field and (env.get(owner_account_env_name(provider_id, value.owner_field)) or "").strip()
+               for value in account.values)
+    }
+    return tuple(
+        name for name, value in env.items()
+        if any(provider_id.replace("-", "_") in owned and "BASE_URL" not in fields
+               for provider_id, fields in provider_env({name: value}).items())
+    )
+
+
+def uses_builtin_account(provider_id: Optional[str], env: Mapping[str, str]) -> bool:
+    """Is a turn on ``provider_id`` called at an account of its built-in
+    provider? Not when the owner gave the provider an address of its own."""
+    return provider_id in BUILTIN_ACCOUNTS and "BASE_URL" not in provider_env(env).get(provider_id or "", {})
+
+
+def account_step(provider_id: str) -> str:
+    """What the owner does to say which account ``provider_id`` uses."""
+    if any(value.owner_field for value in BUILTIN_ACCOUNTS[provider_id].values):
+        step = f"The agent's owner picks {provider_id!r} under the agent's {OWNER_PROVIDER_SETTING} and enters it there"
+    else:
+        step = (
+            f"The agent's {OWNER_PROVIDER_SETTING} has no field for it. The agent's owner can enter the "
+            "endpoint's full address there instead, under a name of lower-case letters, digits and '_', "
+            "and use that name in the model id's prefix"
+        )
+    return f"{step}, then stops and starts the agent. That setting holds one provider."
+
+
+def placeless_key_step(provider_id: str) -> str:
+    """What the owner does instead of a key of ``placeless_keys``."""
+    return (
+        "A call with that key goes to no project or location, whoever set them. Give the agent a Google "
+        "service account instead (GOOGLE_APPLICATION_CREDENTIALS in its .env) and remove the key. "
+        f"The project and location of {provider_id!r} come from the agent's {OWNER_PROVIDER_SETTING}."
+    )
+
+
+def _google_sign_in(env: Mapping[str, str]) -> bool:
+    """Does ``env`` point the Google sign-in library at a credential file?"""
+    if any((env.get(name) or "").strip() for name in ("GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials")):
+        return True
+    home = env.get("HOME") or ""
+    return bool(home) and os.path.exists(
+        os.path.join(home, ".config", "gcloud", "application_default_credentials.json"))
+
+
+def apply_provider_account(
+    provider_id: Optional[str], env: Dict[str, str], from_file: Iterable[str]
+) -> None:
+    """Write the owner's values for the turn's provider into ``env``, or raise
+    when only the agent's `.env` gives one (trinity-enterprise#1914).
+
+    ``env`` has been through `execution_env.hold_env_names`, so it carries the
+    container's values only; ``from_file`` is what that returned. A value given
+    nowhere is left to OpenCode, as before; one `.env` alone gave is refused
+    rather than replaced by the provider's default, which would send the turn
+    to a region or an instance nobody chose."""
+    if provider_id is None or provider_id not in BUILTIN_ACCOUNTS:
+        return
+    from_file = frozenset(from_file)
+    account = BUILTIN_ACCOUNTS[provider_id]
+    labels, names = [], []
+    keys = [key for key in account.placeless_keys if key in from_file or key in env]
+    for value in account.values:
+        own = (env.get(owner_account_env_name(provider_id, value.owner_field)) or "").strip() \
+            if value.owner_field else ""
+        if own:
+            env.update(dict.fromkeys(value.names, own))
+            for name in (*value.instead, *account.placeless_keys):
+                env.pop(name, None)
+            continue
+        read = (*value.names, *value.instead)
+        ignored = [name for name in read if name in from_file]
+        if ignored and not any((env.get(name) or "").strip() for name in read):
+            labels.append(value.label)
+            names.extend(ignored)
+    reasons = []
+    if names:
+        reasons.append(
+            f"OpenCode provider {provider_id!r} has no {' and no '.join(labels)} set by the agent's owner: "
+            f"{', '.join(names)} in the agent's .env is ignored on a turn that uses this provider. The "
+            "account, project, region or instance of a turn's model provider is not taken from the "
+            f"agent's files: the agent can write them. {account_step(provider_id)}"
+        )
+    # The key was the only credential: OpenCode would look for another one and
+    # fail with a reason that names neither.
+    if keys and not any(key in env for key in keys) and not _google_sign_in(env):
+        reasons.append(
+            f"{', '.join(keys)} is not used on a turn with the OpenCode provider {provider_id!r}, and the "
+            f"agent has no other Google credential. {placeless_key_step(provider_id)}"
+        )
+    if reasons and uses_builtin_account(provider_id, env):
+        raise OpenCodeProviderConfigError(" ".join(reasons))
+
+
+def _provider_key(provider_id: Optional[str], env: Mapping[str, str]) -> Optional[str]:
+    """The key every model of a turn's built-in provider is called with, for a
+    provider the table gives one (``BuiltinAccount.keys``)."""
+    if provider_id is None or not uses_builtin_account(provider_id, env):
+        return None
+    for name in BUILTIN_ACCOUNTS[provider_id].keys:
+        if (env.get(name) or "").strip():
+            return env[name].strip()
+    return None
+
+
 #: Platform-tier Ollama base URL, injected by the backend from the
 #: ``opencode_default_provider_base_url`` setting. A distinct name (not the
 #: alias) so any agent-level declaration outranks it whatever layer it is in.
@@ -255,6 +471,24 @@ def provider_env(env: Optional[Mapping[str, str]] = None) -> Dict[str, Dict[str,
     return declared
 
 
+def _refuse_placeholder(address: str, env_var: str) -> None:
+    """OpenCode fills ``${NAME}`` in an address from the turn's environment,
+    which the agent's `.env` is part of (trinity-enterprise#1914)."""
+    if "${" not in address:
+        return
+    [declared] = provider_env({env_var: "set"}) or [None]
+    step = "Write the whole address."
+    if declared:
+        step = (
+            f"The agent's owner enters the whole address again, under the name {declared!r}, in the agent's "
+            f"{OWNER_PROVIDER_SETTING}, then stops and starts the agent. Until then every turn of this agent "
+            "is refused."
+        )
+    raise OpenCodeProviderConfigError(
+        f"{env_var} holds a ${{...}} placeholder, which OpenCode would fill from the turn's environment. {step}"
+    )
+
+
 def normalize_base_url(raw: Optional[str], *, env_var: str = ENV_BASE_URL) -> Optional[str]:
     """``http://host:11434`` → ``http://host:11434/v1``. ``None``/blank → ``None``.
 
@@ -272,6 +506,7 @@ def normalize_base_url(raw: Optional[str], *, env_var: str = ENV_BASE_URL) -> Op
             f"{env_var}={raw!r} is not an absolute http(s) URL. "
             "Use the Ollama root, e.g. 'http://10.0.0.5:11434'."
         )
+    _refuse_placeholder(candidate, env_var)
     trimmed = candidate.rstrip("/")
     # Idempotent: re-normalizing an already-normalized value is a no-op, so an
     # operator who *did* write the /v1 suffix does not get '/v1/v1'.
@@ -290,6 +525,7 @@ def validate_endpoint_url(raw: str, *, env_var: str) -> str:
             f"{env_var}={raw!r} is not an absolute http(s) URL. Use the "
             "endpoint's OpenAI-compatible base, e.g. 'https://host/api/v1'."
         )
+    _refuse_placeholder(candidate, env_var)
     return candidate
 
 
@@ -738,6 +974,17 @@ def apply_provider_config(
             (entry.get("options") or {}).get("baseURL") or "(built-in endpoint)",
             sorted(entry.get("models", {})),
         )
+
+    # -- the turn's built-in provider: its own key, for every driver ---------
+    # Written as text, like every key above, not as an `{env:NAME}` reference:
+    # OpenCode fills those in before it parses the config.
+    turn_provider = model_provider(model=model, env=source)
+    key = _provider_key(turn_provider, source)
+    if turn_provider and key:
+        entry = dict(providers.get(turn_provider) or {})
+        options = entry.get("options")
+        entry["options"] = {**(options if isinstance(options, dict) else {}), "apiKey": key}
+        providers[turn_provider] = entry
 
     # -- no provider may pull a driver from the registry mid-turn ------------
     for provider_id, entry in providers.items():

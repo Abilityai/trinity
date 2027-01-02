@@ -1,6 +1,43 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1914_provider_account.py",
+      "feature": "trinity-enterprise#1914",
+      "added": "2026-12-29",
+      "categories": [
+        "agent-server",
+        "security",
+        "credentials",
+        "unit"
+      ],
+      "description": "On an OpenCode agent the account, project, region or instance of the turn's model provider comes from the owner's setting or the container, not from the agent's files, over whole fake turns. For each of the 13 built-in providers in opencode_provider.BUILTIN_ACCOUNTS and each variable the pinned OpenCode reads: the container's value applies and the .env one does not, also when the file's name ranks above the container's (every pair of the Vertex project and location names); a value only .env has refuses the turn by name before any process starts, naming the variable and the setting and never the value; an entry for the turn's provider in auth.json that names an account refuses it too, with and without a container value; the owner's OPENCODE_PROVIDER_<ID>_<FIELD> is written under every name OpenCode reads and .env cannot set it. An Azure turn's config holds the Azure key as text and the turn carries no other provider's. The names are on the owner's ignored-names list and in the turn's log line, past the list's cap. Unchanged: a turn on another provider keeps the names for the agent's tools, Bedrock with no region runs, a plain auth.json key works, Claude Code, Codex, Gemini and an agent on a managed model source keep every name, and a provider the owner gave an address is not refused. An address with a ${NAME} placeholder is refused."
+    },
+    {
+      "file": "unit/test_ent1914_owner_provider_account.py",
+      "feature": "trinity-enterprise#1914",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "security",
+        "credentials",
+        "api",
+        "unit"
+      ],
+      "description": "The owner's setting for a built-in provider's account on an OpenCode agent, over the db_harness and the real router: PUT /api/agents/{name}/opencode-provider takes {id, settings} beside {id, base_url}, exactly one of the two, with the same gates; it is stored in the same column, read back, cleared and audited; GET lists the providers and their fields. An unknown provider or field, a missing required value, a value that is not one plain word, a GitLab value that is not an address, and an address with a ${NAME} placeholder are refused with a named 400 field and nothing is stored. At create and recreate each value is written as OPENCODE_PROVIDER_<ID>_<FIELD> and every other name the setting writes is removed; a cold start recreates a container that does not match; other runtimes and managed-source agents are untouched. The list of providers and variable names is compared with the agent image's own table."
+    },
+    {
+      "file": "unit/test_ent1914_opencode_real_binary.py",
+      "feature": "trinity-enterprise#1914",
+      "added": "2026-12-29",
+      "categories": [
+        "agent-server",
+        "security",
+        "agents",
+        "docker"
+      ],
+      "description": "The pinned OpenCode binary, behind a local proxy that records each request's host, path and stand-in key and answers 401: a turn on Azure (all three drivers), Azure Cognitive Services, Bedrock, Snowflake, Vertex, Cloudflare AI Gateway and GitLab goes to the owner's or the container's account with that provider's own key, whatever .env names. And every ${NAME} the binary's built-in model catalog builds an address from is a name Trinity holds, so a version that adds one fails here. Skipped without OPENCODE_BIN; run by opencode-real-binary.yml."
+    },
+    {
       "file": "unit/test_ent1396_channel_list_visitors_only.py",
       "feature": "trinity-enterprise#1396",
       "added": "2026-12-24",
