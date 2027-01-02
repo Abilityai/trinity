@@ -13876,6 +13876,17 @@
       "description": "A chat, a person's chat and a task continue a conversation on another subscription, on the platform API key and back, against a stand-in claude that stops the way Claude Code's changelog describes unless --allow-account-switch is passed; only a resume carries the flag, a control run without it stops, and the image pins a release that knows the flag."
     },
     {
+      "file": "unit/test_5318_dependabot_security_groups.py",
+      "feature": "#5318",
+      "added": "2027-01-01",
+      "categories": [
+        "unit",
+        "ci",
+        "dependencies"
+      ],
+      "description": "Dependabot security updates open against main and ignore every option of an entry that sets target-branch, so the security-only entries are what groups them: each sets no target-branch and open-pull-requests-limit: 0, each group says applies-to: security-updates and takes patch and minor only, every pip security directory is covered once, npm version and security entries both cover all four npm directories (helper-mcp included), and the GitHub Actions group keeps majors out. The pip security group's exclusions are pinned in test_ent1124_image_pin_manifest.py. Static, no network."
+    },
+    {
       "file": "unit/test_5389_opencode_run_record.py",
       "feature": "#5389",
       "added": "2027-01-01",
