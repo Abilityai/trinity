@@ -71,7 +71,7 @@ async function openSettings(agent = {}) {
   await router.push('/agents/alpha?tab=settings')
   const pinia = createPinia()
   setActivePinia(pinia)
-  wrapper = shallowMount(AgentDetail, { global: { plugins: [router, pinia], stubs: { AgentSettingsHome: SettingsHomeStub } } })
+  wrapper = shallowMount(AgentDetail, { global: { plugins: [router, pinia], stubs: { AgentSettingsHome: SettingsHomeStub, NotificationToast: false } } })
   await flushPromises()
 }
 
@@ -96,6 +96,16 @@ describe('the page\'s "saved" message', () => {
       expect(ground.alpha, `${theme || 'light:'} the ground lets the page through`).toBeUndefined()
       expect(ratio(ink.hex, ground.hex)).toBeGreaterThanOrEqual(AA_NORMAL)
     }
+  })
+
+  // trinity#3274: "waiting for approval" was drawn red, as if the run had failed.
+  it('info is drawn in the info colours, not as an error', async () => {
+    await openSettings()
+    wrapper.findComponent(GeneralPane).props('notify')('Waiting for approval.', 'info')
+    await flushPromises()
+    const classes = wrapper.get('[role="status"]').classes()
+    expect(utility(classes, 'bg-').hex).toBe(COLORS['status-info'][100])
+    expect(utility(classes, 'dark:bg-').hex).toBe(COLORS['status-info'][900])
   })
 })
 

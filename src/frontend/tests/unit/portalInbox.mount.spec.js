@@ -21,6 +21,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { AA_NORMAL } from './helpers/contrast.js'
+import { paintedToast } from './helpers/paintedToast.js'
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAuthenticated: true, authHeader: {}, logout: vi.fn() }),
@@ -1449,6 +1451,16 @@ describe('Mark all read (D11, §3g A9)', () => {
     await flushPromises()
     expect(confirmEl()).toBeNull()
     expect(markRead).toHaveBeenCalledWith('thread', 't1')
+  })
+
+  it.each(['light', 'dark'])('%s: the confirmation hides the chats under it (#5578)', async (theme) => {
+    const threads = [thread('t1', { unread: 2 })]
+    const w = await mountInbox({ threads, markRead: shellLike(threads) }, { query: { tab: 'all' } })
+    await w.find('[data-testid="inbox-mark-all-read"]').trigger('click')
+    await flushPromises()
+    const painted = await paintedToast(w.find('[data-testid="inbox-toast"]').element, theme)
+    expect(painted.alpha).toBe(1)
+    expect(painted.contrast).toBeGreaterThanOrEqual(AA_NORMAL)
   })
 
   it('a partial failure names the count, keeps those chats, and is no success', async () => {

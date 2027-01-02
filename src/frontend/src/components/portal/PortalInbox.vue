@@ -69,12 +69,12 @@
       :confirm-text="markAllCopy.confirm"
       @confirm="markAllRead"
     />
-    <p
+    <NotificationToast
       v-if="notification && notification.type === 'success'"
-      role="status"
-      class="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-lg shadow-lg text-sm border bg-status-success-100 border-status-success-300 text-status-success-700 dark:bg-status-success-900/50 dark:border-status-success-700 dark:text-status-success-300"
+      :notification="notification"
+      class="bottom-6 text-sm"
       data-testid="inbox-toast"
-    >{{ notification.message }}</p>
+    />
     <InlineError
       v-if="markAllError"
       class="mx-4 mb-2"
@@ -241,6 +241,7 @@ import BaseSelect from '@/components/base/BaseSelect.vue'
 import OverflowTabs from '@/components/OverflowTabs.vue'
 import LoadFailed from '@/components/LoadFailed.vue'
 import InlineError from '@/components/InlineError.vue'
+import NotificationToast from '@/components/NotificationToast.vue'
 import { useContainerWidth } from '@/composables/useContainerWidth'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { useNotification } from '@/composables/useNotification'

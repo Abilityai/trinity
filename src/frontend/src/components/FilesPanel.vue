@@ -306,21 +306,7 @@
     <!-- Notification Toast. #1953: same anchor as the AgentDetail toast — this
          panel renders inside Agent Detail, so `top-20 right-4` collided with the
          same header controls. See views/AgentDetail.vue for the full rationale. -->
-    <div v-if="notification"
-      :class="[
-        'fixed bottom-24 right-6 z-50 px-4 py-3 rounded-lg shadow-lg transition-all duration-300',
-        notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900/50 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300' : 'bg-status-danger-100 dark:bg-status-danger-900/50 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
-      ]"
-    >
-      <span>{{ notification.message }}</span>
-      <button
-        v-if="notification.type === 'error'"
-        type="button"
-        class="ml-3 font-medium opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded"
-        aria-label="Dismiss notification"
-        @click="dismissNotification"
-      >✕</button>
-    </div>
+    <NotificationToast :notification="notification" class="bottom-24" @dismiss="dismissNotification" />
   </div>
 </template>
 
@@ -328,6 +314,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import { useNotification } from '../composables/useNotification'
+import NotificationToast from './NotificationToast.vue'
 import FileTreeNode from './file-manager/FileTreeNode.vue'
 import FilePreview from './file-manager/FilePreview.vue'
 import { track, fileKind } from '../utils/productAnalytics'

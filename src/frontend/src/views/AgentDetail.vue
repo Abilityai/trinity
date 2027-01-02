@@ -22,28 +22,8 @@
              where AgentHeader's row-1 right cluster starts (NavBar h-16 + main py-2 +
              inner py-2 = 80px), so the toast covered the Running toggle and Delete.
              `bottom-24` clears the global HelpChatWidget FAB (bottom-6 + h-14 = 80px),
-             which is why this is not the `bottom-4 right-4` used elsewhere.
-             #5568: the ground is opaque in both themes, because the message
-             floats over the page's own text. -->
-        <div v-if="notification"
-          :role="notification.type === 'error' ? 'alert' : 'status'"
-          :class="[
-            'fixed bottom-24 right-6 z-50 px-4 py-3 rounded-lg shadow-lg transition-all duration-300',
-            notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300'
-              : notification.type === 'info' ? 'bg-status-info-100 dark:bg-status-info-900 border border-status-info-400 dark:border-status-info-700 text-status-info-700 dark:text-status-info-300'
-              : notification.type === 'warning' ? 'max-w-md bg-status-warning-100 dark:bg-status-warning-900 border border-status-warning-400 dark:border-status-warning-700 text-status-warning-700 dark:text-status-warning-300'
-              : 'bg-status-danger-100 dark:bg-status-danger-900 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
-          ]"
-        >
-          <span>{{ notification.message }}</span>
-          <button
-            v-if="notification.type === 'error' || notification.type === 'warning'"
-            type="button"
-            class="ml-3 font-medium opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded"
-            aria-label="Dismiss notification"
-            @click="dismissNotification"
-          >✕</button>
-        </div>
+             which is why this is not the `bottom-4 right-4` used elsewhere. -->
+        <NotificationToast :notification="notification" class="bottom-24" @dismiss="dismissNotification" />
 
         <!-- #1914: agent 404'd. Deliberately does NOT say whether the agent
              exists — the backend's 404 is uniform for missing vs. inaccessible
@@ -429,6 +409,7 @@ import { settingsSections, hasOwnProviderRow, LEGACY_TAB_SECTIONS } from '../uti
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { isStrict, toggleMessage } from '../utils/toolAccess'
 import NavBar from '../components/NavBar.vue'
+import NotificationToast from '../components/NotificationToast.vue'
 
 // Component name for KeepAlive matching
 defineOptions({
