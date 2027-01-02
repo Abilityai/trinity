@@ -13885,6 +13885,18 @@
         "dependencies"
       ],
       "description": "Dependabot security updates open against main and ignore every option of an entry that sets target-branch, so the security-only entries are what groups them: each sets no target-branch and open-pull-requests-limit: 0, each group says applies-to: security-updates and takes patch and minor only, every pip security directory is covered once, npm version and security entries both cover all four npm directories (helper-mcp included), and the GitHub Actions group keeps majors out. The pip security group's exclusions are pinned in test_ent1124_image_pin_manifest.py. Static, no network."
+    },
+    {
+      "file": "unit/test_ent1987_run_context_on_started_work.py",
+      "feature": "abilityai/trinity-enterprise#1987",
+      "added": "2027-01-01",
+      "categories": [
+        "backend",
+        "execution",
+        "scheduler",
+        "unit"
+      ],
+      "description": "What the run-context admitter notes about an admitted agent call is on every execution the call starts, through the real routes with a real agent key and a stand-in admitter: chat, task, fan-out, loop (a later iteration too), session turn (its cold retry too), a schedule's manual trigger through the scheduler's own handler (its retry too), and a request a skill approval held, replayed as asked or as the approver's own turn. With no admitter nothing is written. No request sets the note and no read serves it; a note that cannot be kept refuses the call; the scheduler keeps a whole note or none. A guard fails a creator that passes the chain depth and drops the note. Both migration tracks add the same two columns."
     }
   ]
 }

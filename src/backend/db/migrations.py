@@ -5902,6 +5902,22 @@ def _migrate_agent_ownership_opencode_provider(cursor, conn):
     conn.commit()
 
 
+def _migrate_run_context(cursor, conn):
+    """trinity-enterprise#1987 — what admission noted about an agent's call.
+
+    ``run_context TEXT`` on ``schedule_executions`` and on ``agent_loops``: an
+    opaque value the run-context admitter may hand back for a call it admits
+    (``dispatch_admission_service.RunContextAdmitted``), written with every
+    execution that call starts. A loop keeps it because later iterations run
+    after the starter's turn has ended. NULL = nothing noted, so existing rows
+    need no backfill. Mirrored by the Alembic revision 0137_run_context.
+    """
+    for table in ("schedule_executions", "agent_loops"):
+        _safe_add_column(cursor, table, "run_context",
+                         f"ALTER TABLE {table} ADD COLUMN run_context TEXT")
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6547,4 +6563,5 @@ MIGRATIONS = [
     ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
     ("slack_sign_ins", _migrate_slack_sign_ins),
     ("agent_ownership_opencode_provider", _migrate_agent_ownership_opencode_provider),
+    ("run_context", _migrate_run_context),
 ]

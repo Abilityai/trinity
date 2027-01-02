@@ -141,7 +141,7 @@ def _scheduler(failed_status: str):
         "failed": SimpleNamespace(id="failed", status=failed_status, triggered_by="schedule",
                                   source_user_id=None, source_user_email=None,
                                   source_agent_name=None, source_mcp_key_id=None,
-                                  source_mcp_key_name=None, chain_depth=None),
+                                  source_mcp_key_name=None, chain_depth=None, run_context=None),
     }
     rows["orig"] = rows["failed"]
     svc.db.get_execution.side_effect = lambda eid: rows.get(eid)

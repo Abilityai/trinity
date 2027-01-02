@@ -612,6 +612,11 @@ class User(BaseModel):
     # the request, never from a token, and never serialized. Read by the viewer
     # helpers, which narrow a shared person's turn to that person's rows.
     _acting_execution_id: Optional[str] = PrivateAttr(default=None)
+    # trinity-enterprise#1987: what the run-context admitter noted about THIS
+    # request's admitted call. Private like the turn above: written only by
+    # `dispatch_admission_service.admit_run_context`, read through its
+    # `run_context_of`, never from a token or the request, never serialized.
+    _run_context: Optional[str] = PrivateAttr(default=None)
     # The turn_tier_service answer for it, computed once per request.
     _acting_turn_cache: Optional[tuple] = PrivateAttr(default=None)
     # trinity-enterprise#872: `dependencies.principal_reach`'s per-request memo of

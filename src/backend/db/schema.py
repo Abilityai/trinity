@@ -335,6 +335,10 @@ TABLES = {
             -- dispatch, written only by those doors. The row is rated as that
             -- account; NULL = no match (a visitor, as before).
             source_matched_user_id INTEGER,
+            -- trinity-enterprise#1987: what the run-context admitter noted about
+            -- the agent call that started this row, opaque to the platform.
+            -- NULL = nothing noted (always, with no admitter registered).
+            run_context TEXT,
             FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
         )
     """,
@@ -374,7 +378,8 @@ TABLES = {
             completed_at TEXT,
             next_run_at TEXT,
             stop_requested_at TEXT,
-            chain_depth INTEGER
+            chain_depth INTEGER,
+            run_context TEXT
         )
     """,
 

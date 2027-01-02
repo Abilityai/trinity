@@ -82,7 +82,7 @@ def _service(schedule=None):
     svc.db.get_execution.return_value = SimpleNamespace(
         id="exec-1", schedule_id="s1", status="success", triggered_by="schedule",
         source_user_id=None, source_user_email=None, source_agent_name=None,
-        source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None,
+        source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None, run_context=None,
     )
     svc.db.get_autonomy_enabled.return_value = True
     svc.db.sync_freeze_reason.return_value = None

@@ -1295,6 +1295,7 @@ async def trigger_schedule(
 
     source_payload = {
         "chain_depth": chain_depth,
+        "run_context": dispatch_admission_service.run_context_of(current_user),
         "source_user_id": None if lifts else current_user.id,
         "source_user_email": current_user.email,
         "source_agent_name": _source_agent,

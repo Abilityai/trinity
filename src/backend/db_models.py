@@ -331,6 +331,10 @@ class ScheduleExecution(BaseModel):
     # abilityai/trinity-enterprise#1625 — the account a channel DM, a public-link session or a keyless
     # MCP caller verified and matched at dispatch (the turn is rated as it).
     source_matched_user_id: Optional[int] = None
+    # trinity-enterprise#1987 — what the run-context admitter noted about the
+    # agent call that started this row. Opaque, for the module that wrote it:
+    # never serialized, never in a repr.
+    run_context: Optional[str] = Field(default=None, exclude=True, repr=False)
 
 
 # =========================================================================

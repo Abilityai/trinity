@@ -563,7 +563,7 @@ class TestTheSchedulerSaysWhenARetryIsDropped:
         svc.db.get_execution.return_value = SimpleNamespace(
             status="pending_retry",  # ent#1480: the failed row is re-read at fire time
             triggered_by="schedule", source_user_id=None, source_user_email=None,
-            source_agent_name=None, source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None)
+            source_agent_name=None, source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None, run_context=None)
         svc.db.get_autonomy_enabled.return_value = autonomy
         svc.db.sync_freeze_reason.return_value = freeze
         svc.db.create_execution.return_value = SimpleNamespace(id="retry-1")

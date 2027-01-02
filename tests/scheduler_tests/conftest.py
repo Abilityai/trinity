@@ -144,6 +144,7 @@ def initialized_db(temp_db_path: str) -> Generator[str, None, None]:
             retry_scheduled_at TEXT,
             claim_token TEXT,   -- #2514: exception path requires `claim_token IS NULL`
             chain_depth INTEGER, -- #2806/#2973: written on every execution insert
+            run_context TEXT, -- trinity-enterprise#1987: likewise
             subscription_id TEXT -- #4085: snapshotted on every execution insert
         )
     """)

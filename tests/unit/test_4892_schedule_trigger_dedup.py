@@ -102,7 +102,7 @@ def _seed_db(db_path: Path) -> None:
             response TEXT, error TEXT, triggered_by TEXT, model_used TEXT,
             attempt_number INTEGER DEFAULT 1, retry_of_execution_id TEXT,
             source_user_id INTEGER, source_user_email TEXT, source_agent_name TEXT,
-            source_mcp_key_id TEXT, source_mcp_key_name TEXT, chain_depth INTEGER,
+            source_mcp_key_id TEXT, source_mcp_key_name TEXT, chain_depth INTEGER, run_context TEXT,
             subscription_id TEXT,
             context_used INTEGER, context_max INTEGER, cost REAL,
             tool_calls TEXT, execution_log TEXT, claude_session_id TEXT

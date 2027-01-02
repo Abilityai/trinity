@@ -1782,7 +1782,7 @@ def _log_retry_budget(
 # so a request held on a row created in advance replays as that account.
 _ROW_ATTRIBUTION = ("source_user_id", "source_user_email", "source_agent_name",
                     "source_mcp_key_id", "source_mcp_key_name", "schedule_id",
-                    "continues_execution_id", "source_matched_user_id")
+                    "continues_execution_id", "source_matched_user_id", "run_context")
 
 
 def _with_row_attribution(fields: dict, execution_id: Optional[str]) -> dict:
@@ -1902,6 +1902,10 @@ class TaskExecutionService:
         # is rated as that account. Ignored when `execution_id` is given (the
         # producer wrote the row).
         source_matched_user_id: Optional[int] = None,
+        # trinity-enterprise#1987: what the run-context admitter noted about the
+        # agent call this turn answers; stamped on the row created here. Ignored
+        # when `execution_id` is given (the producer wrote the row).
+        run_context: Optional[str] = None,
     ) -> TaskExecutionResult:
         """
         Execute a task on an agent container with full lifecycle management.
@@ -2046,6 +2050,7 @@ class TaskExecutionService:
                     chain_depth=chain_depth,
                     continues_execution_id=continues_execution_id,
                     source_matched_user_id=source_matched_user_id,
+                    run_context=run_context,
                 ),
             )
             execution_id = execution.id if execution else None
@@ -2131,6 +2136,7 @@ class TaskExecutionService:
                         continues_execution_id=continues_execution_id,
                         expected_form=expected_form,
                         source_matched_user_id=source_matched_user_id,
+                        run_context=run_context,
                     ),
                 )
 

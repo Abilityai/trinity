@@ -344,6 +344,9 @@ schedule_executions = Table(
     Column("script_run", Text),
     # abilityai/trinity-enterprise#1625 — the account a door verified and matched at dispatch; NULL = none.
     Column("source_matched_user_id", Integer),
+    # trinity-enterprise#1987 — what the run-context admitter noted about the
+    # agent call that started this row; opaque, NULL = nothing noted.
+    Column("run_context", Text),
 )
 
 agent_loops = Table(
@@ -384,6 +387,8 @@ agent_loops = Table(
     Column("stop_requested_at", Text),  # ISO-Z; replaces the in-memory should_stop
     # #2973 — the starter's inherited chain depth, stamped on every iteration row.
     Column("chain_depth", Integer),
+    # trinity-enterprise#1987 — the starting call's note, stamped the same way.
+    Column("run_context", Text),
 )
 
 agent_loop_runs = Table(

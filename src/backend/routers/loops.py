@@ -266,6 +266,7 @@ async def start_loop(
         source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
         source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
         chain_depth=chain_depth,
+        run_context=dispatch_admission_service.run_context_of(current_user),
     )
     return StartLoopResponse(
         loop_id=loop_row["id"],

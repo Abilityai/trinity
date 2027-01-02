@@ -445,6 +445,7 @@ async def send_session_message(
             subscription_id=session.subscription_id,
             images=image_data or None,
             chain_depth=chain_depth,
+            run_context=dispatch_admission_service.run_context_of(current_user),
         )
         result = turn.result
         fallback_fired = turn.fallback_fired

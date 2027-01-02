@@ -80,6 +80,7 @@ def _loop_row_to_dict(row) -> dict:
         "next_run_at": row["next_run_at"],
         "stop_requested_at": row["stop_requested_at"],
         "chain_depth": row["chain_depth"],
+        "run_context": row["run_context"],
     }
 
 
@@ -126,6 +127,7 @@ class LoopOperations:
         source_mcp_key_id: Optional[str] = None,
         source_mcp_key_name: Optional[str] = None,
         chain_depth: Optional[int] = None,
+        run_context: Optional[str] = None,
     ) -> dict:
         """Insert a new loop in `queued` status; return its dict snapshot."""
         loop_id = f"loop_{secrets.token_urlsafe(12)}"
@@ -159,6 +161,7 @@ class LoopOperations:
             source_mcp_key_id=source_mcp_key_id,
             source_mcp_key_name=source_mcp_key_name,
             chain_depth=chain_depth,
+            run_context=run_context,
             created_at=now,
             started_at=None,
             completed_at=None,
@@ -193,6 +196,7 @@ class LoopOperations:
             "source_mcp_key_id": source_mcp_key_id,
             "source_mcp_key_name": source_mcp_key_name,
             "chain_depth": chain_depth,
+            "run_context": run_context,
             "created_at": now,
             "started_at": None,
             "completed_at": None,

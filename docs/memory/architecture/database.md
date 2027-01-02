@@ -241,6 +241,8 @@ CREATE TABLE schedule_executions (
                                                  -- Stamped 1 + MAX(caller's running depths) on agent-principal children
     chat_session_id TEXT,                        -- #3380: the /chat thread this turn answers (NULL = not a /chat turn);
                                                  -- read by the #2944 watchdog claim to write the recovered reply
+    run_context TEXT,                            -- trinity-enterprise#1987: what the run-context admitter noted about the agent call
+                                                 -- that started this row; opaque, never served. NULL = nothing noted
     FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
 );
 
@@ -283,7 +285,8 @@ CREATE TABLE agent_loops (
     created_at TEXT NOT NULL,
     started_at TEXT,
     completed_at TEXT,
-    chain_depth INTEGER                          -- #2973: starter's inherited chain depth; NULL = root
+    chain_depth INTEGER,                         -- #2973: starter's inherited chain depth; NULL = root
+    run_context TEXT                             -- trinity-enterprise#1987: the starting call's note, stamped on every iteration
 );
 CREATE INDEX idx_loops_agent ON agent_loops(agent_name);
 CREATE INDEX idx_loops_status ON agent_loops(status);

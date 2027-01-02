@@ -597,7 +597,7 @@ def sched_db(tmp_path):
             source_mcp_key_id TEXT, source_mcp_key_name TEXT, model_used TEXT,
             skip_reason TEXT, attempt_number INTEGER DEFAULT 1,
             retry_of_execution_id TEXT, retry_scheduled_at TEXT, claim_token TEXT,
-            chain_depth INTEGER, subscription_id TEXT, script_run TEXT);
+            chain_depth INTEGER, run_context TEXT, subscription_id TEXT, script_run TEXT);
         CREATE TABLE agent_ownership (
             agent_name TEXT PRIMARY KEY, owner_id INTEGER NOT NULL,
             autonomy_enabled INTEGER DEFAULT 0, created_at TEXT, deleted_at TEXT,
