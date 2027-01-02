@@ -92,9 +92,17 @@ def _live(d, who, trigger="chat", **fields):
     return run
 
 
+def _called(d, who):
+    """A running turn another agent sent from `who`'s own chat with it."""
+    chat_there = db.create_task_execution(
+        agent_name=d.caller, message="work", triggered_by="chat",
+        fields=TaskExecutionFields(source_user_id=d.ids[who])).id
+    return _live(d, who, "agent", source_agent_name=d.caller, continues_execution_id=chat_there)
+
+
 def _turn(d, name):
     if name == "delegated":
-        run = _live(d, "outsider", "agent", source_agent_name=d.caller)
+        run = _called(d, "outsider")
     elif name == "visitor":
         run = _live(d, None, "telegram")
     else:
@@ -222,7 +230,7 @@ def _second_delegated(d):
     mail = f"second-{uuid.uuid4().hex[:6]}@example.com"
     db.create_user(UserCreate(username=mail, email=mail, role="creator"))
     d.ids["second"] = db.get_user_by_username(mail)["id"]
-    return _live(d, "second", "agent", source_agent_name=d.caller)
+    return _called(d, "second")
 
 
 BESIDE = {"shared": lambda d: _turn(d, "shared"), "seated": lambda d: _live(d, "seated"),
@@ -332,10 +340,10 @@ def test_a_wake_of_their_conversation_reads_them_and_a_wake_of_a_room_does_not(d
 
 
 def test_the_scheduled_runs_status_does_not_depend_on_the_conversation(desk):
+    """A call from their own client is no conversation here, and they alone read
+    its answer. In a room nothing is listed (test_agent_key_reads_in_shared_turns.py)."""
     run, _ = _scheduled(desk)
-    room = _workspace(desk, "member", channel="room")
-    db.update_execution_status(room, "running")
-    assert desk.reads(run, room) == (True, 404, 404, 404)
+    assert desk.reads(run, _live(desk, "member", "mcp")) == (True, 404, 404, 404)
 
 
 def test_a_delegated_turns_person_has_no_workspace_turns_here(desk):
@@ -876,7 +884,7 @@ def test_one_read_reads_and_rates_the_running_turns_once(desk, monkeypatch, stat
     batch = "fo_" + "A" * 16
     _started(desk, turn, "member", fan_out_id=batch)
     for _ in range(3):
-        _live(desk, "member"), _live(desk, "member", "agent", source_agent_name=desk.caller), _live(desk, "owner")
+        _live(desk, "member"), _called(desk, "member"), _live(desk, "owner")
     reads, real = [], db.get_running_turn_attribution
     monkeypatch.setattr(db, "get_running_turn_attribution", lambda *a, **k: reads.append(a) or real(*a, **k))
     desk.get(f"/api/agents/{desk.agent}/executions", turn)

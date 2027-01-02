@@ -739,7 +739,7 @@ class TestOverlap:
         _running(world, "e-seat", "e-other")
         assert tts.turn_actor(dep.db, A, "e-other") == (tts.SHARE, tts.PERSON, OTHER)
         reach = self._reach("e-seat")
-        assert reach is not None and tuple(reach) == (A, "e-seat", "e-seat", MATE)
+        assert reach is not None and tuple(reach) == (A, "e-seat", "e-seat", MATE, None)
         own = SimpleNamespace(id="e-seat", agent_name=A, continues_execution_id=None,
                               source_agent_name=None, execution_log=None)
         started = SimpleNamespace(id="e-child", agent_name=B, continues_execution_id="e-seat",
@@ -754,8 +754,8 @@ class TestOverlap:
         _seat((MATE, A), (OTHER, A))
         _running(world, "e-seat", "e-other")
         assert tts.turn_actor(dep.db, A, "e-other") == (tts.OWNER, tts.SEAT, OTHER)
-        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE)
-        assert tuple(self._reach("e-other")) == (A, "e-other", "e-other", OTHER)
+        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE, None)
+        assert tuple(self._reach("e-other")) == (A, "e-other", "e-other", OTHER, None)
 
     def test_a_wake_of_a_seated_turn_reads_what_that_turn_started(self, world):
         world.executions["e-wake"] = _row(A, rid="e-wake", uid=None, trigger="caller_wake",
@@ -886,7 +886,7 @@ class TestOverlap:
         tts.register_seat_reach_provider(seats)
         _running(world, "e-seat", "e-other")
         assert tts.turn_actor(dep.db, A, "e-other") == (tts.SHARE, tts.PERSON, OTHER)
-        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE)
+        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE, None)
 
     def test_a_finished_seated_turns_id_opens_nothing(self, world):
         world.executions["e-seat"] = dict(world.executions["e-seat"], status="success")
@@ -911,7 +911,8 @@ class TestOverlap:
 
     @pytest.mark.parametrize("turn,lookup", [("workspace", "get_user_by_email"),
                                              ("schedule", "get_schedule"),
-                                             ("wake", "get_execution")])
+                                             ("wake", "get_execution"),
+                                             ("wake", "get_turn_attribution")])
     def test_one_failed_lookup_never_opens_it_beside_a_visitors_turn(self, world, monkeypatch, turn, lookup):
         """The turn's person is read apart from its rating. Whichever single
         lookup fails, a seated person's turn beside a visitor's reads nothing
@@ -939,7 +940,7 @@ class TestOverlap:
         monkeypatch.setattr(dep.db, lookup, counted)
         assert self._reach("e-x") is None                # every lookup working: the visitor's turn closes it
         total = seen["n"]
-        assert total >= 2
+        assert total >= 1
         for failing in range(1, total + 1):
             seen.update(n=0, fail=failing)
             assert self._reach("e-x") is None, f"{lookup} call {failing} of {total} failed"

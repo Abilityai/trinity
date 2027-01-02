@@ -13,6 +13,7 @@ from dependencies import row_is_viewers, viewer_row_scope
 from models import User
 from services.capacity_manager import get_capacity_manager
 from services.docker_service import get_agent_container
+from utils import request_memo
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,8 @@ def _narrow_queue_status(data: dict, agent_name: str, current_user: User) -> dic
     the caller still learns the agent is busy and how long the line is.
 
     Owner, admin and key tiers get the status untouched."""
-    scope = viewer_row_scope(current_user, agent_name)
+    with request_memo.scope():  # the running turns are read once
+        scope = viewer_row_scope(current_user, agent_name)
     if scope is None:
         return data
     current = data.get("current_execution")

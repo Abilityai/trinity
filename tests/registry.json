@@ -13695,6 +13695,19 @@
       "description": "Which runs an agent's key reads while a member's or a delegated turn runs. Real database, real get_current_user, real agent keys and the real routes. Somebody else's run is not listed and answers the 404 of a missing id, header included, on the detail, log and stream, turn named or not; the person's own runs, their own Workspace turns, the turn's own run, what it started and a fan-out batch stay readable, also for a wake and beside another person's turn, and not beside a visitor's. In a member's turn scheduled runs are listed by status and times only. include_started_by_turn adds only runs that open by id and changes no other caller's list. The owner's own turn and signed-in people read as before, an unreadable lookup shows nothing more, and the 403 on the shared state says when a running turn is why."
     },
     {
+      "file": "unit/test_agent_key_reads_in_shared_turns.py",
+      "feature": "An agent's key in a turn whose reply other people may read: no run from outside the turn, in every read of runs",
+      "added": "2027-01-02",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "Every kind of run against a room, a group thread, a voice call, a schedule with another reader, handed-on work and its lost link, for a shared, a seated and a member person; the one-to-one conversations that keep their reads; the turn's own run and the runs it started; the result of a run from the same room; two turns at once; the fleet and live lists; the shared_reply code for every id; lookups that fail; ending a run and the audit person of a schedule switch; the cost of one read."
+    },
+    {
       "file": "unit/test_reminder_callers.py",
       "feature": "reminders follow their setter",
       "added": "2026-12-28",

@@ -341,7 +341,7 @@ def test_an_unreadable_ledger_reads_unverified(client, world, monkeypatch):
 
 
 def test_the_codes_are_the_declared_ones():
-    assert turn_tier_service.READ_NARROWED_CODES == ("turn_person", "running_turn", "unverified")
+    assert turn_tier_service.READ_NARROWED_CODES == ("turn_person", "running_turn", "unverified", "shared_reply")
     assert read_narrowing.HEADER == HEADER
 
 

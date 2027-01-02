@@ -38,6 +38,7 @@ from dependencies import (
     acting_turn_reach,
     names_its_own_running_turn,
     own_dispatch_reach,
+    acting_turn_person_id,
     acting_turn_user_id,
     agent_may_reach,
     agent_principal_name,
@@ -56,6 +57,7 @@ from dependencies import (
     row_is_persons_workspace_turn,
     row_is_own_agents_dispatch,
     row_is_persons_earlier_run,
+    run_is_from_this_room,
     row_is_viewers,
     viewer_row_scope,
     get_current_user,
@@ -216,8 +218,8 @@ def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) ->
 
 def _viewer_id(current_user) -> Optional[int]:
     """Who the caller is here: the person an agent's key acts for in their turn
-    (`acting_turn_user_id`), else the caller."""
-    acting = acting_turn_user_id(current_user)
+    (`acting_turn_person_id`), else the caller."""
+    acting = acting_turn_person_id(current_user)
     return acting if acting is not None else getattr(current_user, "id", None)
 
 
@@ -396,7 +398,7 @@ def _switch_changed(outcome: dict) -> bool:
 def _actor_person_id(current_user) -> Optional[int]:
     """Who switched or deleted it, as a person: the person an agent key acts
     for in their turn, else the caller (an agent key resolves to its owner)."""
-    acting = acting_turn_user_id(current_user)
+    acting = acting_turn_person_id(current_user)
     if isinstance(acting, int) and acting > 0:
         return acting
     return getattr(current_user, "id", None)
@@ -1898,6 +1900,7 @@ async def get_execution(
         own = own_dispatch_reach(current_user, name, scope)
         view = acting_person_view(current_user, name, scope)  # before the row too
         own_status = names_its_own_running_turn(current_user, execution_id, scope)
+        from_this_room = run_is_from_this_room(reach, execution_id)
     execution = db.get_execution(execution_id)
     in_full = bool(
         execution
@@ -1909,12 +1912,13 @@ async def get_execution(
     )
     # #4818: a later turn of the person reads the RESULT of a run the agent
     # dispatched for them, on this read only. A compare against the reach
-    # decided above: no lookup after the row.
+    # decided above: no lookup after the row. A later message in a room reads the
+    # result of a run the same person started from that room.
     result_only = bool(
         not in_full
         and execution
         and execution.agent_name == name
-        and row_is_persons_earlier_run(reach, execution)
+        and (from_this_room or row_is_persons_earlier_run(reach, execution))
     )
     if not (in_full or result_only) and own_status and execution and execution.agent_name == name:
         return _status_only(execution, OWN_RUN_STATUS_FIELDS)

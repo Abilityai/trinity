@@ -291,8 +291,43 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
   });
 
   it("every code the backend sends has its own wording", () => {
-    assert.deepEqual(Object.keys(READ_NARROWED_MESSAGES).sort(), ["running_turn", "turn_person", "unverified"]);
+    assert.deepEqual(Object.keys(READ_NARROWED_MESSAGES).sort(),
+      ["running_turn", "shared_reply", "turn_person", "unverified"]);
     for (const text of Object.values(READ_NARROWED_MESSAGES)) assert.ok(text.length > 40);
+  });
+
+  // ---- a turn whose reply other people may read --------------------------------------------
+
+  const SHARED_REPLY =
+    "Runs from outside this turn are left out of this answer: that does not mean nothing ran. A turn is running on " +
+    "this agent whose reply other people may read (a room, a group thread, a phone call), or Trinity cannot tell who " +
+    "will read it. If that is this turn: its own run and the runs it started still open by id, except a schedule's (a " +
+    "schedule this turn triggered did start, so do not trigger it again), and a person who asks what they ran should " +
+    "ask in their own chat with this agent. If it is another turn: the usual view returns when it ends, so try again " +
+    "then.";
+
+  it("shared_reply: an empty list and a run that does not open say the same words", async () => {
+    answer = () => ({ body: [], narrowed: "shared_reply" });
+    const { out } = await call(executions().listRecentExecutions, { agent_name: "atlas" });
+    assert.equal(out.execution_count, 0);
+    assert.deepEqual(out.narrowed, { code: "shared_reply", message: SHARED_REPLY });
+    answer = () => ({ status: 404, body: { detail: "Execution not found" }, narrowed: "shared_reply" });
+    const one = await call(executions().getExecutionResult, { agent_name: "atlas", execution_id: "e1" });
+    assert.deepEqual(one.out.narrowed, { code: "shared_reply", message: SHARED_REPLY });
+  });
+
+  it("a server that does not know the code yet still says that runs may be left out", async () => {
+    // What a server older than the backend does with it: its table has no such entry.
+    const words = READ_NARROWED_MESSAGES.shared_reply;
+    delete READ_NARROWED_MESSAGES.shared_reply;
+    try {
+      answer = () => ({ body: [], narrowed: "shared_reply" });
+      const { out } = await call(executions().listRecentExecutions, { agent_name: "atlas" });
+      assert.deepEqual(out.narrowed, { code: "shared_reply",
+        message: "This answer is narrowed: runs and reminders may be left out or read as not found." });
+    } finally {
+      READ_NARROWED_MESSAGES.shared_reply = words;
+    }
   });
 
   // ---- a new tool cannot forget it ---------------------------------------------------------

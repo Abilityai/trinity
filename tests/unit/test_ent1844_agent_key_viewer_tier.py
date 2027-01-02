@@ -131,8 +131,8 @@ def _shared_turn(agent, person=MATE_ID):
     """`person` is chatting with `agent`, which is only shared with them."""
     assert OWNERS[agent] != USERS[person]["username"], "their own agent would be an owner turn"
     EXECUTIONS["e-shared"] = SimpleNamespace(
-        agent_name=agent, source_user_id=person, triggered_by="user", status="running")
-    RUNNING[:] = [dict(agent_name=agent, source_user_id=person, triggered_by="user", id="e-shared")]
+        agent_name=agent, source_user_id=person, triggered_by="chat", status="running")
+    RUNNING[:] = [dict(agent_name=agent, source_user_id=person, triggered_by="chat", id="e-shared")]
     return _key(agent, run="e-shared")
 
 

@@ -9,6 +9,7 @@ from typing import Optional, List
 from database import db
 from dependencies import get_current_user
 from models import User
+from utils import request_memo
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -45,12 +46,14 @@ async def get_activity_timeline(
         accessible_agent_names, acting_person_agents, viewer_own_rows,
     )
     # trinity-enterprise#1148: in a person's turn, only agents that person may open.
-    allowed = acting_person_agents(current_user, accessible_agent_names(current_user))
+    # One memo for both: the running turns are read once.
+    with request_memo.scope():
+        allowed = acting_person_agents(current_user, accessible_agent_names(current_user))
 
-    # trinity-enterprise#875: an activity's details carry the first 100 characters
-    # of the prompt that started it. On every agent the caller does not own, the
-    # timeline is the activity they started, narrowed in SQL before the LIMIT.
-    own_uid, own_exempt = viewer_own_rows(current_user)
+        # trinity-enterprise#875: an activity's details carry the first 100 characters
+        # of the prompt that started it. On every agent the caller does not own, the
+        # timeline is the activity they started, narrowed in SQL before the LIMIT.
+        own_uid, own_exempt = viewer_own_rows(current_user)
     own_rows = {} if own_uid is None else {
         "own_rows_user_id": own_uid, "own_rows_exempt_agents": own_exempt}
 

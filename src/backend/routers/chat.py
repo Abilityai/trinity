@@ -1309,7 +1309,9 @@ async def terminate_agent_execution(
     # Both ids must be rows of THIS agent that are the caller's (the agent
     # process is addressed by one, the database row by the other), and a missing
     # row is a refusal, not a pass. Uniform 404, the answer for an unknown id.
-    scope = viewer_row_scope(current_user, name)
+    # Ending a run shows nobody its text, so a room's turn may still end one.
+    with request_memo.scope():  # the running turns are read once
+        scope = viewer_row_scope(current_user, name, reads_runs=False)
     if scope is not None:
         for _eid in {execution_id, task_execution_id}:
             _row = db.get_execution(_eid)
@@ -1400,7 +1402,8 @@ async def get_agent_running_executions(
     # trinity-enterprise#978: the view is decided before the container is looked
     # at, so an answer that never reaches the agent (no container, stopped,
     # unreachable) carries the narrowed-read marker like any other.
-    scope = viewer_row_scope(current_user, name)
+    with request_memo.scope():  # the running turns are read once
+        scope = viewer_row_scope(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")

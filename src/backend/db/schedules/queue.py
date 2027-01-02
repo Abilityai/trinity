@@ -241,6 +241,7 @@ class ScheduleQueueMixin:
                 # the auto-memory rule rates the row with every column
                 # `turn_tier_service.LEDGER_COLUMNS` names.
                 schedule_executions.c.source_matched_user_id,
+                schedule_executions.c.source_channel_chat_id,
             )
         )
         # A lost race on one conversation (#2843) raises IntegrityError on the

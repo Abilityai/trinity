@@ -3,7 +3,8 @@
  *
  * While a turn that is not the owner's own runs on an agent (a shared
  * person's, a member's, a delegated one, a visitor's), the backend narrows
- * every read of executions made with the agent's key to that person, because it
+ * every read of executions made with the agent's key to that person, and to
+ * nothing while a turn runs whose reply other people may read, because it
  * cannot tell which process sent a request. That is by design, but it was silent: the owner's own concurrent run read an empty list, or "not
  * found" for a finished run, and concluded that nothing ran.
  *
@@ -40,6 +41,13 @@ export const READ_NARROWED_MESSAGES: Record<string, string> = {
   unverified:
     "This answer is narrowed because Trinity could not verify which turn this request belongs to, " +
     "or which turns are running on this agent. Runs and reminders may be left out or read as not found.",
+  shared_reply:
+    "Runs from outside this turn are left out of this answer: that does not mean nothing ran. A turn is " +
+    "running on this agent whose reply other people may read (a room, a group thread, a phone call), or " +
+    "Trinity cannot tell who will read it. If that is this turn: its own run and the runs it started still " +
+    "open by id, except a schedule's (a schedule this turn triggered did start, so do not trigger it again), " +
+    "and a person who asks what they ran should ask in their own chat with this agent. If it is another turn: " +
+    "the usual view returns when it ends, so try again then.",
 };
 
 /** A code this server has no wording for yet (a newer backend). */

@@ -220,6 +220,7 @@ A ticket works once, for the call it was issued for, by the account that started
 - Maximum duration: 30 minutes in the Workspace (configurable). The call ends with a spoken and written notice.
 - The transcript appears in the chat when the call ends. It is saved turn by turn on the server, so a dropped connection or a restart mid-call loses nothing already said.
 - A call is one chat with one agent: rooms (chats with several agents) have no voice mode, and switching agents ends the call.
+- A voice session started on the agent's own page does not list your earlier runs: Trinity cannot tell it from a phone call to somebody else. Ask about them in your chat with the agent; a call in the Workspace sees what that chat sees.
 - On a phone the orb has the whole stage and the canvas stays behind the strip's Canvas tab rather than beside the orb.
 - HTML canvas blocks are static (no JavaScript execution). To keep what the call drew, use the canvas's own **PDF** and **Share** controls — see [Agent Canvas](../agents/agent-canvas.md#sharing-a-canvas-and-saving-it-as-a-pdf).
 

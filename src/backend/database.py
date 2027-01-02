@@ -2248,6 +2248,10 @@ class DatabaseManager:
         """One execution's rating columns and status (trinity-enterprise#1225)."""
         return self._schedule_ops.get_turn_attribution(execution_id)
 
+    def was_started_from_room(self, execution_id: str, **room):
+        """Whether a person's turn in a room started this run."""
+        return self._schedule_ops.was_started_from_room(execution_id, **room)
+
     def get_execution_gate_state(self, execution_id: str):
         return self._schedule_ops.get_execution_gate_state(execution_id)
 
