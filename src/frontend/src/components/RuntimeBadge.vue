@@ -87,6 +87,7 @@
 <script setup>
 import { computed } from 'vue'
 import { CpuChipIcon } from '@heroicons/vue/24/outline'
+import { RUNTIME_NAMES } from '../utils/agentRuntime'
 
 const props = defineProps({
   runtime: {
@@ -127,9 +128,7 @@ const isOpenCodeRuntime = computed(() => {
 const label = computed(() => {
   if (isClaudeRuntime.value) return 'Claude'
   if (isGeminiRuntime.value) return 'Gemini'
-  if (isCodexRuntime.value) return 'Codex'
-  if (isOpenCodeRuntime.value) return 'OpenCode'
-  return props.runtime
+  return RUNTIME_NAMES[props.runtime] || props.runtime
 })
 
 const tooltipText = computed(() => {

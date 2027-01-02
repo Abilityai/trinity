@@ -136,6 +136,7 @@
 import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useAgentsStore } from '../../stores/agents'
 import { useAgentRestartStore } from '../../stores/agentRestart'
+import { RUNTIME_NAMES } from '../../utils/agentRuntime'
 import { viewState } from '../../utils/loadingState'
 import SettingsSection from './SettingsSection.vue'
 import BaseBadge from '../base/BaseBadge.vue'
@@ -161,7 +162,6 @@ const FIELD = {
   path: { label: 'File or folder', help: 'A path inside the agent, for example data/payroll or notes.txt. A folder covers everything in it.' },
   tool: { label: 'Tool', help: 'A tool name such as WebFetch, or an MCP server such as mcp__crm for all of its tools.' },
 }
-const RUNTIME_NAMES = { 'gemini-cli': 'Gemini CLI', gemini: 'Gemini CLI', codex: 'Codex', opencode: 'OpenCode' }
 
 const agentsStore = useAgentsStore()
 const restartStore = useAgentRestartStore()

@@ -159,8 +159,9 @@ runtime's 502 shape and a generic failure never sets `error_code=AUTH`.
 
 ## 9. Frontend
 
+- `utils/agentRuntime.js` — add the runtime's name to `RUNTIME_NAMES`.
 - `components/RuntimeBadge.vue` — add the runtime's `is<Name>Runtime` computed,
-  label, tooltip, color, and icon.
+  tooltip, color, and icon.
 - `views/AgentDetail.vue` — `defaultModel` branch; hide the Session tab if
   `session_tab_resume` is false (`agent.runtime !== '<name>'`).
 - `components/AgentTerminal.vue` — the `cli` terminal-mode mapping; add the
