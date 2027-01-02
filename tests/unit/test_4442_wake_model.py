@@ -189,19 +189,11 @@ ENV = {"env-only": OWN, "stopped": None}
 TEMPLATES = {"template-only": {"name": "scout", "model": PINNED}, "stopped": {"model": OWN}}
 
 
-def _fill(ops, *, env=None, templates=None, agents=None, live=None):
+def _fill(ops, *, env=None, templates=None, agents=None):
     from services.agent_model_seed import fill_blank_default_models
     env = ENV if env is None else env
     templates = TEMPLATES if templates is None else templates
-    live = {} if live is None else live
     reads = []
-
-    async def read_live(name):
-        reads.append(("live", name))
-        value = live.get(name)
-        if isinstance(value, Exception):
-            raise value
-        return value
 
     def read_env(name):
         reads.append(("env", name))
@@ -216,64 +208,8 @@ def _fill(ops, *, env=None, templates=None, agents=None, live=None):
 
     counts = asyncio.run(fill_blank_default_models(
         db_ops=ops, list_agents=lambda: agents or AGENTS,
-        read_env_model=read_env, read_template=read_template, read_live_model=read_live))
+        read_env_model=read_env, read_template=read_template))
     return counts, reads
-
-
-def test_boot_fill_prefers_a_declared_model_over_the_live_one(ops):
-    """The live model is whatever the last /api/chat turn sent -- before #4442
-    possibly the platform default. A declared env or template model wins, and
-    the live route is not even asked when one exists."""
-    counts, reads = _fill(ops, live={"env-only": DEFAULT, "template-only": DEFAULT})
-    assert ops.get_default_model_raw("env-only") == OWN
-    assert ops.get_default_model_raw("template-only") == PINNED
-    assert ("live", "env-only") not in reads and ("live", "template-only") not in reads
-    assert ("live", "stopped") not in reads   # a stopped agent is not asked
-    assert counts["filled"] == 2
-
-
-def test_boot_fill_falls_back_to_the_live_model_when_nothing_is_declared(ops):
-    """With no env and no template model, the running agent's own answer fills
-    the column -- after env and template were both read."""
-    counts, reads = _fill(ops, live={"nothing": "claude-fable-5-1"})
-    assert ops.get_default_model_raw("nothing") == "claude-fable-5-1"
-    assert reads.index(("env", "nothing")) < reads.index(("template", "nothing")) \
-        < reads.index(("live", "nothing"))
-    assert counts["filled"] == 3
-
-
-def test_boot_fill_keeps_the_allowlist_and_fill_blank_guards_on_the_live_model(ops):
-    ops.set_default_model("preset", "claude-fable-5-1")
-    counts, reads = _fill(ops, live={"nothing": "claude-opus-9; rm -rf /", "preset": OWN})
-    assert ops.get_default_model_raw("nothing") is None and counts["refused"] == 1
-    assert ops.get_default_model_raw("preset") == "claude-fable-5-1"
-    assert ("live", "preset") not in reads
-
-
-def test_read_live_model_asks_the_agents_own_model_route(monkeypatch):
-    from services import agent_model_seed
-    import services.agent_client as agent_client
-    asked = []
-
-    class Client:
-        def __init__(self, answer):
-            self.answer = answer
-
-        async def get(self, path, timeout=None):
-            asked.append(path)
-            if isinstance(self.answer, Exception):
-                raise self.answer
-            return self.answer
-
-    for answer, expected in [
-        (httpx.Response(200, json={"model": f" {OWN} "}), OWN),
-        (httpx.Response(200, json={"model": None}), None),
-        (httpx.Response(503, json={"model": OWN}), None),
-        (httpx.ConnectError("refused"), None),
-    ]:
-        monkeypatch.setattr(agent_client, "get_agent_client", lambda n, a=answer: Client(a))
-        assert asyncio.run(agent_model_seed._read_live_model("agent-a")) == expected
-    assert set(asked) == {"/api/model"}
 
 
 def test_boot_fill_writes_env_then_template_models_into_blank_columns(ops):
