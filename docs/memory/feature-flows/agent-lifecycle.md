@@ -450,7 +450,7 @@ async def start_agent_internal(agent_name: str) -> dict:
         # Recreate container with updated config
         # (sets CLAUDE_CODE_OAUTH_TOKEN if subscription, removes ANTHROPIC_API_KEY, or vice versa).
         # Resolves the container's OWN image tag fresh — this is what adopts a
-        # rebuilt base image — refreshes the trinity.base-image-version label,
+        # rebuilt base image — leaves the image's own labels to Docker (#5477),
         # and tolerates the concurrent-start race (remove NotFound → proceed;
         # run 409 name-conflict → adopt the winner's container) (#1809).
         await recreate_container_with_updated_config(agent_name, container, "system")

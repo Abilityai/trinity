@@ -3980,6 +3980,18 @@
       "description": "#3254 (S5): the boot housekeeping alarms report through the #3246 platform alert seam, asserted as rows on a fresh database per test (db_harness). First-run seed: kind system_seed, one pending row per seed kind (failed, error, override-unreadable, partial, cornelius-failed) on trinity-system, updated in place (subject, seen_count, last_seen_at, 30-day deadline moved); a deployed/partial deploy or an existence-backstop converge ends failed/error/override-unreadable as the platform, only a complete fleet ends partial; a Cornelius created/already_exists ends cornelius-failed while every skip, create_* failure, missing result or raise does not; an inconclusive seed pass ends nothing. ent#615 token sweep: git_token_scrub_refused / git_token_scrub_unreadable, one row per agent, ended only by a successful sweep that read ROOT's repository (root_readable); zero refusals without that evidence end neither, including no repository at ROOT, which is also what a fallback ROOT reads. A person's acknowledgement through ask_service.answer stands and snoozes the next reading. Other shape: a fresh install whose first boot's seed fails files one row and the next boot's seed ends it. R1 key parity with the upgrade sweep's legacy parsers for all three kinds, including agent names that collide with the nested -unreadable- prefix (unreadable, unreadable-…), whose legacy refusal rows the parser tells apart by context, and the sweep then ends such a row beside the seam row. A missing Cornelius result ends nothing. No Docker, no Redis (exec, deploy and Cornelius stubbed)."
     },
     {
+      "file": "unit/test_5477_image_labels_on_recreate.py",
+      "feature": "#5477",
+      "added": "2027-01-02",
+      "categories": [
+        "backend",
+        "agents",
+        "unit",
+        "reliability"
+      ],
+      "description": "#5477: a recreated agent's image labels (base-image version, Claude Code version, OpenCode model-source marker) are the running image's, never the replaced container's. Drives the real recreate, key rotation, cold start on image drift and rebuild of a missing container against a stand-in Docker daemon that merges labels as Docker does; also the default model the version decides, three recreates in a row, a container mislabelled before the fix, a rollback to an image without the labels (none left), an unreadable image, and every agent-owned label carried. A new agent reports its image, not the backend's VERSION. Guards: the Dockerfile's LABEL names equal IMAGE_OWNED_LABELS, and no backend code writes one of them."
+    },
+    {
       "file": "unit/test_1809_image_drift_recreate.py",
       "feature": "#1809",
       "added": "2026-07-27",
@@ -3989,7 +4001,7 @@
         "unit",
         "reliability"
       ],
-      "description": "Image-drift recreate predicate (#1809): check_base_image_matches compares the container's resolved image id against what its OWN Config.Image reference currently resolves to — drift→False (recreate on next cold start), match→True; fail-open True on falsy attrs (Config.Image can be \"\"), ImageNotFound (recreate would fail on the same missing tag), and generic daemon errors (2am case: start proceeds on the old image, never a fleet recreate); ID-pinned Config.Image is a documented tautological no-op; version-pinned tags compare their own tag only (a :latest-only rebuild leaves 0.8.0-pinned agents untouched). Source-pins the lifecycle wiring: lazy evaluation gated on `not needs_recreation and not was_already_running` (cold start only — start-on-running stays an idempotent no-op), ephemeral-ghost exclusion, image-check assignment ABOVE the #1560 clear_agent_breakers gate, recreate delivering the upgrade via the container's own tag, trinity.base-image-version label refresh, recreate-race hardening (remove NotFound tolerated, run 409 adopts the winner), start-response recreated/recreate_reason surfacing, and the skip-inject _reset fixture stubbing the new predicate (Mock-auto-child trap)."
+      "description": "Image-drift recreate predicate (#1809): check_base_image_matches compares the container's resolved image id against what its OWN Config.Image reference currently resolves to — drift→False (recreate on next cold start), match→True; fail-open True on falsy attrs (Config.Image can be \"\"), ImageNotFound (recreate would fail on the same missing tag), and generic daemon errors (2am case: start proceeds on the old image, never a fleet recreate); ID-pinned Config.Image is a documented tautological no-op; version-pinned tags compare their own tag only (a :latest-only rebuild leaves 0.8.0-pinned agents untouched). Source-pins the lifecycle wiring: lazy evaluation gated on `not needs_recreation and not was_already_running` (cold start only — start-on-running stays an idempotent no-op), ephemeral-ghost exclusion, image-check assignment ABOVE the #1560 clear_agent_breakers gate, recreate delivering the upgrade via the container's own tag, recreate-race hardening (remove NotFound tolerated, run 409 adopts the winner), start-response recreated/recreate_reason surfacing, and the skip-inject _reset fixture stubbing the new predicate (Mock-auto-child trap)."
     },
     {
       "file": "unit/test_1759_local_template_not_found.py",

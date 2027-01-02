@@ -12,6 +12,7 @@ in what the caller did not pass).
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import re
@@ -34,7 +35,9 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "base-image" / "Dockerfile"
+_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND = _ROOT / "src" / "backend"
+_DOCKERFILE = _ROOT / "docker" / "base-image" / "Dockerfile"
 TAG = "trinity-agent-base:latest"
 AGENT = "scout"
 
@@ -294,6 +297,29 @@ def test_everything_about_the_agent_itself_is_carried(monkeypatch, daemon):
 
 
 # ---------------------------------------------------------------------------
+# Creation: the same rule
+# ---------------------------------------------------------------------------
+
+def test_a_new_agent_reports_the_image_it_was_created_from(monkeypatch, daemon):
+    """Not the version of the backend that created it: after an update that did
+    not rebuild the image, the two differ."""
+    from models import AgentConfig
+    from services import docker_service
+    from services.agent_service import crud
+
+    monkeypatch.setitem(crud.containers_run.__globals__, "docker_client", daemon)
+    monkeypatch.setattr(crud, "get_agent_full_capabilities", lambda: False)
+    daemon.agent.remove()
+    config = AgentConfig(name=AGENT, template="github:org/repo", port=2230, base_image=TAG,
+                         resources={"cpu": "2", "memory": "4g"})
+    user = SimpleNamespace(agent_name=None, username="owner")
+    asyncio.run(crud._create_agent_container(config, {}, {}, user, None))
+
+    assert {k: daemon.agent.labels.get(k) for k in OLD_IMAGE} == OLD_IMAGE
+    assert docker_service.get_agent_status_from_container(daemon.agent).base_image_version == OLD_IMAGE[BASE]
+
+
+# ---------------------------------------------------------------------------
 # The list of names, held to the image
 # ---------------------------------------------------------------------------
 
@@ -305,3 +331,33 @@ def test_every_label_the_base_image_sets_is_left_to_the_image():
     names = [re.match(r"([\w.-]+)=(\"[^\"]*\"|\S+)\s*$", line) for line in lines]
     assert lines and all(names), f"one `LABEL name=value` per line, so this can read them: {lines}"
     assert {m.group(1) for m in names} == set(IMAGE_OWNED_LABELS)
+
+
+def _image_label_writes(source: str, names) -> list:
+    """Where ``source`` puts one of ``names`` into a dict: a key in a literal or
+    an assignment to a subscript. Reading one is not a write."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        keys = []
+        if isinstance(node, ast.Dict):
+            keys = node.keys
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            keys = [node.slice]
+        found += [(key.lineno, key.value) for key in keys
+                  if isinstance(key, ast.Constant) and key.value in names]
+    return found
+
+
+def test_no_backend_code_writes_a_label_the_image_owns():
+    """Every create site builds its own label dict, the system agent's included."""
+    from services.agent_service.lifecycle import IMAGE_OWNED_LABELS
+
+    assert _image_label_writes(f"d = {{{BASE!r}: 1}}\nd[{CLI!r}] = 2\nx = d[{CLI!r}]",
+                               IMAGE_OWNED_LABELS) == [(1, BASE), (2, CLI)]
+    writes = {
+        str(path.relative_to(_BACKEND)): hits
+        for path in sorted(_BACKEND.rglob("*.py"))
+        if "enterprise" not in path.relative_to(_BACKEND).parts
+        and (hits := _image_label_writes(path.read_text(encoding="utf-8"), IMAGE_OWNED_LABELS))
+    }
+    assert not writes, f"the image sets these; passing one hides the image's value: {writes}"
