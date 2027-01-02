@@ -277,8 +277,7 @@ identity and request parameters:
 `persist_session`, `schedule_context`, `attempt` and `images` (#3114) are read
 by the pull claim only: the envelope hands `persist_session` and `images`
 (base64 vision input) to the worker, and the claim-time prompt uses
-`schedule_context` and `attempt`. Canary G-04 skips `images` when scanning for
-credentials.
+`schedule_context` and `attempt`.
 
 ## Lifecycle
 

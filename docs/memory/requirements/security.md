@@ -456,7 +456,7 @@
   executions.source_mcp_key_id` (`/chat`, `/task`, schedule trigger), `agent_loops`,
   `agent_reminders`, the fan-out rows — and `backlog_service` still persisted both
   into `backlog_metadata`, the longest-lived copy of a request and the one surface
-  canary G-04 scans and #1449 scrubs. One request therefore produced two provenance
+  #1449 scrubs. One request therefore produced two provenance
   records that disagreed, and the forged one outlived the honest one. Every writer
   now derives from `current_user.mcp_key_id`/`mcp_key_name`; **no route declares
   either header** (guarded by a router-tree scan, so the class cannot return one

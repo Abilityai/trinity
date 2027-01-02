@@ -93,7 +93,7 @@ subject to it — nothing is hidden from them, so their zero is a real zero.
 NULL `triggered_by` is explicitly NOT excluded. `triggered_by` is `NOT NULL` in
 the schema, but SQL `NOT IN` evaluates to NULL for a NULL left side and the row
 would silently vanish — an unclassified row is not a hidden one.
-| `asks` | `context`, and `alert`-type items | `context` is free-form agent JSON and a known credential-leak surface (canary G-04 exists because secrets turn up there). `alert` items are platform-generated ops telemetry — sync-failing, git-bloat, breaker dormancy — not an agent asking a person anything |
+| `asks` | `context`, and `alert`-type items | `context` is free-form agent JSON and a known credential-leak surface (secrets turn up there). `alert` items are platform-generated ops telemetry — sync-failing, git-bloat, breaker dormancy — not an agent asking a person anything |
 | report detail | any report in the install | Report ids are global. The roster gate proves only that the caller may reach **this** agent, so without an ownership check the page becomes a reader for every report on the instance. A foreign id returns the same 404 as a missing one, so it is not an existence oracle either (invariant #8) |
 
 ## Flow

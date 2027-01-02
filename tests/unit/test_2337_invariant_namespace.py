@@ -110,7 +110,7 @@ NEW_FAMILY_TABLES = {
 
 # Self-test floor: if a refactor blinds the registry reader, the equality
 # tests below would compare three EMPTY sets and pass.
-_MIN_LIVE = 16
+_MIN_LIVE = 15
 
 
 @pytest.fixture(scope="module")

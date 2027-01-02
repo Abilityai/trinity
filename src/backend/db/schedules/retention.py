@@ -337,8 +337,8 @@ class ScheduleRetentionMixin:
         Its last readers act at the terminal write itself: the pull sink reads
         the delivery settings from the row it fetched before the CAS, and the
         activity-close owner reads the collaboration / self-task activity ids
-        when the terminal is written (#2329). The drain claims only queued rows
-        and canary E-04/G-04 are queued-scoped. Once a row is authoritative-
+        when the terminal is written (#2329). The drain claims only queued rows.
+        Once a row is authoritative-
         terminal the blob is stale PII sitting in the DB indefinitely (bounded
         only by the 90-day ``prune_execution_rows``). Scrub it.
 

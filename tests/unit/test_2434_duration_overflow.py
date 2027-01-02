@@ -436,8 +436,7 @@ def _e01_snapshot(*, snap_time: str, started_at: str, running_ids=("e1",)):
 
     E-01 does NOT read terminal rows — it iterates ``snapshot.agents`` ->
     ``running_exec_ids`` / ``running_started_at`` / ``execution_timeout_seconds``.
-    Modelled on ``test_canary_invariants.py::TestInvariantE01._snap``, NOT on
-    ``terminal_rows``, which E-01 never looks at.
+    Modelled on ``test_canary_invariants.py::TestInvariantE01._snap``.
     """
     from canary.snapshot import Snapshot, AgentSnapshot
 

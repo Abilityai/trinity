@@ -2,7 +2,7 @@
 
 > **Purpose**: Catalog of system invariants that must hold across Trinity's orchestration layer, and the design approach for a continuous canary harness that verifies them on staging/dev.
 >
-> **Status**: Living catalog. Phases 1–5 of the canary harness are shipped (`src/backend/canary/`, 16 invariants evaluated live — see § Canary mapping); every other entry is a journey-level reference (`tests/journeys/catalog.yaml`, #2338) or open design. Each `**ID**` entry below is the single definition of that id (#2337): `tests/unit/_invariant_catalog.py` is how the validators read it, and a summary table is never a definition.
+> **Status**: Living catalog. Phases 1–5 of the canary harness are shipped (`src/backend/canary/`, the registered set evaluated live — see § Canary mapping); every other entry is a journey-level reference (`tests/journeys/catalog.yaml`, #2338) or open design. Each `**ID**` entry below is the single definition of that id (#2337): `tests/unit/_invariant_catalog.py` is how the validators read it, and a summary table is never a definition.
 
 ---
 
@@ -104,23 +104,19 @@ the `execution_id` (#1084/#525 are execution_id-scoped). Pull is **more** expose
 a late worker result races a reaper pass for the same row — so copying #1990's grace here "for consistency"
 would blind E-02 for 600s on exactly the path #1081 adds.
 
-**E-03** Completed rows are fully populated *(Tier A, 🟡)* — ✅ **SHIPPED Phase 4, #1077** (registry id `E-03`).
-`status IN (success, failed, cancelled)` ⇒ `completed_at IS NOT NULL AND duration_ms IS NOT NULL`.
-⚠️ **Implemented predicate deviates: `completed_at IS NOT NULL` ONLY.** The `+ duration_ms IS NOT NULL`
-clause was dropped because it false-fires in bulk on healthy queue-terminated rows — `cancel_queued_for_agent`
-/ `fail_queued_for_agent` / `expire_stale_queued` (`db/schedules.py`) set `completed_at` but never `duration_ms`
-(only ran-to-completion `update_execution_status` computes it). Windowed on `started_at` (`max timeout + 300s`,
-`LIMIT 5000`) — a leading-edge regression tripwire, not a 90-day backfill auditor. `skipped` rows are excluded
-by the collector (they legitimately have no `completed_at`).
+**E-03** Completed rows are fully populated *(Tier A, 🟡)* — guaranteed by the write paths; no canary check (#5266).
+`status IN (success, failed, cancelled)` ⇒ `completed_at IS NOT NULL`. Every statement that writes a terminal status to
+`schedule_executions` (the `db/schedules/` cleanup, queue and execution writers, and `scheduler/database.py`) sets
+`completed_at` in the same statement; every insert creates a `running` row except the scheduler's skipped-run insert,
+which sets `completed_at` too. A new terminal writer must do the same.
 
-**E-04** Queued rows have metadata *(Tier A, 🟡)* — ✅ **SHIPPED Phase 4, #1077** (registry id `E-04`; stacked on #1450).
-`status='queued'` ⇒ `queued_at IS NOT NULL AND backlog_metadata IS NOT NULL AND json_valid(backlog_metadata)`
-(the implemented predicate uses `json.loads`, catching `JSONDecodeError`/`TypeError`). Protects
-`backlog_service.drain_next` against `json.JSONDecodeError`. Reads the queued-row metadata `_collect_executions`
-captures, scoped strictly to `status='queued'` rows (never terminal — #1449-safe). Older-image DDL without the
-`queued_at`/`backlog_metadata` columns → skips the eid (fail-open). **SECURITY:** `observed_state`/`signal_query`
-report only the failed-predicate reason code (`queued_at_null`/`backlog_metadata_null`/`backlog_metadata_invalid_json`)
-+ ids — never the raw `backlog_metadata` (may carry credentials; violations persist to `canary_violations`).
+**E-04** Queued rows have metadata *(Tier A, 🟡)* — guaranteed by the write paths; no canary check (#5266).
+`status='queued'` ⇒ `queued_at IS NOT NULL AND backlog_metadata` is valid JSON. Only
+`update_execution_to_queued` moves a new row to `queued`; it sets both, and its one caller
+(`backlog_service.enqueue`) builds the metadata with `json.dumps`. `release_claim_to_queued` and
+`requeue_expired_lease` re-queue only rows previously claimed from `queued`, keeping the metadata and setting
+`queued_at`. `set_backlog_metadata_for_token` receives `json.dumps` output, and the #1449 scrub NULLs metadata only
+on terminal rows, which never return to `queued`.
 
 **E-05** Dispatched rows have session *(Tier B ≤ 60 s, 🟡)* — Issue #106 guard.
 `status='running' AND started_at < now() - 60s` ⇒ `claude_session_id IS NOT NULL` (even just `'dispatched'`). If not, `mark_no_session_executions_failed` should have fired.
@@ -383,20 +379,14 @@ After backend restart, cleanup-service startup sweep + `recover_orphaned_executi
 **G-02** Cleanup cycle completes within SLA *(Tier A, 🟡)*
 Every cleanup cycle completes within `poll_interval - 30s` (270 s). Exceeding = unresponsive agent starving watchdog → cascading invariant failures. Signal: `last_run_at - previous_last_run_at > 330s`.
 
-**G-03** Clock monotonicity on ordering fields *(Tier A, 🟢)* — ✅ **SHIPPED Phase 4, #1077** (registry id `G-03`).
-`created_at ≤ started_at ≤ completed_at` on every row where all three exist. Protects against clock-drift / mis-assignment bugs.
-⚠️ **Reduced to `started_at ≤ completed_at`** — `schedule_executions` has no `created_at` column. Fires only past a
-~1s tolerance (cross-worker / NTP jitter is not a bug). UTC-aware parse so a #1474 mixed naive/`Z` pair compares
-without raising; E-03 owns the NULL-`completed_at` case.
+**G-03** Clock monotonicity on ordering fields *(Tier A, 🟢)* — not checked (#5266: low value for its cost).
+`started_at ≤ completed_at` on terminal rows (`schedule_executions` has no `created_at`).
 
-**G-04** No credential leakage into backlog / logs *(Tier A, 🔴)* — ✅ **SHIPPED Phase 4, #1077** (registry id `G-04`; stacked on #1450, rides E-04's read).
-`backlog_metadata` never contains raw credential values. Regex-scans each queued row's `backlog_metadata` for
-common secret prefixes (`sk-`, `ghp_`, `gho_`, `ghs_`, `ghu_`, `github_pat_`, `xoxb-`, `xoxp-`, `AKIA`, `AIza`,
-`sk_live_`), word-boundary anchored so common substrings (e.g. "task-") don't false-fire; fires on any match.
-Scope note: the implemented check covers the **backlog** half of the catalog title (queued `backlog_metadata`) —
-log-line credential scanning is out of scope for #1077. Folded into #1077 per gate decision. **SECURITY:** one
-violation per row, reporting only the matched pattern NAME + ids — never the matched secret, surrounding bytes, or
-raw `backlog_metadata`.
+**G-04** No credential leakage into backlog / logs *(Tier A, 🔴)* — guaranteed by the write paths; no canary check (#5266).
+`backlog_metadata` never contains a raw credential that platform code put there: `backlog_service.enqueue` and
+`pull_coordination_service` serialize request fields, ids and flags only. A credential can appear only as text a
+user typed into a task, which the row already stores in `message`. The rule that survives the check: durable,
+operator-visible state carries identifiers and pattern names, never content.
 
 **G-05** Watchdog idempotence *(Tier A, 🔴)*
 Running cleanup twice back-to-back produces an empty second report. Failure here ⇒ oscillation / double-failing bug.
@@ -447,7 +437,7 @@ non-empty.
   A whole-database outage reaches the check too: `_run_cycle_inner`'s pre-cycle latest-violation read is fail-open
   (it used to raise before `collect_snapshot` ran, so H-01 never executed on the most total blindness there is),
   with transition detection falling back to `canary:last_cycle_red` so a persistent outage still chirps once.
-- **Scope:** the roster read ONLY. On a live-but-quiet fleet `terminal_rows`, `enabled_schedules`, `orphan_refs`
+- **Scope:** the roster read ONLY. On a live-but-quiet fleet `enabled_schedules`, `orphan_refs`
   and `terminal_exec_statuses` are all legitimately empty, so a general "any SQL collector reads zero" rule would
   false-alarm on every idle install.
 - **Residual:** an entirely stopped fleet has no containers and no slots, so no evidence is available and H-01 can
@@ -550,12 +540,8 @@ The first column is the module, on purpose: a table whose first cell is an id is
 | `b08_pull_workers_alive.py` | B-08 | B-08 | #2840 |
 | `e01_terminal_state_closure.py` | E-01 | E-01 | #882 Phase 2 |
 | `e02_no_phantom_reversal.py` | E-02 | E-02 | #653 Phase 1 |
-| `e03_completed_rows_populated.py` | E-03 | E-03 | #1077 Phase 4 |
-| `e04_queued_rows_have_metadata.py` | E-04 | E-04 | #1077 Phase 4 |
 | `e05_dispatched_rows_have_session.py` | E-05 | E-05 | #882 Phase 2 |
 | `e06_no_overdue_next_run.py` | E-06 | E-06 | #1472 |
-| `g03_clock_sanity.py` | G-03 | G-03 | #1077 Phase 4 |
-| `g04_no_creds_in_backlog_metadata.py` | G-04 | G-04 | #1077 Phase 4 |
 | `h01_collector_blindness.py` | H-01 | H-01 | #1813 Phase 5 |
 | `l03_delete_cascades.py` | L-03 | L-03 | #653 Phase 1 |
 | `r01_no_zombie_claude.py` | R-01 | R-01 | #882 Phase 3 |

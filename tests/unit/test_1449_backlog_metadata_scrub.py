@@ -5,8 +5,7 @@ Unit tests for the terminal ``backlog_metadata`` PII scrub (Issue #1449).
 ``user_message``/``user_email``/``system_prompt`` — into
 ``schedule_executions.backlog_metadata`` so a queued task can be reconstructed at
 drain. Nothing reads that blob once a row leaves ``status='queued'`` (drain claims
-only queued rows; the #1083/#1081 result callbacks read the POST payload; canary
-E-04/G-04 are queued-scoped), so on a terminal row it is stale PII. The scrub NULLs
+only queued rows; the #1083/#1081 result callbacks read the POST payload), so on a terminal row it is stale PII. The scrub NULLs
 it — but ONLY on the authoritative terminals (success/cancelled/skipped). A FAILED
 row is resurrectable to SUCCESS via a late token-gated CAS, so its intent blob must
 survive.
@@ -207,15 +206,14 @@ def test_scrub_empty_table(db_setup):
 
 
 # ---------------------------------------------------------------------------
-# Canary E-04/G-04 smoke: the scrub cannot touch the queued-scoped snapshot
+# The scrub cannot touch queued rows
 # ---------------------------------------------------------------------------
 
 
 def test_scrub_leaves_queued_scoped_snapshot_intact(db_setup):
-    """Canary E-04/G-04 read `backlog_metadata` STRICTLY on `status IN
-    ('running','queued')` rows (snapshot.py). A scrubbed row is terminal, so it
-    falls outside that WHERE and the queued-scoped snapshot is unaffected — the
-    scrub can never make E-04 (metadata NULL) or G-04 (creds in metadata) fire."""
+    """The drain replays `backlog_metadata` from queued rows. A scrubbed row is
+    terminal, so it falls outside `status IN ('running','queued')` and a queued
+    row keeps its metadata."""
     _, schedule_ops = db_setup
 
     _insert_execution(id_="q-live", status="queued",
@@ -224,7 +222,6 @@ def test_scrub_leaves_queued_scoped_snapshot_intact(db_setup):
 
     schedule_ops.scrub_terminal_backlog_metadata(chunk_size=1000)
 
-    # Mirror the canary snapshot's exact WHERE clause.
     queued_scope = _rows(
         "SELECT id, backlog_metadata FROM schedule_executions "
         "WHERE status IN ('running', 'queued')"
