@@ -537,6 +537,17 @@ RUN chown -R root:root /etc/claude-code/managed-settings.d && \
 # which makes no request; everything after it, the plugin pre-install included,
 # runs with the opt-out on. tests/unit/test_ent1093_claude_vendor_telemetry.py.
 
+# trinity-enterprise#1772 — the Gemini CLI loads `~/.env` itself and sets each
+# name its process env does not hold, so a name the agent server leaves out of a
+# spawn would be set again from the same file. `advanced.excludedEnvVars` lists
+# the names it skips there; the system file's list is added to any the agent's
+# own settings carry and cannot be shortened by them. The CLI ignores this file
+# unless it and its folder are root-owned and not writable by others. The list is
+# the agent server's own: tests/unit/test_ent1772_gemini_own_dotenv.py.
+COPY --chown=root:root ./hooks/gemini-system-settings.json /etc/gemini-cli/settings.json
+RUN chmod 0755 /etc/gemini-cli && chmod 0444 /etc/gemini-cli/settings.json && \
+    test "$(stat -c '%U:%G %a' /etc/gemini-cli /etc/gemini-cli/settings.json | tr '\n' ' ')" = "root:root 755 root:root 444 "
+
 # trinity-enterprise#1001 — the routing env names (`ANTHROPIC_BASE_URL`, the
 # proxy and TLS-trust names) are pinned by their own policy drop-in, because
 # Claude Code applies `env` from the agent-writable user and workspace settings
