@@ -65,7 +65,7 @@
       </BaseSelect>
     </div>
 
-    <div class="min-w-0 space-y-6" data-settings-pane>
+    <div class="min-w-0 space-y-6">
       <SettingsRestartBanner
         :agent-name="agentName"
         :agent-status="agentStatus"
